@@ -1,0 +1,177 @@
+// The app's one window: the state, and while waiting to be linked the code, large, with Copy and Open buttons.
+import AppKit
+import InboxCore
+import SwiftUI
+
+struct StatusView: View {
+  @ObservedObject var model: InboxModel
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 16) {
+      header
+      Divider()
+      content
+      Spacer(minLength: 0)
+      Divider()
+      footer
+    }
+    .padding(24)
+    // One size for every state, so that the window does not jump when the state changes: the tallest state
+    // (waiting to be linked, with the login message under the toggle) needs about 430. Long messages are cut
+    // to a few lines; the whole text is in the log.
+    .frame(width: 440, height: 460, alignment: .topLeading)
+  }
+
+  private var header: some View {
+    HStack(spacing: 12) {
+      Image(nsImage: NSApp.applicationIconImage)
+        .resizable()
+        .frame(width: 40, height: 40)
+      VStack(alignment: .leading, spacing: 2) {
+        Text(L.appName).font(.headline)
+        HStack(spacing: 6) {
+          Circle().fill(dotColor).frame(width: 8, height: 8)
+          Text(Self.statusLine(model.status, host: model.settings.cloudHost))
+            .font(.subheadline)
+            .foregroundColor(.secondary)
+            .accessibilityIdentifier("status")
+        }
+      }
+    }
+  }
+
+  @ViewBuilder private var content: some View {
+    switch model.status {
+    case .starting:
+      HStack(spacing: 10) {
+        ProgressView().controlSize(.small)
+        Text(L.t("starting.body")).foregroundColor(.secondary)
+      }
+    case let .waitingForCode(message):
+      VStack(alignment: .leading, spacing: 10) {
+        Text(L.t("waitingForCode.title")).font(.title3).bold()
+        HStack(alignment: .top, spacing: 10) {
+          ProgressView().controlSize(.small)
+          Text(L.t("waitingForCode.body", message)).foregroundColor(.secondary).lineLimit(4).fixedSize(horizontal: false, vertical: true)
+        }
+      }
+    case let .waitingToLink(code, expires):
+      VStack(alignment: .leading, spacing: 10) {
+        Text(L.t("link.title")).font(.title3).bold()
+        Text(L.t("link.step1"))
+        Text(L.t("link.step2"))
+        Text(code)
+          .font(.system(size: 44, weight: .semibold, design: .monospaced))
+          .textSelection(.enabled)
+          .frame(maxWidth: .infinity)
+          .padding(.vertical, 6)
+          .accessibilityIdentifier("pairing-code")
+        HStack {
+          Button(model.copied ? L.t("link.copied") : L.t("link.copy")) { model.copyCode() }
+          Button(L.t("link.open")) { model.openPairingPage() }.keyboardShortcut(.defaultAction)
+        }
+        .frame(maxWidth: .infinity)
+        Text(L.t("link.expires", Self.time(expires))).font(.caption).foregroundColor(.secondary)
+        Text(L.t("link.warning")).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+      }
+    case .linked:
+      VStack(alignment: .leading, spacing: 10) {
+        Text(L.t("linked.title")).font(.title3).bold()
+        Text(L.t("linked.body")).fixedSize(horizontal: false, vertical: true)
+        Text(L.t("linked.keepRunning")).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+        Button(L.t("linked.open")) { model.openHachi() }.keyboardShortcut(.defaultAction)
+      }
+    case let .failed(message):
+      VStack(alignment: .leading, spacing: 10) {
+        Text(L.t("failed.title")).font(.title3).bold()
+        Text(message).font(.system(.body, design: .monospaced)).textSelection(.enabled).lineLimit(6).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
+        Text(L.t("failed.body")).foregroundColor(.secondary)
+        HStack {
+          Button(L.t("menu.showLogs")) { model.showLogs() }
+          Button(L.t("failed.retry")) { model.retry() }.keyboardShortcut(.defaultAction)
+        }
+      }
+    }
+  }
+
+  private var footer: some View {
+    VStack(alignment: .leading, spacing: 6) {
+      HStack {
+        Toggle(L.t("login.toggle"), isOn: Binding(get: { model.startsAtLogin }, set: { model.setStartsAtLogin($0) }))
+        Spacer()
+        Button(L.t("menu.showLogs")) { model.showLogs() }.buttonStyle(.link)
+      }
+      if let msg = model.loginMessage {
+        Text(msg).font(.caption).foregroundColor(.secondary)
+      }
+    }
+  }
+
+  private var dotColor: Color {
+    switch model.status {
+    case .starting, .waitingForCode: return .gray
+    case .waitingToLink: return .orange
+    case let .linked(connected): return connected ? .green : .yellow
+    case .failed: return .red
+    }
+  }
+
+  static func statusLine(_ status: InboxStatus, host: String) -> String {
+    switch status {
+    case .starting: return L.t("status.starting")
+    case .waitingToLink: return L.t("status.waiting")
+    case .waitingForCode: return L.t("status.waitingForCode")
+    case let .linked(connected): return connected ? L.t("status.linked.connected", host) : L.t("status.linked.connecting", host)
+    case .failed: return L.t("status.failed")
+    }
+  }
+
+  static func time(_ date: Date) -> String {
+    let f = DateFormatter()
+    f.dateStyle = .none
+    f.timeStyle = .short
+    return f.string(from: date)
+  }
+}
+
+/// The window around StatusView: one, made once, shown again from the menu.
+final class StatusWindowController: NSWindowController, NSWindowDelegate {
+  convenience init(model: InboxModel) {
+    let host = NSHostingController(rootView: StatusView(model: model))
+    let window = NSWindow(contentViewController: host)
+    window.styleMask = [.titled, .closable, .miniaturizable]
+    window.title = L.appName
+    window.isReleasedWhenClosed = false
+    // The view's own size, every time: no saved frame, which a build with another size would leave behind and
+    // which would then cut the view off.
+    window.setContentSize(host.view.fittingSize)
+    window.center()
+    self.init(window: window)
+    window.delegate = self
+  }
+
+  /// The window as the app draws it, as a PNG (a test aid: it needs no Screen Recording permission).
+  func snapshot(to url: URL) {
+    // The window's own layers, drawn into a bitmap (cacheDisplay leaves SwiftUI's text out).
+    guard let frame = window?.contentView?.superview ?? window?.contentView, let layer = frame.layer else { return }
+    let scale = window?.backingScaleFactor ?? 2
+    let size = frame.bounds.size
+    guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
+          let ctx = NSGraphicsContext(bitmapImageRep: rep)?.cgContext else { return }
+    ctx.setFillColor(NSColor.windowBackgroundColor.cgColor)
+    ctx.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
+    ctx.scaleBy(x: scale, y: scale)
+    if !frame.isFlipped {} else { ctx.translateBy(x: 0, y: size.height); ctx.scaleBy(x: 1, y: -1) }
+    layer.render(in: ctx)
+    guard let png = rep.representation(using: .png, properties: [:]) else { return }
+    // Never on the main thread: a write may wait on a permission prompt (a folder on another disk).
+    DispatchQueue.global().async { try? png.write(to: url) }
+  }
+
+  func show() {
+    // A menu bar app is not active by itself: bring the window to the front.
+    NSApp.activate(ignoringOtherApps: true)
+    showWindow(nil)
+    window?.makeKeyAndOrderFront(nil)
+  }
+}

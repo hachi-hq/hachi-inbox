@@ -1,0 +1,337 @@
+#!/usr/bin/env bash
+# Builds Hachi Inbox for Mac (Apple silicon, macOS 13+): the three programs of the inbox built as
+# hosting/image/Dockerfile builds them (for darwin-arm64, no Telegram app hash), the menu bar app around them,
+# signs everything with the hardened runtime, notarizes when asked, and makes the DMG. See README.md.
+#
+#   hosting/mac/build.sh [--dev] [--appcast] [--reuse-programs]
+#
+#   --dev             the dev build: "Hachi Inbox Dev" (im.hachi.inbox.dev), linked to https://dev.hachi.im, its own
+#                     data folder and update feed. Without it: "Hachi Inbox" (im.hachi.inbox), https://app.hachi.im.
+#   --appcast         also write appcast.xml with one entry for this DMG, signed with Sparkle's EdDSA key from this
+#                     Mac's login keychain (account SPARKLE_ACCOUNT).
+#   --reuse-programs  use the programs from the last build (faster when only the app changed). Test builds only:
+#                     a release (SIGN_IDENTITY set) always builds them from this commit.
+#
+# Environment:
+#   SIGN_IDENTITY    codesign identity, e.g. "Developer ID Application: <name> (<team id>)" or its SHA-1 hash. Default
+#                    "-": ad-hoc, which runs on this Mac only (Gatekeeper blocks an ad-hoc app downloaded elsewhere).
+#                    Any other identity is a release: it needs a tree with every change committed.
+#   SIGN_KEYCHAIN    the keychain that holds the identity and the notarytool profile (default: the search list).
+#   NOTARY_PROFILE   a profile made with `xcrun notarytool store-credentials`: notarize and staple the app and the DMG.
+#   OUT_DIR          where the results go (default hosting/mac/dist). Each build goes to $OUT_DIR/<app|dev>/.
+#   VERSION          the version people see (default: connector/package.json's).
+#   BUILD_NUMBER     the number Sparkle compares; it must grow with every release (default: the commit count).
+#   DOWNLOAD_BASE    where the DMG is served, for the appcast (default https://hachi.im/download/mac; dev
+#                    https://dev.hachi.im/download/mac).
+#   SPARKLE_ACCOUNT  the keychain account of Sparkle's private key (default hachi-inbox).
+#   SPARKLE_KEY_FILE sign the appcast entry with this private key file instead ("-": stdin), e.g. a test key.
+#   GO_VERSION       the Go of hosting/image/Dockerfile's Go image, e.g. go1.26.11 (default: asked from the image with
+#                    Docker). Go downloads that exact version when this Mac's go is another one.
+#
+# Needs: macOS on Apple silicon, Xcode (swift, codesign, notarytool), the Dockerfile's Bun (ARG BUN), Go, and Docker
+# (or GO_VERSION).
+set -euo pipefail
+
+here=$(cd "$(dirname "$0")" && pwd)
+root=$(cd "$here/../.." && pwd)
+
+dev=0
+appcast=0
+reuse=0
+for a in "$@"; do
+  case $a in
+    --dev) dev=1 ;;
+    --appcast) appcast=1 ;;
+    --reuse-programs) reuse=1 ;;
+    -h | --help) sed -n '2,32p' "$0"; exit 0 ;;
+    *) echo "build.sh: unknown option $a (see --help)" >&2; exit 2 ;;
+  esac
+done
+
+say() { printf '\n== %s\n' "$*"; }
+die() { printf 'build.sh: %s\n' "$*" >&2; exit 1; }
+
+[ "$(uname -s)" = Darwin ] || die "builds only on macOS."
+[ "$(uname -m)" = arm64 ] || die "builds on Apple silicon only (the programs are built for this Mac's architecture)."
+for t in bun go swift codesign hdiutil plutil sips iconutil ditto shasum git xmllint; do
+  command -v "$t" >/dev/null 2>&1 || die "$t is missing."
+done
+
+# ---- the toolchain: hosting/image/Dockerfile's Bun and Go, so that the programs are built as the image's ----
+dockerfile="$root/hosting/image/Dockerfile"
+bun_want=$(sed -n 's/^ARG BUN=oven\/bun:\([0-9][0-9.]*\).*/\1/p' "$dockerfile")
+[ -n "$bun_want" ] || die "no ARG BUN=oven/bun:<version> in $dockerfile."
+[ "$(bun --version)" = "$bun_want" ] || die "bun is $(bun --version); the Dockerfile builds with $bun_want."
+go_image=$(sed -n 's/^ARG GO=//p' "$dockerfile")
+go_tag=$(printf '%s' "$go_image" | sed -n 's/^golang:\([0-9][0-9.]*\).*/\1/p')
+[ -n "$go_tag" ] || die "no ARG GO=golang:<version>... in $dockerfile."
+# The tag says only 1.26; the image's digest fixes the exact release, so ask the image (as inbox-binaries.sh does).
+go_version=${GO_VERSION:-}
+if [ -z "$go_version" ]; then
+  command -v docker >/dev/null 2>&1 || die "Docker is needed to read the Go version of $go_image (or set GO_VERSION)."
+  go_version=$(docker run --rm "$go_image" go env GOVERSION </dev/null) || die "could not run $go_image (or set GO_VERSION)."
+fi
+case $go_version in "go$go_tag" | "go$go_tag".*) ;; *) die "Go $go_version is not the Dockerfile's ($go_image)." ;; esac
+export GOTOOLCHAIN=$go_version
+[ "$(go env GOVERSION)" = "$go_version" ] || die "go is $(go env GOVERSION), not $go_version."
+
+# ---- what this build is ----
+if [ "$dev" = 1 ]; then
+  variant=dev
+  name="Hachi Inbox Dev"
+  bundle_id=im.hachi.inbox.dev
+  cloud=https://dev.hachi.im
+  download_base=${DOWNLOAD_BASE:-https://dev.hachi.im/download/mac}
+  # Its own port, so that the normal app and the dev app can run side by side (another is picked when it is taken).
+  port=23385
+  icon="$here/Resources/AppIcon-dev.png"
+  dmg_stem=Hachi-Inbox-Dev
+else
+  variant=app
+  name="Hachi Inbox"
+  bundle_id=im.hachi.inbox
+  cloud=https://app.hachi.im
+  download_base=${DOWNLOAD_BASE:-https://hachi.im/download/mac}
+  port=23375
+  icon="$here/Resources/AppIcon.png"
+  dmg_stem=Hachi-Inbox
+fi
+feed="$download_base/appcast.xml"
+identity=${SIGN_IDENTITY:--}
+sparkle_account=${SPARKLE_ACCOUNT:-hachi-inbox}
+if [ "$identity" != "-" ] && [ "$reuse" = 1 ]; then die "--reuse-programs is for test builds: a release builds its programs from this commit."; fi
+# A release names its commit (the programs' version, the build number), so it is built from exactly that commit.
+if [ -n "$(git -C "$root" status --porcelain)" ]; then
+  [ "$identity" = "-" ] || die "the tree has changes that are not committed: a release is built from a commit."
+  echo "warning: changes that are not committed (allowed for an ad-hoc test build only)" >&2
+fi
+keychain=()
+if [ -n "${SIGN_KEYCHAIN:-}" ]; then
+  [ -f "$SIGN_KEYCHAIN" ] || die "SIGN_KEYCHAIN $SIGN_KEYCHAIN is not a file."
+  keychain=(--keychain "$SIGN_KEYCHAIN")
+fi
+
+# The licences the app carries (Resources/NOTICE.txt names them). A release must carry the right ones: the connector
+# under the FSL-1.1-ALv2 and hachi-bridged's notices. A test build only warns.
+licence_problem() {
+  if [ "$identity" = "-" ]; then echo "warning: $* (allowed for an ad-hoc test build only)" >&2; else die "$*"; fi
+}
+grep -q '^# Functional Source License, Version 1.1, ALv2 Future License' "$root/connector/LICENSE" ||
+  licence_problem "connector/LICENSE is not the FSL-1.1-ALv2 that NOTICE.txt names."
+[ -f "$root/bridged/NOTICE.md" ] || licence_problem "bridged/NOTICE.md (hachi-bridged's modules and their licences) is missing."
+go_licence=""
+for f in "$(go env GOROOT)/LICENSE" "$(go env GOROOT)/../LICENSE"; do
+  if [ -f "$f" ]; then go_licence=$f; break; fi
+done
+[ -n "$go_licence" ] || die "the Go licence (GOROOT/LICENSE) is not found."
+
+version=${VERSION:-$(cd "$root" && bun -e 'console.log(require("./connector/package.json").version)')}
+case $version in "" | *[!0-9.]*) die "VERSION must be digits and dots, e.g. 0.2.2 (got '$version')." ;; esac
+build_number=${BUILD_NUMBER:-$(git -C "$root" rev-list --count HEAD)}
+case $build_number in "" | *[!0-9]*) die "BUILD_NUMBER must be a whole number." ;; esac
+commit=$(git -C "$root" rev-parse --short=7 HEAD)
+# What `j-inbox --version` says, as scripts/release/image.sh gives the image's: 0.2.2+1a2b3c4.
+connector_version="$version+$commit"
+
+out_root=${OUT_DIR:-$here/dist}
+mkdir -p "$out_root"
+out_root=$(cd "$out_root" && pwd)
+dist="$out_root/$variant"
+work="$out_root/.work/$variant"
+mkdir -p "$dist" "$work"
+app="$dist/$name.app"
+dmg="$dist/$dmg_stem-$version-$build_number.dmg"
+
+say "$name $version ($build_number), $connector_version, cloud $cloud, identity $identity"
+
+# ---- 1. the programs (hosting/image/Dockerfile's two build stages, for darwin-arm64) ----
+programs="$work/programs"
+if [ "$reuse" = 1 ] && [ -x "$programs/j-inbox" ] && [ -x "$programs/hachi-bridged" ] && [ -x "$programs/hachi-supervise" ]; then
+  say "reusing the programs in $programs"
+else
+  rm -rf "$programs"
+  mkdir -p "$programs"
+  [ -e "$root/protocol/node_modules/marked" ] || (cd "$root" && bun install --frozen-lockfile)
+  say "j-inbox (bun build --compile, bun-darwin-arm64)"
+  # Run from the output directory, as the Dockerfile does: bun leaves its .bun-build temporary files there.
+  (cd "$programs" && bun build --compile --target=bun-darwin-arm64 --define "HACHI_CONNECTOR_VERSION=\"$connector_version\"" \
+    "$root/connector/src/cli.ts" --outfile "$programs/j-inbox")
+  rm -f "$programs"/.*.bun-build
+  say "hachi-bridged and hachi-supervise (Go)"
+  # cgo for hachi-bridged (SQLite with FTS5), for macOS 13 and newer. goolm: no libolm.
+  (cd "$root/bridged" && CGO_ENABLED=1 GOOS=darwin GOARCH=arm64 MACOSX_DEPLOYMENT_TARGET=13.0 \
+    go build -trimpath -tags "goolm sqlite_fts5" -ldflags "-s -w" -o "$programs/hachi-bridged" ./cmd/hachi-bridged)
+  (cd "$root/bridged" && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
+    go build -trimpath -ldflags "-s -w" -o "$programs/hachi-supervise" ./cmd/hachi-supervise)
+fi
+[ "$("$programs/j-inbox" --version)" = "$connector_version" ] || [ "$reuse" = 1 ] || die "j-inbox does not say $connector_version."
+
+# ---- 2. the app (Swift Package: Sparkle 2 comes from its binary release) ----
+say "the menu bar app (swift build)"
+swift build -c release --arch arm64 --package-path "$here" --scratch-path "$work/swift"
+bin_dir=$(swift build -c release --arch arm64 --package-path "$here" --scratch-path "$work/swift" --show-bin-path)
+sparkle_dir="$work/swift/artifacts/sparkle/Sparkle"
+sparkle_fw="$sparkle_dir/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
+[ -d "$sparkle_fw" ] || die "Sparkle.framework is not at $sparkle_fw."
+
+say "assembling $app"
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources/Licenses"
+cp "$bin_dir/HachiInbox" "$app/Contents/MacOS/$name"
+# The programs sit next to the app's own executable: `hosted run` is told where (HACHI_BRIDGED_BIN, HACHI_SUPERVISE_BIN).
+cp "$programs/j-inbox" "$programs/hachi-bridged" "$programs/hachi-supervise" "$app/Contents/MacOS/"
+ditto --arch arm64 "$sparkle_fw" "$app/Contents/Frameworks/Sparkle.framework"
+cp -R "$here/Resources/en.lproj" "$app/Contents/Resources/"
+cp "$here/Resources/NOTICE.txt" "$app/Contents/Resources/Licenses/NOTICE.txt"
+cp "$root/connector/LICENSE" "$app/Contents/Resources/Licenses/j-inbox-LICENSE.txt"
+cp "$root/bridged/LICENSE" "$app/Contents/Resources/Licenses/hachi-bridged-LICENSE.txt"
+if [ -f "$root/bridged/NOTICE.md" ]; then cp "$root/bridged/NOTICE.md" "$app/Contents/Resources/Licenses/hachi-bridged-NOTICE.md"; fi
+# marked is compiled into j-inbox (MIT asks for its notice in every copy), Go's standard library into the Go programs.
+cp "$root/protocol/node_modules/marked/LICENSE.md" "$app/Contents/Resources/Licenses/marked-LICENSE.txt"
+cp "$go_licence" "$app/Contents/Resources/Licenses/go-LICENSE.txt"
+cp "$sparkle_dir/LICENSE" "$app/Contents/Resources/Licenses/Sparkle-LICENSE.txt"
+# Everything third-party in the three programs, with every licence text (scripts/release/third-party-notices.sh).
+cp "$root/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/Licenses/THIRD_PARTY_NOTICES.md"
+
+iconset="$work/AppIcon.iconset"
+rm -rf "$iconset"
+mkdir -p "$iconset"
+for s in 16 32 128 256 512; do
+  sips -s format png -z "$s" "$s" "$icon" --out "$iconset/icon_${s}x${s}.png" >/dev/null
+  sips -s format png -z "$((s * 2))" "$((s * 2))" "$icon" --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
+done
+iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+
+plist="$app/Contents/Info.plist"
+cp "$here/Resources/Info.plist" "$plist"
+set_key() { plutil -replace "$1" -string "$2" "$plist"; }
+set_key CFBundleIdentifier "$bundle_id"
+set_key CFBundleName "$name"
+set_key CFBundleDisplayName "$name"
+set_key CFBundleExecutable "$name"
+set_key CFBundleShortVersionString "$version"
+set_key CFBundleVersion "$build_number"
+set_key HachiCloudURL "$cloud"
+set_key HachiFolderName "$name"
+set_key HachiBridgedPort "$port"
+set_key SUFeedURL "$feed"
+plutil -lint "$plist" >/dev/null
+if grep -q "set by build.sh" "$plist"; then die "Info.plist still has a value build.sh did not set."; fi
+
+# ---- 3. signing: every nested piece first, the app last; hardened runtime everywhere ----
+say "signing with ${identity}"
+if [ "$identity" = "-" ]; then ts=--timestamp=none; else ts=--timestamp; fi
+sign() { codesign --force --options runtime "$ts" ${keychain[@]+"${keychain[@]}"} --sign "$identity" "$@"; }
+# j-inbox is a `bun build --compile` binary: JavaScriptCore makes JIT code (MAP_JIT), which the hardened runtime allows
+# only with com.apple.security.cs.allow-jit (Resources/j-inbox.entitlements). Without it j-inbox still runs, with no JIT
+# at all (measured: about 7 times slower). It needs nothing else: no native modules, no other unsigned executable memory.
+sign --identifier "$bundle_id.j-inbox" --entitlements "$here/Resources/j-inbox.entitlements" "$app/Contents/MacOS/j-inbox"
+sign --identifier "$bundle_id.hachi-bridged" "$app/Contents/MacOS/hachi-bridged"
+sign --identifier "$bundle_id.hachi-supervise" "$app/Contents/MacOS/hachi-supervise"
+fw="$app/Contents/Frameworks/Sparkle.framework"
+# Sparkle's own order (its documentation, "Code Signing"): the XPC services, Autoupdate, Updater.app, the framework.
+sign "$fw/Versions/B/XPCServices/Installer.xpc"
+sign --preserve-metadata=entitlements "$fw/Versions/B/XPCServices/Downloader.xpc"
+sign "$fw/Versions/B/Autoupdate"
+sign "$fw/Versions/B/Updater.app"
+sign "$fw"
+if [ "$identity" = "-" ]; then
+  # Ad-hoc signatures have no Team ID, and the hardened runtime's library validation refuses a framework whose
+  # Team ID is not the app's ("different Team IDs"): an ad-hoc test build may load its own ad-hoc Sparkle.framework.
+  # A Developer ID build signs both with one team and needs no entitlement at all.
+  sign --entitlements "$here/Resources/adhoc-app.entitlements" "$app"
+else
+  sign "$app"
+fi
+codesign --verify --deep --strict --verbose=1 "$app"
+codesign -d --entitlements - "$app/Contents/MacOS/j-inbox" 2>/dev/null | grep -q allow-jit || die "j-inbox lost its JIT entitlement."
+
+# notarize FILE: submit and wait; fail unless Apple accepts it.
+notarize() {
+  local answer id
+  answer=$(xcrun notarytool submit "$1" --keychain-profile "$NOTARY_PROFILE" ${keychain[@]+"${keychain[@]}"} --wait --output-format json) ||
+    die "notarytool failed for $1."
+  id=$(printf '%s' "$answer" | sed -n 's/.*"id" *: *"\([^"]*\)".*/\1/p')
+  if ! printf '%s' "$answer" | grep -Eq '"status" *: *"Accepted"'; then
+    echo "$answer" >&2
+    [ -n "$id" ] && xcrun notarytool log "$id" --keychain-profile "$NOTARY_PROFILE" ${keychain[@]+"${keychain[@]}"} >&2 || true
+    die "Apple did not accept $1."
+  fi
+  echo "notarized $(basename "$1") ($id)"
+}
+
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+  [ "$identity" != "-" ] || die "NOTARY_PROFILE needs SIGN_IDENTITY set to a Developer ID Application identity."
+  say "notarizing the app"
+  rm -f "$work/app.zip"
+  ditto -c -k --keepParent "$app" "$work/app.zip"
+  notarize "$work/app.zip"
+  xcrun stapler staple "$app"
+  spctl --assess --type execute "$app" || die "Gatekeeper does not accept $app."
+fi
+
+# ---- 4. the DMG: the app and a link to /Applications ----
+say "making $(basename "$dmg")"
+stage="$work/dmg"
+rm -rf "$stage"
+mkdir -p "$stage"
+ditto "$app" "$stage/$name.app"
+ln -s /Applications "$stage/Applications"
+rm -f "$dmg" "$dmg.sha256"
+hdiutil create -quiet -volname "$name" -srcfolder "$stage" -fs HFS+ -format ULFO -ov "$dmg"
+rm -rf "$stage"
+if [ "$identity" != "-" ]; then codesign --force --timestamp ${keychain[@]+"${keychain[@]}"} --sign "$identity" "$dmg"; fi
+if [ -n "${NOTARY_PROFILE:-}" ]; then
+  say "notarizing the DMG"
+  notarize "$dmg"
+  xcrun stapler staple "$dmg"
+  xcrun stapler validate "$dmg"
+  spctl --assess --type open --context context:primary-signature "$dmg" || die "Gatekeeper does not accept $dmg."
+fi
+(cd "$dist" && shasum -a 256 "$(basename "$dmg")" >"$(basename "$dmg").sha256")
+
+# ---- 5. the appcast entry (Sparkle) ----
+if [ "$appcast" = 1 ]; then
+  say "appcast.xml"
+  sparkle_bin="$sparkle_dir/bin"
+  if [ -n "${SPARKLE_KEY_FILE:-}" ]; then
+    # A key kept outside the keychain (a test key, or a secret on another release machine; "-": from stdin).
+    echo "note: signing with the key in SPARKLE_KEY_FILE; build.sh cannot check it against Info.plist's SUPublicEDKey." >&2
+    key_args=(--ed-key-file "$SPARKLE_KEY_FILE")
+  else
+    want=$(plutil -extract SUPublicEDKey raw "$plist")
+    have=$("$sparkle_bin/generate_keys" --account "$sparkle_account" -p) || die "no Sparkle key in this Mac's keychain (account $sparkle_account): see README.md."
+    [ "$have" = "$want" ] || die "the keychain's Sparkle key ($sparkle_account) is not the one in Info.plist: updates signed with it would be refused."
+    # The first time, macOS asks whether sign_update may use the key: choose Always Allow (the key never leaves the keychain).
+    echo "note: if macOS asks whether sign_update may use your keychain, choose Always Allow." >&2
+    key_args=(--account "$sparkle_account")
+  fi
+  attrs=$("$sparkle_bin/sign_update" "${key_args[@]}" "$dmg")
+  printf '%s' "$attrs" | grep -Eq '^sparkle:edSignature="[A-Za-z0-9+/=]+" length="[0-9]+"$' || die "sign_update said something unexpected: $attrs"
+  pub_date=$(LC_ALL=C date -u '+%a, %d %b %Y %H:%M:%S +0000')
+  cat >"$dist/appcast.xml" <<EOF
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>$name</title>
+    <link>$feed</link>
+    <item>
+      <title>$name $version</title>
+      <pubDate>$pub_date</pubDate>
+      <sparkle:version>$build_number</sparkle:version>
+      <sparkle:shortVersionString>$version</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>13.0</sparkle:minimumSystemVersion>
+      <enclosure url="$download_base/$(basename "$dmg")" type="application/octet-stream" $attrs/>
+    </item>
+  </channel>
+</rss>
+EOF
+  xmllint --noout "$dist/appcast.xml" || die "appcast.xml is not well-formed XML."
+  if [ "$identity" = "-" ]; then echo "note: this appcast points at an ad-hoc signed DMG: for testing only." >&2; fi
+fi
+
+say "done"
+echo "app:      $app"
+echo "dmg:      $dmg"
+[ "$appcast" = 1 ] && echo "appcast:  $dist/appcast.xml"
+exit 0

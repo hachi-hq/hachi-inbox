@@ -1,0 +1,67 @@
+# third_party
+
+Patched copies of upstream Go modules, wired in with `replace` in `bridged/go.mod`. Keep each one an exact copy
+of the version named below (tests and testdata dropped) plus the patch listed, so it can be re-copied on upgrade.
+
+- `go.mau.fi-util`: go.mau.fi/util v0.11.1-0.20261026174803-9e6b9c87cfbc. Patch: `fallocate/fallocate_linux.go`
+  treats EOPNOTSUPP/ENOSYS as success. gVisor (runsc, the hosted inbox sandbox) does not support
+  `FALLOC_FL_KEEP_SIZE`, and whatsmeow's `downloadMediaToFile` fails every WhatsApp media download when
+  `Fallocate` errors. Drop this copy once upstream ignores unsupported preallocation.
+- `mautrix-twitter`: go.mau.fi/mautrix-twitter v0.2609.1-0.20261120142329-e388dd1f370c. Patch:
+  `pkg/twittermeow/websocket.go` reads XChat websocket frames up to 4 MiB (`xchatReadLimit`) instead of 32 KiB.
+  X sends larger frames (2 of 6 socket drops in a day on a dev inbox, 2026-11-21: "message too big: read limited
+  at 32769 bytes"), and each one dropped the socket and forced a reconnect and catch-up. Drop this copy once
+  upstream reads larger frames. On an upgrade: re-copy the new version and re-apply the patch.
+  Hachi test (task #167): `pkg/twittermeow/proxy_hachi_test.go` checks that X's API and the XChat websocket's real
+  dial go through `SetProxy`'s proxy and nothing goes out after `RequireProxy` before it (run it with
+  `go test go.mau.fi/mautrix-twitter/pkg/twittermeow` from `bridged`). No code patch for the proxy: upstream's
+  client already routes every connection (c.HTTP, the websocket dialer, media, Juicebox) through it.
+  Patch (task #198): a cookie sign-in through the iPhone app (`StartWithParams` with `params.HTTP`, bridged's
+  clientHTTP) presents as the app's sign-in sheet. `pkg/connector/login.go` `start` gives the cookies step one fixed
+  iOS Safari user agent (`clientHTTPLoginUserAgent`; the sheet, `mobile/modules/hachi-signin`, uses it) and asks for
+  Cloudflare's cookies too (`__cf_bm`, `cf_clearance`, `_cfuvid`, optional); `SubmitCookies` and `ensureClientForPIN`
+  (`useClientHTTPBrowser`) send the login's requests with that user agent, no `sec-ch-ua*` client hints, and those
+  cookies, instead of twittermeow's desktop Linux Chrome with only ct0 and auth_token (a Singapore user got X's
+  Cloudflare challenge on the phone path). The Cloudflare cookies are bound to the phone's IP: they never reach the
+  saved cookies (`persistClientCookiesAndUserID`), and `submitPINInput` (`dropClientHTTPBrowser`) drops them and the
+  user agent from the client before the session starts from the inbox's proxy, so later requests and the saved
+  metadata are as before. A password sign-in (its own captured webview headers) and a web sign-in are unchanged.
+  Helpers: `twittermeow` `Client.ClearBrowserHeaders` (`headers.go`), `Client.DeleteCookies` (`client.go`),
+  `cookies.Cookies.Delete`. Test: `pkg/connector/login_clienthttp_hachi_test.go`. Keep this on an upgrade.
+- `mautrix-linkedin`: go.mau.fi/mautrix-linkedin v0.2609.1-0.20261112022632-5d70ff4e47b2. Patches:
+  `pkg/linkedingo/login_hydration_quotes.go` (new) + `login_sdui.go` read LinkedIn's login page rehydration chunks
+  written as single-quoted JavaScript strings as well as JSON strings. On 2026-11-21 about 7 of 10 loads of
+  linkedin.com/login used the single-quoted form, and every password sign-in on one failed with
+  `unsupported_bootstrap` ("LinkedIn wants an extra check"); upstream 6a016fb has the same gap.
+  `login_redact.go` logs the redacted sign-in answers at info, not debug (turned on by
+  `LogRedactedLoginResponses` in `internal/networks/linkedin`). Drop this copy once upstream reads both forms.
+  Patch (task #167): `pkg/linkedingo/proxy.go` (new) adds `linkedingo.SetProxy`, one explicit proxy for every
+  LinkedIn connection, set by `internal/networks/linkedin` from `HACHI_META_PROXY` (never the process's
+  HTTPS_PROXY, which would move WhatsApp and Telegram too). `client.go` NewClient's transport (API, realtime event
+  stream, media) uses it instead of `http.ProxyFromEnvironment` (which it falls back to when none is set);
+  `login.go` NewPasswordLoginClient's default client and `connector/login_password.go` newLoginClient's bridge
+  client (`linkedingo.UseProxy`) use it for the password sign-in. A sign-in run on the person's device
+  (clientHTTP) is left as it is. Upstream has no per-client proxy setting; keep this on an upgrade.
+- `mautrix-meta`: go.mau.fi/mautrix-meta v0.2610.1-0.20261111115113-f5d5c35aab87. Patch: `pkg/messagix/bloks/selenium.go`
+  `BrowserConfig.Device` (`DeviceIdentity`, `NewDeviceIdentity`), `pkg/messagix/messengerlite.go` `SetLoginDevice`,
+  `pkg/connector/connector.go` `MetaConnector.NativeLoginDevice` (asked in `pkg/connector/login.go` `StartWithParams`):
+  a Messenger Lite sign-in can present itself as a given phone (device IDs and attestation key) instead of a new one.
+  Upstream makes up a new phone at every try, so when Facebook turns a try down and asks "Is this you?" in its app
+  (2026-11-24, a tester: picture code, then "rejected the login without providing a reason"), approving it never
+  helps the next try. `internal/networks/messenger` keeps one phone per inbox in the bridge's database.
+  Second patch, `bloks/selenium.go` `credentialsSubmitted`: after Facebook rejects the credentials once, a tap on that
+  login page sends nothing (2026-11-25, dev: 8 submits after "Invalid username or password" each ended in 1-2 ms
+  with no request), so the next credentials reload the login page first (Instagram's too).
+  Third patch, `bloks/selenium.go` `afadNumber` (and `afadNumberSentence`): Facebook's number matching on an
+  approve-from-another-device page ("then tap 70 to verify it's you"). When the number is not in the sentence the
+  sign-in shows, it is added ("Then tap 70 in the notification."): on 2026-11-25 (dev) the number was only in
+  another TextSpan of the page.
+  Proxy patch (task #160): `pkg/messagix/dgw/socket.go` `SocketOptions.GetDialOpts` (line 55; used when the socket
+  dials, line 217) and `pkg/messagix/client.go` (line 105, `NewClient` sets it to the HTTP client's websocket
+  dialer). The HTTP client makes its websocket dialer again when its proxy is set (httpclient `SetConfig`), after
+  the socket was made, so the copy in `DialOpts` had no proxy and Messenger's live socket dialed straight from the
+  server's own address, around the inbox's proxy (`HACHI_META_PROXY`). With the patch the socket takes the dialer
+  as it is at each dial. Test: `internal/networks/messenger/socket_test.go`. Upstream has no way to change the
+  dialer after the socket is made; keep this on an upgrade.
+  Drop this copy once upstream lets the caller give the device, resubmits credentials and dials with the
+  current proxy.

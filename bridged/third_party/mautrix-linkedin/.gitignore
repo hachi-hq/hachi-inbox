@@ -1,0 +1,9 @@
+/mautrix-linkedin
+/start
+logs/
+*.db*
+*.yaml
+!example-config.yaml
+!.pre-commit-config.yaml
+.idea
+*.har

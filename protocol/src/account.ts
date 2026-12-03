@@ -1,0 +1,161 @@
+// Accounts (task #13): a person signs in with Google or with a code sent by email, to an account of
+// their own; Raft is a connection of that account, not how they sign in.
+//
+// The cloud runs Better Auth under ACCOUNT_AUTH_BASE and answers only ACCOUNT_AUTH_ROUTES there
+// (anything else under it is 404). The page calls them with fetch (no Better Auth client), with
+// the CSRF header and an Origin of the app's own. Its session cookie is the human one
+// (web.ts sessionCookieName(origin, "human"): __Host- on https, HttpOnly, SameSite=Lax, Path=/).
+// The sign-in email is kept by the cloud (the account's tables) and never logged; the code is kept
+// hashed only, and never logged either.
+import { array, boolean, integer, literal, nullable, object, optional, string, type Infer } from "./schema.ts";
+import { m } from "./i18n/account.ts";
+
+export const ACCOUNT_AUTH_BASE = "/api/auth";
+
+export const ACCOUNT_AUTH_ROUTES = {
+  /** No body, no session needed. Response: signInMethods, which ways to sign in this cloud offers (the page draws only those). Cacheable for SIGN_IN_METHODS_MAX_AGE_SECONDS. */
+  methods: { method: "GET", path: "/api/auth/methods" },
+  /** Body: emailCodeRequest. Response: `{success: true}` (also for an address with no account: one is made at sign-in, with an invite code). Sends EMAIL_CODE_LENGTH digits from EMAIL_CODE_FROM. */
+  sendCode: { method: "POST", path: "/api/auth/email-otp/send-verification-otp" },
+  /** Body: emailCodeSignIn. Response: `{token, user}` and the session cookie. A wrong code: 400 `INVALID_OTP`; after EMAIL_CODE_MAX_ATTEMPTS wrong ones 403 `TOO_MANY_ATTEMPTS` (ask for a new code); an old one 400 `OTP_EXPIRED`. A new account without a usable invite code: NOT_ALLOWED / NOT_FOUND (the emailed code still works). */
+  signInWithCode: { method: "POST", path: "/api/auth/sign-in/email-otp" },
+  /** Body: googleSignInRequest. Response: `{url, redirect: true}`: the page goes to `url` (Google, scopes `openid email profile` only). */
+  google: { method: "POST", path: "/api/auth/sign-in/social" },
+  /** Google's way back (a top-level navigation): 302 to `/` signed in, or to WEB_PAGES.signIn with `?error=<code>` (INVITE_SIGN_IN_ERRORS among them). */
+  googleCallback: { method: "GET", path: "/api/auth/callback/google" },
+} as const;
+
+export const EMAIL_CODE_LENGTH = 6;
+export const EMAIL_CODE_TTL_SECONDS = 600;
+/** Wrong codes allowed for one sent code; then it is dead and a new one must be asked for. */
+export const EMAIL_CODE_MAX_ATTEMPTS = 3;
+/** The page offers "send again" this long after a code went out. */
+export const EMAIL_CODE_RESEND_SECONDS = 30;
+/** Who the code comes from (Cloudflare's send_email binding). */
+export const EMAIL_CODE_FROM = "noreply@hachi.im";
+
+/** One @, a dot in the domain, no spaces; at most 254 characters. The cloud keeps it in lower case. */
+export const accountEmail = string({ min: 3, max: 254, pattern: /^[^\s@]{1,64}@[^\s@]+\.[^\s@]+$/, format: "email" });
+export const emailCodeRequest = object({ email: accountEmail, type: literal("sign-in") });
+
+// ---- invite codes (2026-11-08) ----
+// J-Inbox is invite-only for now: making an account needs an invite code, by either way of signing
+// in; an account that already exists signs in as ever, a code neither asked for nor used. A code
+// makes one account, then it is spent. Only the operator makes them (POST INVITE_ADMIN_PATH,
+// HOSTING_ADMIN_TOKEN); the cloud keeps a keyed hash of each, never the code.
+
+/** No 0/O, 1/I/L or U/V: read off a screen or a message and typed without a doubt. */
+export const INVITE_CODE_ALPHABET = "23456789ABCDEFGHJKMNPQRSTWXYZ";
+export const INVITE_CODE_LENGTH = 10;
+/** What a page may send as an invite code: what was typed (the cloud takes it as normalizeInviteCode does). */
+export const inviteCodeInput = string({ min: 1, max: 64, format: "invite-code" });
+
+type InviteRandom = (n: number) => Uint8Array;
+
+/** A new invite code, crypto-random, as it is shown: "XXXXX-XXXXX". */
+export function generateInviteCode(random: InviteRandom = (n) => crypto.getRandomValues(new Uint8Array(n))): string {
+  const n = INVITE_CODE_ALPHABET.length;
+  const limit = 256 - (256 % n);
+  let out = "";
+  while (out.length < INVITE_CODE_LENGTH)
+    for (const b of random(32)) {
+      if (b >= limit) continue;
+      out += INVITE_CODE_ALPHABET[b % n];
+      if (out.length === INVITE_CODE_LENGTH) break;
+    }
+  return `${out.slice(0, 5)}-${out.slice(5)}`;
+}
+
+/** The code's own characters ("XXXXXXXXXX"), in any case, with spaces and dashes typed into it gone; null: it cannot be one. */
+export function normalizeInviteCode(input: unknown): string | null {
+  if (typeof input !== "string" || input.length > 64) return null;
+  const c = input.toUpperCase().replace(/[\s-]+/g, "");
+  if (c.length !== INVITE_CODE_LENGTH) return null;
+  for (const ch of c) if (!INVITE_CODE_ALPHABET.includes(ch)) return null;
+  return c;
+}
+
+/** A new account without an invite code: what the cloud says (NOT_ALLOWED), and the page with it. */
+export const INVITE_REQUIRED_MESSAGE = m.inviteRequired;
+/** An invite code that is no code, or was used already (NOT_FOUND): which of the two is never said. */
+export const INVITE_INVALID_MESSAGE = m.inviteInvalid;
+/** Google's way back to the sign-in page (`?error=<code>`) for a new account: no invite code, one that does not work, too many tried. */
+export const INVITE_SIGN_IN_ERRORS = ["invite_required", "invite_invalid", "invite_rate_limited"] as const;
+export type InviteSignInError = (typeof INVITE_SIGN_IN_ERRORS)[number];
+/** Invite codes tried per minute from one address (Cloudflare's connecting IP), either way of signing in; then RATE_LIMITED. */
+export const INVITE_CODE_TRIES_PER_MINUTE = 5;
+
+/** The operator's: POST makes codes (inviteCreateBody -> inviteCreated), GET lists them (inviteList). */
+export const INVITE_ADMIN_PATH = "/fleet/admin/invites";
+export const INVITE_CREATE_MAX = 50;
+/**
+ * Enterprise invite codes (task #287, 2026-12-01): a code made with `enterpriseDays` makes an account that is
+ * enterprise (enterprise.ts) from the moment it is made, for that many days, then ends on its own. One code per person,
+ * as every invite code. Only a new account: an account that exists is never changed by a code. 30 for RE/MAX's agents.
+ */
+export const INVITE_ENTERPRISE_DAYS_MAX = 365;
+export const inviteCreateBody = object({ count: integer({ min: 1, max: INVITE_CREATE_MAX }), note: optional(string({ min: 0, max: 200 })), enterpriseDays: optional(integer({ min: 1, max: INVITE_ENTERPRISE_DAYS_MAX })) });
+/** An invite as the list shows it: its id, never its code. Times in epoch ms. `enterpriseDays`: null for an ordinary code. */
+export const inviteView = object({ id: string({ min: 1, max: 40, pattern: /^inv_[A-Za-z0-9_-]+$/ }), createdAt: integer({ min: 0, max: Number.MAX_SAFE_INTEGER }), note: nullable(string({ min: 0, max: 200 })), used: boolean(), usedAt: nullable(integer({ min: 0, max: Number.MAX_SAFE_INTEGER })), enterpriseDays: nullable(integer({ min: 1, max: INVITE_ENTERPRISE_DAYS_MAX })) });
+/** The codes just made, each shown this once. */
+export const inviteCreated = object({ items: array(object({ id: inviteView.shape.id, code: string({ min: 11, max: 11 }) }), { min: 1, max: INVITE_CREATE_MAX }) });
+export const inviteList = object({ items: array(inviteView, { max: 100_000 }) });
+
+export const emailCodeSignIn = object({ email: accountEmail, otp: string({ min: EMAIL_CODE_LENGTH, max: EMAIL_CODE_LENGTH, pattern: /^[0-9]+$/ }), inviteCode: optional(inviteCodeInput) });
+export const googleSignInRequest = object({ provider: literal("google"), inviteCode: optional(inviteCodeInput) });
+/** `google`: Continue with Google works here (the cloud has GOOGLE_SIGNIN_CLIENT_ID and _SECRET). A code by email always does. */
+export const signInMethods = object({ google: boolean() });
+/** How long a browser may keep the methods' answer: Google set up (or taken away) shows on the page within this. */
+export const SIGN_IN_METHODS_MAX_AGE_SECONDS = 60;
+/** An account's id (Better Auth's, opaque). The browser binds its tab and its cache to it (SESSION_SUB_HEADER, localCacheKey). */
+export const accountUserID = string({ min: 1, max: 128, pattern: /^[A-Za-z0-9_-]+$/, format: "user-id" });
+
+// ---- Raft as a connection ----
+// GET RAFT_CONNECT_PATH (a top-level navigation, signed in) goes to Raft's sign-in and comes back
+// to Settings > Connections: `?raft=connected`, or `?raft_error=<RaftConnectError>`. One Raft
+// server <-> one account. POST API_ROUTES.raftDisconnect ends it: agents lose the inbox at once, the
+// inbox itself is untouched. Raft's token for the agent directory lives 1 h: after that the page
+// asks to connect again (the same server is fine), never to sign in again. Connecting the same
+// server while connected (Settings' Reconnect) refreshes the token and keeps the owner's agent list
+// and settings; after a disconnect, connecting that same server again brings the list and the
+// agent-access switch back, and another server starts with none (access on).
+
+export const RAFT_CONNECT_ERRORS = [
+  /** Only a Raft server's owner or admin can connect it. */
+  "role",
+  /** That Raft server is connected to another account. */
+  "taken",
+  /** This account is connected to another Raft server: disconnect it first. */
+  "linked",
+  /** The Raft sign-in did not match this browser's session (expired, another account, replayed). */
+  "state",
+  /** Raft did not give a usable answer. */
+  "raft",
+] as const;
+export type RaftConnectError = (typeof RAFT_CONNECT_ERRORS)[number];
+
+/** What the cloud answers (NOT_ALLOWED) for anything agents need while the account has no Raft connection. */
+export const RAFT_NOT_CONNECTED_MESSAGE = m.raftNotConnected;
+
+// ---- per-account flags ----
+// Set only by the operator (POST /fleet/admin/users/<userID>/flags, HOSTING_ADMIN_TOKEN).
+
+export const userFlags = object({
+  /** Install J-Inbox on a Mac (pairing). Off by default: pairing answers NOT_ALLOWED with MAC_CONNECTOR_OFF_MESSAGE and the page shows nothing of it. */
+  macConnector: boolean(),
+});
+export const MAC_CONNECTOR_OFF_MESSAGE = m.macConnectorOff;
+/** Task #121 (2026-11-23, HAC-72): a Free account never installs Hachi on a Mac, whatever its flag says. */
+export const MAC_CONNECTOR_FREE_MESSAGE = m.macConnectorFree;
+/**
+ * Task #293 (2026-12-01): what /api/hosted/start answers (NOT_ALLOWED) to a Free account that has no cloud inbox, or
+ * whose cloud inbox's end came: Free runs its inbox itself (a self-hosted inbox); the cloud inbox comes with a plan.
+ */
+export const HOSTED_FREE_MESSAGE = m.hostedFree;
+
+export type EmailCodeRequest = Infer<typeof emailCodeRequest>;
+export type EmailCodeSignIn = Infer<typeof emailCodeSignIn>;
+export type SignInMethods = Infer<typeof signInMethods>;
+export type UserFlags = Infer<typeof userFlags>;
+export type InviteCreateBody = Infer<typeof inviteCreateBody>;
+export type InviteView = Infer<typeof inviteView>;

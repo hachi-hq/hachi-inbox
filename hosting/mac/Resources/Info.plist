@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!-- Hachi Inbox's Info.plist. build.sh fills in the values it marks as "set by build.sh" (name, id, version,
+     cloud, update feed) for the normal build or the dev build (build.sh -dev). -->
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>set by build.sh</string>
+  <key>CFBundleName</key><string>set by build.sh</string>
+  <key>CFBundleDisplayName</key><string>set by build.sh</string>
+  <key>CFBundleShortVersionString</key><string>set by build.sh</string>
+  <key>CFBundleVersion</key><string>set by build.sh</string>
+  <key>CFBundleExecutable</key><string>set by build.sh</string>
+  <key>CFBundleIconFile</key><string>AppIcon</string>
+  <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>CFBundleDevelopmentRegion</key><string>en</string>
+  <key>CFBundleAllowMixedLocalizations</key><true/>
+  <key>LSMinimumSystemVersion</key><string>13.0</string>
+  <key>LSApplicationCategoryType</key><string>public.app-category.productivity</string>
+  <!-- A menu bar app: no Dock icon, no app menu. -->
+  <key>LSUIElement</key><true/>
+  <key>NSHighResolutionCapable</key><true/>
+  <key>NSHumanReadableCopyright</key><string>Copyright 2026 Hachi Technologies, Inc.</string>
+  <!-- The Hachi this build links to, and its folder name under Application Support and Logs. -->
+  <key>HachiCloudURL</key><string>set by build.sh</string>
+  <key>HachiFolderName</key><string>set by build.sh</string>
+  <!-- hachi-bridged's chat apps. Telegram is not here: Hachi's Telegram app hash is never shipped. -->
+  <key>HachiNetworks</key><string>whatsapp,instagram,linkedin,messenger,twitter</string>
+  <key>HachiBridgedPort</key><string>set by build.sh</string>
+  <!-- Sparkle 2 (updates): the feed, and the public half of the EdDSA key that signs each update. The private
+       half is in the release Mac's login keychain (generate_keys --account hachi-inbox), never in the repo. -->
+  <key>SUFeedURL</key><string>set by build.sh</string>
+  <key>SUPublicEDKey</key><string>kARn6eH+IV+BIregNI89Uox6dEWP3hMcP0UhlU6g+4k=</string>
+  <key>SUEnableAutomaticChecks</key><true/>
+  <key>SUScheduledCheckInterval</key><integer>86400</integer>
+  <key>SUVerifyUpdateBeforeExtraction</key><true/>
+</dict>
+</plist>

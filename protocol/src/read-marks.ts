@@ -1,0 +1,80 @@
+// Read marks (HAC-65, added 2026-11-15): HACHI keeps the owner's own read state for email and chats.
+// The owner's page no longer tells the network (no Gmail UNREAD label change, no chat read receipt);
+// it sets a mark in the cloud instead. The cloud keeps the chat id sealed and the times, never text.
+//
+// Owner only: set_read_marks / list_read_marks (actions.ts) and the /live message `readMarks` (web.ts).
+//
+// A chat is unread in HACHI when its mark says read=false; read when read=true and its lastActivity
+// is at or before upTo; otherwise (no mark, or something newer came) as the network says.
+//
+// List marks (task #289, added 2026-12-01): Mark all read on All chats or on one app's list is one mark for
+// the whole list, read up to a time, however many chats it has (the page knows only some of them, and a
+// mark per chat would run into MAX_READ_MARKS). Every chat of that list is read up to upTo, as if it had a
+// read mark of its own up to then (listMarkOver). The cloud keeps them beside the chats' marks; a page or
+// an app gets them only when it asks (set_read_marks {lists}, list_read_marks {lists: true}, /live
+// readLists), so one from before never sees them.
+import { array, boolean, isoDateTime, nullable, object, type Infer } from "./schema.ts";
+import { chatID, networkName } from "./model.ts";
+
+/** Marks the cloud keeps per owner at most (the newest by when they were set); list_read_marks returns at most this. */
+export const MAX_READ_MARKS = 5000;
+/** Marks one set_read_marks call takes at most (Mark all read sends them in chunks of this). */
+export const MAX_READ_MARKS_PER_SET = 500;
+
+/** One chat's read mark: read=true up to `upTo` (the chat's lastActivity when marked), or read=false (marked unread). */
+export const readMark = object({ chatID, read: boolean(), upTo: isoDateTime() });
+export type ReadMark = Infer<typeof readMark>;
+
+/** The /live message's fields: the marks just set (to the owner's other pages). */
+export const readMarksLiveFields = { items: array(readMark, { max: MAX_READ_MARKS_PER_SET }) };
+
+// --- list marks (task #289) ---
+
+/** List marks the cloud keeps per owner at most: All chats' and one per app (the newest by when they were set). */
+export const MAX_LIST_READ_MARKS = 100;
+
+/**
+ * A whole list read up to `upTo` (Mark all read there): `network` null is All chats, which is every chat
+ * (whatever its inbox: an archived or low-priority one too); a network's name (as on chats, any case) is
+ * that app's list, which has its archived chats too. `upTo` is the newest activity of the list's chats the
+ * page has (what the owner saw, not the page's clock); the cloud keeps it no later than its own now.
+ */
+export const listReadMark = object({ network: nullable(networkName), upTo: isoDateTime() });
+export type ListReadMark = Infer<typeof listReadMark>;
+
+/** The /live message's fields: the list marks just set (to the owner's pages that read them). */
+export const readListsLiveFields = { items: array(listReadMark, { max: MAX_LIST_READ_MARKS }) };
+
+/** A list mark's key: "" for All chats, else the network's name in lower case (the lists match it so). */
+export const listMarkKey = (network: string | null): string => (network === null ? "" : network.toLowerCase());
+
+/** List marks by key (listMarkKey), each the time its list was read up to in ms: what listReadUpTo reads. */
+export function listMarksByKey(items: Iterable<ListReadMark>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const m of items) {
+    const k = listMarkKey(m.network);
+    const t = Date.parse(m.upTo);
+    if (Number.isFinite(t) && t > (out.get(k) ?? -Infinity)) out.set(k, t);
+  }
+  return out;
+}
+
+/** The newest time a chat of this network was read up to by a list mark (All chats' or its app's), in ms; null: none. */
+export function listReadUpTo(network: string, lists: ReadonlyMap<string, number>): number | null {
+  if (!lists.size) return null;
+  const all = lists.get("");
+  const own = lists.get(network.toLowerCase());
+  return all === undefined ? (own ?? null) : own === undefined ? all : Math.max(all, own);
+}
+
+/**
+ * The mark that stands for a chat with a list mark over it (read up to `upTo`, ms; null: none): a read mark up to then,
+ * unless its own mark says more. Its own read=false set after the list mark (a later upTo: a mark of unread is up to when it
+ * was set) keeps it unread; its own read=true up to a later time stands. Read the same way on the page and in the cloud.
+ */
+export function listMarkOver(m: ReadMark | undefined, chatID: string, upTo: number | null): ReadMark | undefined {
+  if (upTo === null) return m;
+  if (m && Date.parse(m.upTo) > upTo) return m;
+  if (m && m.read && Date.parse(m.upTo) === upTo) return m;
+  return { chatID, read: true, upTo: new Date(upTo).toISOString() };
+}

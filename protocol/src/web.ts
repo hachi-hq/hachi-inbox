@@ -1,0 +1,873 @@
+// Browser <-> cloud: JSON HTTP API under /api and the /live WebSocket.
+// Auth: the person's account session cookie (account.ts; sessionCookieName(origin, "human"):
+// __Host- prefix on https, HttpOnly, SameSite=Lax, Path=/). Every request on this surface runs
+// authorizeSurface(principal, "web", link) (auth.ts): only a signed-in person, in their own room,
+// never an agent session. Every non-GET /api request and POST /auth/logout must also send the CSRF_HEADER
+// with value "1". Every /api response carries API_NO_STORE_HEADERS; every HTML page WEB_HTML_HEADERS.
+// Request lines (path + query) never carry content: no chat ids, asset URLs, file names or text,
+// because URLs end up in Worker logs, browser history and proxies. Such values go in POST bodies.
+import {
+  array,
+  assetUrl,
+  boolean,
+  cursor,
+  discriminated,
+  enumOf,
+  formatIssues,
+  integer,
+  isoDateTime,
+  literal,
+  nullable,
+  object,
+  optional,
+  parse,
+  refine,
+  string,
+  text,
+  type Infer,
+  type Issue,
+  type Schema,
+} from "./schema.ts";
+import { errorBody, errorCode } from "./errors.ts";
+import { plan, planOverBanner, profilePicture } from "./plans.ts";
+import { syncFrame } from "./sync.ts";
+import { beeperHealth, chatID, emailRecipient, messageID, ownId, versionString } from "./model.ts";
+import { SNOOZE_REASONS } from "./snooze.ts";
+import { draftMeta, MAX_ACTIVE_DRAFTS, raftAgentID } from "./drafts.ts";
+import { delegationMeta } from "./delegations.ts";
+import { TRIAGE_TAUGHT, triageLiveFields } from "./triage.ts";
+import { readListsLiveFields, readMarksLiveFields } from "./read-marks.ts";
+import { storyKey } from "./stories.ts";
+import { HACHI_CHAT_WRITING_MAX, hachiChatAt, hachiChatRequestID } from "./hachi-chat.ts";
+import { approvalView, canonicalOrigin, MAX_PENDING_APPROVALS_PER_ROOM } from "./agent.ts";
+import { accountEmail, accountUserID, userFlags } from "./account.ts";
+import { deviceKind } from "./pairing.ts";
+import { HACHI_BROWSER_LIVE_ORIGIN, HACHI_SCREEN_STREAM_ORIGIN, INSTAGRAM_EMBED_ORIGIN, X_EMBED_ORIGIN } from "./textutil.ts";
+import { eventFrame } from "./frames.ts";
+import type { ActionName } from "./actions.ts";
+import { AGENT_SESSION_MAX_AGE_SECONDS, APPROVAL_DONE_MAX, HUMAN_SESSION_ABSOLUTE_SECONDS, MAX_APPROVAL_BATCH, MAX_FRAME_BYTES, MAX_SEND_TEXT_LENGTH } from "./limits.ts";
+
+/** The APNs device token is encoded as bytes in hex. Apple can change its length. */
+export const iosPushDeviceToken = string({ min: 2, max: 512, pattern: /^(?:[a-f0-9]{2})+$/i, format: "apns-device-token" });
+/** A 32-byte key in unpadded base64url. The final sextet's unused bits must be zero. */
+export const iosDraftPreviewKey = string({ min: 43, max: 43, pattern: /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/, format: "draft-preview-key" });
+/** An enabled registration defaults to draft-ready alerts only. A preview key applies to draft-ready alerts. */
+export const iosDraftAlertSetting = discriminated("enabled", {
+  true: refine(object({
+    enabled: literal(true),
+    token: iosPushDeviceToken,
+    previewKey: optional(iosDraftPreviewKey),
+    draftReady: optional(boolean()),
+    agentAttention: optional(boolean()),
+  }), ({ draftReady, agentAttention }) => draftReady !== false || agentAttention === true ? null : "Enable at least one alert category"),
+  false: object({ enabled: literal(false) }),
+});
+
+export const CSRF_HEADER = "x-j-inbox-csrf";
+/**
+ * The account (user id, /api/me's user.id) the browser bound its local cache to. Sent on every /api
+ * request after boot; the cloud answers 401 UNAUTHENTICATED when it is not the session's account,
+ * so a tab never receives (and caches) another account's data after a sign-in in another tab
+ * replaced the cookie.
+ */
+export const SESSION_SUB_HEADER = "x-j-inbox-sub";
+export const LIVE_PATH = "/live";
+/**
+ * MessageItem keys added after pages and apps that refuse a key they do not know were out (2026-11-12: seenBy,
+ * linkPreview). The cloud gives them only to a page that says it reads them, comma-separated, in MESSAGE_KEYS_HEADER on
+ * its /api requests and in `keys` on /live's URL. A page or app from before says nothing and gets its messages without
+ * them, as it always did (an open tab from before a deploy keeps syncing once a connector sends them). Agents get every key.
+ */
+export const LATER_MESSAGE_KEYS = ["seenBy", "linkPreview"] as const;
+export const MESSAGE_KEYS_HEADER = "x-j-inbox-message-keys";
+/** Close codes the room uses on /live sockets (connector sockets use CLOSE_CODES). */
+export const LIVE_CLOSE_CODES = {
+  /** Evicted because the owner has too many /live sockets open: do not reconnect on your own. */
+  TOO_MANY_TABS: 4429,
+} as const;
+
+/**
+ * Task #293: GET /api/me with this header ("1") also says the device's kind and the oldest connector the cloud supports
+ * (meResponse device.kind, device.minVersion). Only to a client that asks: pages and iPhone builds from before parse
+ * /api/me strictly.
+ */
+export const ME_DEVICE_KIND_HEADER = "x-j-inbox-device-kind";
+
+export const API_ROUTES = {
+  me: { method: "GET", path: "/api/me" },
+  /** Body: the action's params. Response: apiResponse(action result). Humans never need approval. */
+  action: { method: "POST", path: "/api/actions/{action}" },
+  /**
+   * Body: mediaRequest {url, lane?}. Response: raw bytes with mediaResponseHeaders(mimeType), or a JSON error.
+   * POST (not GET) so the CSRF header is required and the asset URL never appears in a URL or log.
+   * The web UI shows the bytes through a blob: object URL.
+   */
+  media: { method: "POST", path: "/api/media" },
+  /**
+   * Body (application/octet-stream): one line of uploadHead JSON {fileName, mimeType, size}, "\n",
+   * then exactly `size` bytes of the file. The file name stays out of the URL and the headers. The
+   * Worker relays the bytes to the owner's computer in chunks (upload_store_*), keeping none of it.
+   * Response: apiResponse(uploadInfo). Owner only; needs "attachments.v1" (NOT_SUPPORTED otherwise).
+   */
+  upload: { method: "POST", path: "/api/upload" },
+  /**
+   * Body: uploadReadRequest {uploadId}. Response: the file's raw bytes with mediaResponseHeaders(its
+   * type), or a JSON error, like media. The owner's preview of a file in the connector's upload store
+   * (a draft's, or the composer's): relayed chunk by chunk, keeping none of it. Owner only; needs
+   * "upload-read.v1" (NOT_SUPPORTED otherwise). The id stays out of the URL.
+   */
+  uploadRead: { method: "POST", path: "/api/upload/read" },
+  /**
+   * Body: emailHtmlRequest {chatID, messageID, sanitizer: 2}. Response: 200 with the email's HTML as text, streamed as it comes
+   * from the computer, with EMAIL_HTML_HEADERS (email-inline.ts), or a JSON error (apiResponse, httpStatusForError:
+   * OFFLINE, NOT_SUPPORTED, RATE_LIMITED, TOO_LARGE, NOT_FOUND, ...). The HTML is the email's own, not sanitized:
+   * the connector only caps its size and puts the message's cid: pictures in as data: URIs. The page sanitizes it
+   * (DOMPurify, trackers out) and draws it in a shadow root under its CSP, keeping it in memory (EMAIL_INLINE_LRU).
+   * A stream cut short errors the body: the page shows the text. Our own page only (Sec-Fetch-Site same-origin when
+   * sent). Owner only; needs "email-html.v1" (NOT_SUPPORTED otherwise). Nothing kept in the cloud.
+   */
+  emailHtml: { method: "POST", path: "/api/email/html" },
+  devices: { method: "GET", path: "/api/devices" },
+  /**
+   * Before answering {revoked:true} the room closes the device's live /connect socket with 4403
+   * REVOKED and stops routing requests to it; in-flight requests to it fail (writes:
+   * UNKNOWN_OUTCOME). Marking the D1 row alone is not enough: a connected socket would keep
+   * receiving every req frame.
+   */
+  revokeDevice: { method: "POST", path: "/api/devices/{id}/revoke" },
+  /** Body: iosDraftAlertSetting. Saves the iPhone's selected alert categories. */
+  iosDraftAlerts: { method: "POST", path: "/api/ios/draft-alerts" },
+  /** Where the owner is signed in (added 2026-11-14): the account's live sessions, this one first. Response: sessionsResponse. */
+  sessions: { method: "GET", path: "/api/sessions" },
+  /**
+   * Signs one other session out: its row goes, its /live sockets close, and its next request is UNAUTHENTICATED (another
+   * isolate may still take it for up to 10 s, cloud's AUTH_CACHE_TTL_MS, as with a sign-out). This one's own: BAD_PARAMS (use logout).
+   * Response: endSessionsResponse. Audited as account.session_end.
+   */
+  endSession: { method: "POST", path: "/api/sessions/{id}/end" },
+  /** Signs every other session out, as endSession. Response: endSessionsResponse. Audited as account.sessions_end_others. */
+  endOtherSessions: { method: "POST", path: "/api/sessions/end-others" },
+  /** Every waiting request, and the decided ones still kept (APPROVAL_DONE_MAX, APPROVAL_DONE_KEEP_MS). */
+  approvals: { method: "GET", path: "/api/approvals" },
+  /** Body: approvalDecisionRequest. Approve schedules the run APPROVAL_UNDO_MS later (status scheduled); deny is immediate. Both undoable until then. */
+  decideApproval: { method: "POST", path: "/api/approvals/{id}/decision" },
+  /** Body: approvalBatchRequest (up to MAX_APPROVAL_BATCH). Response: approvalBatchResponse, one result per id, in order. */
+  decideApprovals: { method: "POST", path: "/api/approvals/decisions" },
+  /** Takes back a decision within APPROVAL_UNDO_MS (scheduled, or denied by the owner): the request waits again. CONFLICT once it ran. Response: approvalDecisionResponse. */
+  undoApproval: { method: "POST", path: "/api/approvals/{id}/undo" },
+  /** Query: ?cursor&limit (limit 1-100, default 50). */
+  audit: { method: "GET", path: "/api/audit" },
+  pairLookup: { method: "POST", path: "/api/pair/lookup" },
+  pairConfirm: { method: "POST", path: "/api/pair/confirm" },
+  /** The owner's agent-access switch (on by default after pairing). Response: settingsResponse. */
+  settings: { method: "GET", path: "/api/settings" },
+  /** Body: settingsRequest. Response: settingsResponse. */
+  updateSettings: { method: "POST", path: "/api/settings" },
+  /**
+   * A Raft agent's picture (Settings > Agents, the draft picker), fetched by the cloud from the
+   * avatar URL in the stored directory (Raft's origin only, images only, capped) and served from
+   * the app's origin, so the page asks no one else for it. {id} is a raftAgentID (server
+   * metadata, not chat content). 404 when there is none.
+   */
+  agentAvatar: { method: "GET", path: "/api/agent-avatar/{id}" },
+  /**
+   * Body: senderPictureRequest {address, bimi?}. Response: a Gmail sender's picture as raw bytes with senderPictureHeaders, or
+   * a JSON error (NOT_FOUND: none). The cloud finds it (the domain's BIMI logo when `bimi`, Gravatar, the company site's
+   * icon), fetches and caches it, and the browser never asks anyone else. POST: the address stays out of the URL and logs.
+   */
+  senderPicture: { method: "POST", path: "/api/sender-picture" },
+  /** End the account's Raft connection (account.ts "Raft as a connection"). Response: `{raft: null}`. */
+  raftDisconnect: { method: "POST", path: "/api/connections/raft/disconnect" },
+  /** Task #129: body redeemBody {code}. Response: apiResponse(redeemResult): the plan the account has now and its end. Web only. */
+  redeem: { method: "POST", path: "/api/me/redeem" },
+  /** Task #173: response apiResponse(enterpriseView): whether the signed-in account is enterprise now, and when that ends. Web only. */
+  enterprise: { method: "GET", path: "/api/enterprise" },
+  /**
+   * Body: unfurlRequest {url}, a link in a message the owner is looking at. Response: apiResponse(linkPreview): what the
+   * page says of itself (its og: and twitter: tags, else its <title>), read by the cloud (https, public hosts only,
+   * capped, kept nowhere: the answer only passes through), never by the browser. Empty when the page says nothing. The
+   * link stays out of the URL. Over the account's budget: RATE_LIMITED (the page asks again the next time it shows the link).
+   */
+  unfurl: { method: "POST", path: "/api/unfurl" },
+  /**
+   * Body: unfurlRequest {url} of the page, never of a picture. Response: the picture that page names (linkPreview.image),
+   * its bytes with mediaResponseHeaders-like headers (images only, capped), or a JSON error: the page's CSP stays
+   * img-src 'self' blob:, and the cloud is no proxy for any other address.
+   */
+  unfurlImage: { method: "POST", path: "/api/unfurl/image" },
+  /**
+   * Task #296 (HAC-110, 2026-12-02): whether voice input is on in this deployment (the cloud's VOICE_ON "on" and its
+   * ElevenLabs key). Response: apiResponse(voiceStatusResponse) {on: true}; off: NOT_FOUND. The page asks once per load and
+   * shows the Hachi chat composer's mic only on {on: true}. /api/me says nothing of it (older iPhone apps read it strictly).
+   */
+  voice: { method: "GET", path: "/api/voice" },
+  /**
+   * Task #296: no body. Response: apiResponse(voiceTokenResponse): a single-use ElevenLabs token (15 minutes, consumed by
+   * the one recording it opens), with which the page talks to ElevenLabs Scribe itself (VOICE_REALTIME_URL): the audio never
+   * passes through us and we keep none of it. Off: NOT_FOUND; over VOICE_TOKENS_PER_WINDOW: RATE_LIMITED; ElevenLabs down:
+   * UPSTREAM_DOWN. Owner only, CSRF as every non-GET.
+   */
+  voiceToken: { method: "POST", path: "/api/voice/token" },
+  /**
+   * Task #296 (v2, 2026-12-02): body voiceCleanupRequest {text, names?}: one finished recording's raw words (and the
+   * names to spell right). Response: apiResponse(voiceCleanupResponse) {text}: the same words lightly tidied by a fast model
+   * (Cerebras, VOICE_CLEANUP_MODEL): fillers, stutters and spoken corrections out, punctuation in, nothing added. Kept
+   * nowhere. Off (or no Cerebras key): NOT_FOUND; over VOICE_CLEANUPS_PER_WINDOW: RATE_LIMITED; the model down, slow or
+   * rambling: UPSTREAM_DOWN. On any failure the page keeps the raw words, silently. Owner only, CSRF as every non-GET.
+   */
+  voiceCleanup: { method: "POST", path: "/api/voice/cleanup" },
+} as const;
+
+export function agentAvatarPath(agentID: string): string {
+  if (!parse(raftAgentID, agentID).ok) throw new Error("invalid agent id");
+  return `/api/agent-avatar/${encodeURIComponent(agentID)}`;
+}
+
+// --- voice input (task #296, HAC-110, 2026-12-02) ---
+// The Hachi chat composer's mic, web only: tap to start, tap to stop; the words come in live and stay in the box for the
+// owner to edit and send (never sent on their own). The page talks to ElevenLabs Scribe directly, with a single-use token
+// the cloud asks ElevenLabs for (API_ROUTES.voiceToken), so the audio never passes through our servers and is never stored.
+/** ElevenLabs' realtime speech-to-text model the page asks for. */
+export const VOICE_MODEL_ID = "scribe_v3_live";
+/** One recording's longest time, in seconds: the token's session ends there (max_session_duration_seconds) and the page stops. */
+export const VOICE_MAX_SECONDS = 300;
+/** Where the page opens its WebSocket (the CSP's connect-src names VOICE_ORIGIN). */
+export const VOICE_ORIGIN = "wss://api.elevenlabs.io";
+export const VOICE_REALTIME_URL = `${VOICE_ORIGIN}/v1/speech-to-text/realtime`;
+/** Words that help the model spell the owner's names right: at most this many, each 1 to VOICE_KEYTERM_MAX characters. */
+export const VOICE_KEYTERMS_MAX = 100;
+export const VOICE_KEYTERM_MAX = 50;
+/** Tokens one account may ask for in VOICE_TOKEN_WINDOW_MS (the cloud's, per isolate); more: RATE_LIMITED. */
+export const VOICE_TOKENS_PER_WINDOW = 30;
+export const VOICE_TOKEN_WINDOW_MS = 10 * 60_000;
+/** GET API_ROUTES.voice when the switch is on (off: NOT_FOUND, so there is no false answer). */
+export const voiceStatusResponse = object({ on: literal(true) });
+export type VoiceStatusResponse = Infer<typeof voiceStatusResponse>;
+/** POST API_ROUTES.voiceToken: the token for one recording, the model, its longest time and the keyterms (may be empty). */
+export const voiceTokenResponse = object({
+  token: string({ min: 1, max: 4096 }),
+  modelId: literal(VOICE_MODEL_ID),
+  maxSeconds: literal(VOICE_MAX_SECONDS),
+  keyterms: array(string({ min: 1, max: VOICE_KEYTERM_MAX }), { max: VOICE_KEYTERMS_MAX }),
+});
+export type VoiceTokenResponse = Infer<typeof voiceTokenResponse>;
+// Task #296 (v2, 2026-12-02): after the owner taps done, the words are tidied once (API_ROUTES.voiceCleanup) before
+// they land in the box. Multi-line text both ways: a model may answer in two paragraphs, and the page must not refuse that.
+/** The longest text tidied, in characters, both what the page sends and what the cloud gives back (5 minutes of speech fit). */
+export const VOICE_CLEANUP_TEXT_MAX = 8000;
+/** Cleanups one account may ask for in VOICE_TOKEN_WINDOW_MS (the cloud's, per isolate); more: RATE_LIMITED. */
+export const VOICE_CLEANUPS_PER_WINDOW = 60;
+/** Cerebras' model that tidies the words (fast enough to answer within the page's short wait). */
+export const VOICE_CLEANUP_MODEL = "qwen-3.8-27b";
+/** POST API_ROUTES.voiceCleanup: the raw words and, if the page has them, the names to spell right (the token's keyterms). */
+export const voiceCleanupRequest = object({
+  text: text({ min: 1, max: VOICE_CLEANUP_TEXT_MAX }),
+  names: optional(array(string({ min: 1, max: VOICE_KEYTERM_MAX }), { max: VOICE_KEYTERMS_MAX })),
+});
+export type VoiceCleanupRequest = Infer<typeof voiceCleanupRequest>;
+/** POST API_ROUTES.voiceCleanup: the tidied words. */
+export const voiceCleanupResponse = object({ text: text({ min: 1, max: VOICE_CLEANUP_TEXT_MAX }) });
+export type VoiceCleanupResponse = Infer<typeof voiceCleanupResponse>;
+
+export const settingsResponse = object({ agentAccess: boolean() });
+export const settingsRequest = object({ agentAccess: boolean() });
+export type SettingsResponse = Infer<typeof settingsResponse>;
+export type SettingsRequest = Infer<typeof settingsRequest>;
+
+/**
+ * Pages of the web UI. The cloud serves index.html for each and builds its links from them
+ * (approveURL, owner notices); the UI routes on the same paths. Only J-Inbox's own ids appear.
+ */
+export const WEB_PAGES = {
+  inbox: "/",
+  pair: "/pair",
+  /** The Agents page's older address (2026-11-14; gone from the web in task #122 and from the iPhone app in task #205): it opens the inbox's Needs you. Build no new link to it. */
+  agentsHome: "/agents",
+  /** Older addresses (HAC-82, 2026-11-25: there is no requests page any more): they open the inbox's Needs you, `approval` with that request open. Build no new link to them but the iPhone app's own (its web screen shows a request on its page at `approval`, task #205). */
+  approvals: "/approvals",
+  approval: "/approvals/{id}",
+  /** An agent's request, in the inbox (HAC-82): a new email open in the right pane, a request on a chat in that chat. `approveURL` and every new link to a request. */
+  request: "/?request={id}",
+  email: "/settings/email",
+  chats: "/settings/chats",
+  devices: "/settings/devices",
+  /** Settings > Privacy & Security: where the account is signed in (each session, with Sign out), Activity, and how Hachi keeps the owner's data (added 2026-11-14). */
+  security: "/settings/security",
+  behavior: "/settings/behavior",
+  /** The Raft server's agents that may draft replies (added 2026-10-28). */
+  agents: "/settings/agents",
+  activity: "/settings/activity",
+  appearance: "/settings/appearance",
+  account: "/settings/account",
+  /** Settings > Connections: Raft (connect, connected as @handle on its server, disconnect). Added 2026-11-08 (task #13). */
+  connections: "/settings/connections",
+  /** Settings > Feedback: the account's feedback to the Hachi team and their replies (Hands, through /api/feedback). Added 2026-11-09 (task #15). */
+  feedback: "/settings/feedback",
+  /** Settings > Preferences: Appearance and Behavior on one page (2026-11-14); their own addresses still open it. */
+  preferences: "/settings/preferences",
+  /** Sign-in (Google or a code by email). Google's way back sends errors here as `?error=<code>`. Added 2026-11-08 (task #13). */
+  signIn: "/sign-in",
+  /** Onboarding's last step (2026-11-08): connect Raft and choose agents, or skip it. */
+  welcomeAgents: "/welcome/agents",
+  /** Settings > Dynamic delegation: a section of its own, out of Agents (2026-11-16): the switch, who handles what, pinned senders, the owner's rules. */
+  delegation: "/settings/delegation",
+  /** Settings > Hachi (task #61, 2026-11-19): the usage bar, Hachi's own agent (on, its model: task #283), its computer and its memory. */
+  hachi: "/settings/hachi",
+  /** Settings > Tools (task #174, 2026-11-25): a switch for each tool of Hachi's own agent, and DocuSign's sign-in (tools.ts TOOL_BACK_PATHS.tools). */
+  tools: "/settings/tools",
+  /** Settings > Skills (task #222, 2026-11-27): a switch for each skill of Hachi's own agent (protocol skills.ts), beside Tools. */
+  skills: "/settings/skills",
+  /** One skill, read only (task #222, 2026-11-27: "at least allow viewing the skill's content"): its SKILL.md how-to and its other files, opened from its row on Settings > Skills (Back goes there). `{id}` is a skill's id. */
+  skill: "/settings/skills/{id}",
+  /** The owner's own chat with Hachi (task #98, 2026-11-21): its row stands above Unread. */
+  hachiChat: "/hachi",
+  /** The owner's Vault (task #173 part C): an Enterprise account's alone; for any other the page is Not found and nothing links to it. */
+  vault: "/library",
+  /** An older address of Settings > Email (until 2026-11-04): it still opens, and the UI puts the new one in the address bar. Build no new link to it. */
+  accounts: "/settings/accounts",
+  /** An older address of Settings > Behavior, the same way. */
+  general: "/settings/general",
+} as const;
+export type WebPage = keyof typeof WEB_PAGES;
+
+const OWN_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+export function webPagePath(page: WebPage, id?: string): string {
+  const tpl: string = WEB_PAGES[page];
+  if (tpl === undefined) throw new Error("unknown page");
+  if (!tpl.includes("{id}")) {
+    if (id !== undefined) throw new Error("this page takes no id");
+    return tpl;
+  }
+  if (typeof id !== "string" || !OWN_ID_RE.test(id)) throw new Error("invalid id");
+  return tpl.replace("{id}", id);
+}
+
+export function webPageURL(appOrigin: string, page: WebPage, id?: string): string {
+  return canonicalOrigin(appOrigin) + webPagePath(page, id);
+}
+
+/**
+ * The privacy policy and the terms (2026-11-08): on the marketing site only, kept there, not in this repo.
+ * Every link to them is one of these; the app answers the paths it served them on with 301 here (LEGAL_REDIRECTS).
+ */
+export const PRIVACY_URL = "https://hachi.im/privacy";
+export const TERMS_URL = "https://hachi.im/terms";
+
+/**
+ * The paths the app served its own legal pages on until 2026-11-08 (web/static/*.html through the assets, which
+ * answered /privacy and sent /privacy.html and /privacy/ there): each is now 301 to its page on hachi.im, on any of
+ * the app's hosts.
+ */
+export const LEGAL_REDIRECTS: Readonly<Record<string, string>> = {
+  "/privacy": PRIVACY_URL,
+  "/privacy/": PRIVACY_URL,
+  "/privacy.html": PRIVACY_URL,
+  "/terms": TERMS_URL,
+  "/terms/": TERMS_URL,
+  "/terms.html": TERMS_URL,
+};
+
+/** Where an old legal page's path moved (LEGAL_REDIRECTS), or null. */
+export function legalRedirectOf(pathname: string): string | null {
+  return Object.hasOwn(LEGAL_REDIRECTS, pathname) ? LEGAL_REDIRECTS[pathname]! : null;
+}
+
+/** Sign out: expire the session cookie (expiredSessionCookie), drop the server-side session, send LOGOUT_RESPONSE_HEADERS. CSRF header required. */
+export const AUTH_LOGOUT = { method: "POST", path: "/auth/logout" } as const;
+
+/** `lane: "avatar"`: a picture of a person or a chat, in the room's avatar lane (media-lanes.ts); absent: a file. */
+export const mediaRequest = object({ url: assetUrl(), lane: optional(literal("avatar")) });
+export type MediaRequest = Infer<typeof mediaRequest>;
+
+/** `bimi`: the email passed DMARC for this address's domain (emailHeaders.dmarcPass), so the domain's BIMI logo may be its picture. */
+export const senderPictureRequest = object({ address: emailRecipient, bimi: optional(boolean()) });
+export type SenderPictureRequest = Infer<typeof senderPictureRequest>;
+/** What a sender's picture may be. The page redraws svg and ico as a PNG before showing one: it never makes a source of them. */
+export const SENDER_PICTURE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp", "image/x-icon", "image/svg+xml"] as const;
+export type SenderPictureType = (typeof SENDER_PICTURE_TYPES)[number];
+/** On POST /api/sender-picture's bytes: inert if opened (sandbox, nosniff), never cached by the browser (the page keeps it in memory). */
+export function senderPictureHeaders(type: SenderPictureType): Record<string, string> {
+  return { ...API_NO_STORE_HEADERS, "Content-Type": type, "Content-Disposition": "inline", "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; sandbox", "Cross-Origin-Resource-Policy": "same-origin" };
+}
+/**
+ * A link to read for its preview: https only, as a message has it (the cloud decides whether it may go there). `rich`
+ * (2026-11-12): the answer may carry linkPreview's later keys (an older page or app, which does not ask, would refuse them).
+ */
+export const unfurlRequest = object({ url: string({ min: 9, max: 2048, pattern: /^https:\/\/[^\s<>"'`]+$/, format: "https-url" }), rich: optional(literal(true)) });
+export type UnfurlRequest = Infer<typeof unfurlRequest>;
+/** An X post as X's public embed data has it (the cloud reads it: x.com's own page says little): plain text. */
+export const xPost = object({
+  id: string({ min: 1, max: 25, pattern: /^\d+$/ }),
+  name: string({ min: 1, max: 80 }),
+  handle: string({ min: 1, max: 15, pattern: /^[A-Za-z0-9_]+$/ }),
+  text: optional(string({ min: 1, max: 1000 })),
+  /** Its first picture or video (the preview's `image` is it, or its video's poster). */
+  media: optional(enumOf(["photo", "video"] as const)),
+  at: optional(isoDateTime()),
+});
+export type XPost = Infer<typeof xPost>;
+
+/**
+ * What a page says of itself, plain text, each part optional; `image`: POST /api/unfurl/image has its picture. Only to a
+ * `rich` request: `imageWidth`/`imageHeight` (the picture's size as the page says it), `large` (the page asks for a large
+ * picture: twitter:card summary_large_image) and `xPost` (an X post's link: the post).
+ */
+export const linkPreview = object({
+  siteName: optional(string({ min: 1, max: 80 })),
+  title: optional(string({ min: 1, max: 200 })),
+  description: optional(string({ min: 1, max: 300 })),
+  image: optional(literal(true)),
+  imageWidth: optional(integer({ min: 1, max: 100_000 })),
+  imageHeight: optional(integer({ min: 1, max: 100_000 })),
+  large: optional(literal(true)),
+  xPost: optional(xPost),
+});
+export type LinkPreview = Infer<typeof linkPreview>;
+
+/**
+ * `sanitizer: 2`: the page sanitizes the email itself (DOMPurify, trackers out; since 2026-11-12 the connector sends the
+ * HTML as Gmail has it). A page from before (no field) gets NOT_SUPPORTED and shows the text: it expected HTML already
+ * cleaned by the connector, and a tab left open across the release must not draw raw HTML with its older rules.
+ */
+export const EMAIL_HTML_SANITIZER = 2;
+export const emailHtmlRequest = object({ chatID, messageID, sanitizer: literal(EMAIL_HTML_SANITIZER) });
+export type EmailHtmlRequest = Infer<typeof emailHtmlRequest>;
+
+/** On every /api response (JSON and media). */
+export const API_NO_STORE_HEADERS = { "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff" } as const;
+
+export const LOGOUT_RESPONSE_HEADERS = { "Clear-Site-Data": '"cache", "storage"', "Cache-Control": "no-store" } as const;
+
+// Types a browser only ever renders as inert media. Everything else (html, svg, xml, pdf, scripts,
+// text, unknown) is served as an application/octet-stream download.
+const INLINE_MEDIA_RE = /^(?:image\/(?:png|jpeg|gif|webp)|video\/(?:mp4|webm)|audio\/[a-z0-9][a-z0-9.+-]{0,126})$/;
+
+/**
+ * Headers for every /api/media response (the app origin). Attacker-supplied bytes (a contact can
+ * send any file) must never run as a page here: nosniff, sandbox CSP, no inline rendering of
+ * active types, no caching, and no attacker-chosen file name in headers.
+ */
+export function mediaResponseHeaders(mimeType: string): Record<string, string> {
+  const mime = typeof mimeType === "string" ? mimeType.trim().toLowerCase() : "";
+  const inline = INLINE_MEDIA_RE.test(mime);
+  return {
+    "Content-Type": inline ? mime : "application/octet-stream",
+    "Content-Disposition": inline ? "inline" : "attachment",
+    "X-Content-Type-Options": "nosniff",
+    "Content-Security-Policy": "sandbox; default-src 'none'",
+    "Cache-Control": "no-store",
+    "Cross-Origin-Resource-Policy": "same-origin",
+  };
+}
+
+/**
+ * On every HTML response of the app (/, /pair, the approval page, ...). The approve and pair pages
+ * act on one click, so they must never be framed (clickjacking), and the UI renders hostile chat
+ * text, so no inline script may ever run. Images and media are shown through blob: object URLs
+ * made from POST /api/media, so img-src and media-src also allow blob:. An email drawn in the page
+ * (email-inline.ts) shows its own pictures as data:, and the others through the cloud (EMAIL_IMAGE_PATH, task #201:
+ * never from where they are, so img-src has no https:). A shared
+ * Instagram reel plays straight from Instagram's CDN (reel_stream), so media-src allows its two hosts' subdomains.
+ * Nothing else: no inline style either (the email's styles go through the CSSOM).
+ */
+export const WEB_HTML_HEADERS = {
+  "Content-Security-Policy": "default-src 'self'; script-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' blob: data:; media-src 'self' blob: https://*.cdninstagram.com https://*.fbcdn.net",
+  "X-Frame-Options": "DENY",
+  "Referrer-Policy": "no-referrer",
+  "X-Content-Type-Options": "nosniff",
+  "Cache-Control": "no-store",
+  // CASA (task #201): no other site reads these pages or holds a window on them, and no powerful feature the app does
+  // not use (it reads and writes the clipboard, which these leave on). Task #296 (HAC-110, 2026-12-02): the Hachi
+  // chat's voice input uses the microphone, so our own pages may ask for it (microphone=(self)); no frame of anyone's may.
+  "Cross-Origin-Resource-Policy": "same-origin",
+  "Cross-Origin-Opener-Policy": "same-origin",
+  "Permissions-Policy": "camera=(), microphone=(self), geolocation=(), payment=(), usb=()",
+} as const;
+
+/**
+ * hUI v0 (task #213, 2026-11-30): the kit look is on in an environment whose answer of the app's page says so on
+ * its <html>, and nowhere else (the cloud's KIT_ON: dev; production leaves it unset). It is only the environment's say:
+ * the page itself turns the look on from it where the look is drawn (768px and wider: web/src/lib/kit-boot.ts), before
+ * its first frame. A page without it is exactly what it was.
+ */
+export const KIT_ENV_ATTR = "data-kit-env";
+/** The app's page with the environment's say on its <html> (the first tag of the kind; a page without one is left as it is). */
+export const withKitEnv = (html: string): string => html.replace(/<html(?=[\s>])/, `<html ${KIT_ENV_ATTR}="on"`);
+
+/** appHtmlHeaders' pageFrameSrc (task #305): artifactPageFrameSrc's shape, a scheme, "*." and a lowercase domain, maybe a port. */
+const PAGE_FRAME_SRC_RE = /^https?:\/\/\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d{1,5})?$/;
+
+/**
+ * WEB_HTML_HEADERS for the app's pages: frames only from Instagram's embeds and X's, nothing else of ours or anyone's
+ * (since 2026-11-12 an email is drawn in the page itself); and, besides our own address, two connections: ElevenLabs'
+ * speech-to-text (task #296: the Hachi chat's voice input, VOICE_ORIGIN, with a single-use token of ours) and the stream of
+ * Hachi's computer's screen (task #97: drawn in the page, web/src/screen/viewer.ts; before, InstaBox's viewer in a frame).
+ * The end-to-end run (e2e/flow/browser_flow.py) checks that the policy ends with this whole connect-src, in this order.
+ * Task #305: `pageFrameSrc` (artifactPageFrameSrc, e.g. "https://*.hachiusercontent.com"), given only while Pages are
+ * on, also lets the artifact pane frame the Pages' sandbox. It goes last in frame-src, before connect-src, which stays
+ * last. The frame's own navigations are held to frame-src too, so a page cannot take its frame to any other site.
+ * Without it the policy is exactly what it was.
+ */
+export function appHtmlHeaders(o: { pageFrameSrc?: string } = {}): Record<string, string> {
+  // One wildcard host source and nothing else: a ";" or a space would add to the policy, not to frame-src.
+  if (o.pageFrameSrc !== undefined && !PAGE_FRAME_SRC_RE.test(o.pageFrameSrc)) throw new Error("bad page frame-src");
+  const page = o.pageFrameSrc ? ` ${o.pageFrameSrc}` : "";
+  return { ...WEB_HTML_HEADERS, "Content-Security-Policy": `${WEB_HTML_HEADERS["Content-Security-Policy"]}; frame-src ${INSTAGRAM_EMBED_ORIGIN}/ ${X_EMBED_ORIGIN}/embed/ ${HACHI_BROWSER_LIVE_ORIGIN}/${page}; connect-src 'self' ${VOICE_ORIGIN} ${HACHI_SCREEN_STREAM_ORIGIN}/v1/machines/` };
+}
+
+/**
+ * On the file preview's own files (/preview.js, /pdfjs/*). The page's CSP is not changed for them: a worker from
+ * 'self' falls under its script-src 'self'. A worker takes its CSP from its own response, not the page's, so this
+ * holds pdf.js's workers, which parse hostile bytes, to no more than the page: nothing runs but our files, no eval
+ * and no WebAssembly, and nothing is asked of anyone but us.
+ */
+export const PREVIEW_ASSET_CSP = "default-src 'none'; script-src 'self'; connect-src 'self'";
+
+export function isPreviewAsset(pathname: string): boolean {
+  return pathname === "/preview.js" || pathname.startsWith("/pdfjs/");
+}
+
+/**
+ * On an HTML page's response, Server-Timing: no live session came with this request. All the first frame may know before /api/me says more: a word, not a fact about anyone, and it opens nothing (it only keeps a frame for the signed-in from being drawn). The page reads it from its navigation's timing entry: no cookie, nothing in the page, the CSP as it is.
+ */
+export const NO_SESSION_TIMING = "jinbox-no-session";
+
+// ---- session cookies ----
+// Two kinds, two names, two server-side stores (or a stored kind that is checked): the web surface
+// reads only the human cookie, /api/raft/actions/* only the agent cookie, and authorizeSurface()
+// refuses the wrong principal type on each. The agent cookie keeps Path=/ (required by the
+// __Host- prefix, and what the Raft CLI is known to send to action URLs); the name and the
+// server-side kind check keep it off the web surface.
+
+export type SessionKind = "human" | "agent";
+
+const COOKIE_VALUE_RE = /^[A-Za-z0-9_-]{1,256}$/;
+const MAX_AGE_CAP: Record<SessionKind, number> = { human: HUMAN_SESSION_ABSOLUTE_SECONDS, agent: AGENT_SESSION_MAX_AGE_SECONDS };
+
+/** `__Host-` (Secure, Path=/, no Domain) on https so sibling subdomains cannot set or shadow it; plain name on loopback http dev. */
+export function sessionCookieName(origin: string, kind: SessionKind = "human"): string {
+  if (kind !== "human" && kind !== "agent") throw new Error("invalid session kind");
+  const base = kind === "human" ? "jinbox_session" : "jinbox_agent";
+  return canonicalOrigin(origin).startsWith("https:") ? `__Host-${base}` : base;
+}
+
+/** Max-Age may not exceed the kind's cap (agents AGENT_SESSION_MAX_AGE_SECONDS, humans HUMAN_SESSION_ABSOLUTE_SECONDS). */
+export function sessionCookie(origin: string, value: string, maxAgeSeconds: number, kind: SessionKind = "human"): string {
+  if (!COOKIE_VALUE_RE.test(value)) throw new Error("invalid session cookie value");
+  const name = sessionCookieName(origin, kind);
+  if (!Number.isSafeInteger(maxAgeSeconds) || maxAgeSeconds < 0 || maxAgeSeconds > MAX_AGE_CAP[kind]) throw new Error("invalid max-age");
+  const secure = canonicalOrigin(origin).startsWith("https:");
+  return `${name}=${value}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}; Max-Age=${maxAgeSeconds}`;
+}
+
+export function expiredSessionCookie(origin: string, kind: SessionKind = "human"): string {
+  const secure = canonicalOrigin(origin).startsWith("https:");
+  return `${sessionCookieName(origin, kind)}=; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}; Max-Age=0`;
+}
+
+// ---- browser-side cache (plan 2.5: instant open) ----
+
+/**
+ * Any IndexedDB / localStorage entry is keyed by the account's user id (/api/me user.id). The UI
+ * keeps cached data only while /api/me returns the same id (shouldKeepLocalCache), and wipes it on
+ * logout, on any 401, and on a mismatch, before rendering anything from it.
+ */
+export function localCacheKey(sub: string, key: string): string {
+  if (typeof sub !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(sub)) throw new Error("invalid sub");
+  if (typeof key !== "string" || !/^[a-z0-9_.:-]{1,128}$/i.test(key)) throw new Error("invalid cache key");
+  return `jinbox:v1:${sub}:${key}`;
+}
+
+export function shouldKeepLocalCache(cachedSub: string | null, meSub: string | null): boolean {
+  return typeof cachedSub === "string" && cachedSub.length > 0 && cachedSub === meSub;
+}
+
+// ---- WebSocket upgrade Origin checks ----
+
+/**
+ * CORS does not protect WebSockets and SameSite=Lax cookies ride on same-site upgrades, so a page
+ * on a sibling subdomain could open /live as the owner. /live: Origin must equal the app origin
+ * exactly. /connect: the connector (not a browser) authenticates with a Bearer token and may omit
+ * Origin, but a present Origin must still be the app origin. Reject with 403 otherwise.
+ */
+export function isAllowedUpgradeOrigin(path: "live" | "connect", origin: string | null, appOrigin: string): boolean {
+  const app = canonicalOrigin(appOrigin);
+  if (origin === null || origin === undefined) return path === "connect";
+  return origin === app;
+}
+
+export function webActionPath(action: ActionName): string {
+  return `/api/actions/${action}`;
+}
+
+/** `{ok:true, data}` or `{ok:false, error}`; HTTP status follows httpStatusForError. */
+export function apiResponse<T>(data: Schema<T>) {
+  return discriminated("ok", {
+    true: object({ ok: literal(true), data }),
+    false: object({ ok: literal(false), error: errorBody }),
+  });
+}
+
+const name = nullable(string({ min: 0, max: 200 }));
+/** hello.capabilities as the web sees them (CAPABILITIES values). */
+export const connectorCapabilities = array(string({ min: 1, max: 64, pattern: /^[a-z0-9._-]+$/ }), { max: 32 });
+
+export const meResponse = object({
+  /** The account (task #13): its id, name and sign-in email. */
+  user: object({ id: accountUserID, name, email: accountEmail }),
+  /** The account's Raft connection (agents need it), or null. */
+  raft: nullable(object({ serverSlug: string({ min: 1, max: 100 }), handle: nullable(string({ min: 1, max: 64 })) })),
+  flags: userFlags,
+  device: nullable(
+    object({
+      id: ownId,
+      name: string({ min: 1, max: 64 }),
+      online: boolean(),
+      lastSeenAt: nullable(isoDateTime()),
+      connectorVersion: nullable(versionString),
+      /** What the online connector can do (its hello.capabilities, e.g. "attachments.v1"); absent while it is offline. */
+      capabilities: optional(connectorCapabilities),
+      /** Task #293, only with ME_DEVICE_KIND_HEADER: what the device is (pairing.ts DEVICE_KINDS). Absent: a cloud or a request from before (hosting.ts deviceKindOf). */
+      kind: optional(deviceKind),
+      /** Task #293, only with ME_DEVICE_KIND_HEADER: the oldest connector this cloud supports (hosting.ts MIN_CONNECTOR_VERSION). */
+      minVersion: optional(versionString),
+    }),
+  ),
+  pendingApprovals: integer({ min: 0, max: 10_000 }),
+  /** Settings > Feedback is set up on this cloud (Hands configured: cloud feedback.ts). Absent or false: the page shows no way to it. Added 2026-11-09. */
+  feedback: optional(boolean()),
+  /** The agent island (web/src/ui/agent-island.tsx) is on for this cloud (Worker var AGENT_ISLAND = "on"; task #113, 2026-11-22). Absent or false: the old full-width agent pill. */
+  agentIsland: optional(boolean()),
+  /** The account's plan (task #105, added 2026-11-21: plans.ts). Absent: a cloud from before plans. */
+  plan: optional(plan),
+  /** When that plan ends, the deployment's default applies after it (added 2026-11-22: a tester's plan given until a date); null or absent: it does not end. */
+  planEndsAt: optional(nullable(isoDateTime())),
+  /** Task #121 (HAC-72): the plan went down and the owner has to pick what to keep (a banner on every page). Absent: nothing to pick. */
+  planOver: optional(planOverBanner),
+  /**
+   * Task #293: when a Free account's cloud inbox stops (14 days after the page first said so: cloud fleet.ts
+   * FREE_CLOUD_GRACE_MS). Only with ME_DEVICE_KIND_HEADER; null or absent: it does not stop. The page reads it in one
+   * place (web lib/store.ts cloudInboxEndsAt).
+   */
+  cloudInboxEndsAt: optional(nullable(isoDateTime())),
+  /** The account's profile picture from its Google sign-in (plans.ts profilePicture); null: none (an email code's account, or not kept yet). */
+  picture: optional(nullable(profilePicture)),
+  /** Hachi's own agent is open to this account (task #123, 2026-11-23): the Worker var HACHI_AGENT_ON ("on": a plan with PLAN_HACHI_AGENT; "team": the accounts in HACHI_AGENT_TEAM). Absent or false: the web shows nothing of it. */
+  hachiAgent: optional(boolean()),
+  /** Each active draft request's metadata (added 2026-11-03), from the cloud alone: what a chat's first frame needs of them, with the account confirmed and nothing read from the computer. Absent: a cloud that does not say yet; list_drafts then has the first word. */
+  drafts: optional(array(draftMeta, { max: MAX_ACTIVE_DRAFTS })),
+});
+
+export const deviceView = object({
+  id: ownId,
+  name: string({ min: 1, max: 64 }),
+  createdAt: isoDateTime(),
+  lastSeenAt: nullable(isoDateTime()),
+  revoked: boolean(),
+  online: boolean(),
+  connectorVersion: nullable(versionString),
+  platform: nullable(object({ os: string({ min: 1, max: 32 }), arch: string({ min: 1, max: 32 }) })),
+});
+export const devicesResponse = object({ items: array(deviceView, { max: 100 }) });
+export const revokeDeviceResponse = object({ revoked: literal(true) });
+
+/**
+ * Where the owner is signed in (added 2026-11-14, Settings > Privacy & Security): one of the account's live
+ * sessions. `device` is a coarse name made at sign-in from the browser's own words ("Hachi app on iPhone", "Safari on
+ * Mac"), never the user agent itself or an address; null for a session from before it was kept. `current`: this one.
+ */
+export const sessionView = object({
+  id: ownId,
+  device: nullable(string({ min: 1, max: 64 })),
+  signedInAt: isoDateTime(),
+  lastActiveAt: isoDateTime(),
+  current: boolean(),
+});
+export const sessionsResponse = object({ items: array(sessionView, { max: 100 }) });
+/** How many sessions were signed out (endSession: 1, or 0 when it had ended already; endOtherSessions: every other one). */
+export const endSessionsResponse = object({ ended: integer({ min: 0, max: 100 }) });
+
+/** Waiting ones (at most MAX_PENDING_APPROVALS_PER_ROOM) and kept decided ones (at most APPROVAL_DONE_MAX). */
+export const approvalsResponse = object({ items: array(approvalView, { max: MAX_PENDING_APPROVALS_PER_ROOM + APPROVAL_DONE_MAX }) });
+/**
+ * What the owner changed before approving: send_message's text, compose_email's subject and text.
+ * The room applies them to the request's params and checks the result with the action's own
+ * schema (BAD_PARAMS, nothing changed, when it fails or the action has no such field).
+ */
+export const approvalEdits = object({ text: optional(text({ min: 0, max: MAX_SEND_TEXT_LENGTH })), subject: optional(string({ min: 0, max: 500 })) });
+export const approvalDecisionRequest = object({ decision: enumOf(["approve", "deny"] as const), edits: optional(approvalEdits) });
+export const approvalDecisionResponse = object({ approval: approvalView });
+export const approvalBatchRequest = object({ decisions: array(object({ id: ownId, decision: enumOf(["approve", "deny"] as const), edits: optional(approvalEdits) }), { min: 1, max: MAX_APPROVAL_BATCH }) });
+/** One per decision, in order: the request's view, or why that one was refused (the others still went through). */
+export const approvalBatchResponse = object({ results: array(object({ id: ownId, approval: optional(approvalView), error: optional(errorBody) }), { max: MAX_APPROVAL_BATCH }) });
+
+/** Metadata only: never params, message text, chat names/ids or media. */
+export const auditEntry = object({
+  at: isoDateTime(),
+  actor: object({ type: enumOf(["human", "agent", "connector", "system"] as const), id: string({ min: 1, max: 128 }), name }),
+  /** Catalogue action name or a lifecycle verb like login, pair, revoke, approval.approve. */
+  action: string({ min: 1, max: 64, pattern: /^[a-z][a-z0-9_.]*$/ }),
+  ok: boolean(),
+  errorCode: optional(errorCode),
+  approvalID: optional(ownId),
+  /** approval.approve: the owner changed the text before approving (which text is never said). */
+  edited: optional(boolean()),
+  durationMs: optional(integer({ min: 0, max: 86_400_000 })),
+});
+export const auditResponse = object({ items: array(auditEntry, { max: 100 }), nextCursor: nullable(cursor()) });
+
+// ---- /live ----
+
+const epochMs = integer({ min: 0, max: Number.MAX_SAFE_INTEGER });
+
+export const liveServerMessage = discriminated("type", {
+  /** First message after connect. */
+  snapshot: object({
+    type: literal("snapshot"),
+    online: boolean(),
+    lastSeenAt: nullable(isoDateTime()),
+    connectorVersion: nullable(versionString),
+    beeper: nullable(beeperHealth),
+    pendingApprovals: integer({ min: 0, max: 10_000 }),
+    /** The online connector's capabilities (added 2026-10-29: the web hides what it cannot do). */
+    capabilities: optional(connectorCapabilities),
+  }),
+  /** Connector connected or disconnected. On online=true after offline, refetch what is on screen. */
+  presence: object({ type: literal("presence"), online: boolean(), lastSeenAt: nullable(isoDateTime()), capabilities: optional(connectorCapabilities) }),
+  /** A connector event relayed as-is (metadata only). */
+  event: object({ type: literal("event"), event: eventFrame }),
+  /** An approval was created or changed. */
+  approval: object({ type: literal("approval"), approval: approvalView }),
+  pong: object({ type: literal("pong"), t: epochMs }),
+  /** The room dropped connector events (rate limit): refetch what is on screen. */
+  resync: object({ type: literal("resync"), reason: enumOf(["events_dropped"] as const) }),
+  /**
+   * A chat's snooze changed (added 2026-10-28). reason "snoozed": set or moved, `until` is when it
+   * comes back. Otherwise it was cleared (`until` null): "due" (back, unarchived and marked unread),
+   * "early" (someone wrote: back the same way), "unsnoozed", "unarchived" (moved back to the inbox
+   * another way), "dropped" (could not be brought back: the chat is gone).
+   */
+  snooze: object({ type: literal("snooze"), chatID, until: nullable(isoDateTime()), reason: enumOf(SNOOZE_REASONS) }),
+  /**
+   * A draft request was made or changed (added 2026-10-28): metadata only. When `status` is
+   * drafted the page reads the draft with list_drafts {chatID}.
+   */
+  draft: object({ type: literal("draft"), request: draftMeta }),
+  /** The allowed agents or the agent directory changed (Settings > Agents in another tab). */
+  draft_agents: object({ type: literal("draft_agents") }),
+  /** Task #121 (HAC-72): what the plan allows changed (it went down, the owner picked, something was paused or came back): /api/me and get_plan_limits again. */
+  plan: object({ type: literal("plan") }),
+  /**
+   * A delegation request was made or changed (added 2026-10-29): metadata only (the channel, the
+   * task number once the agent reported it). The page reads an open one's instruction with
+   * list_delegations {chatID}.
+   */
+  delegation: object({ type: literal("delegation"), request: delegationMeta }),
+  /**
+   * A request's story changed (stories.ts, added 2026-11-15: a progress note, an agent's question, the owner's answer):
+   * the page reads it again with list_request_stories {chatID}. A page from before this drops the message.
+   */
+  story: object({ type: literal("story"), chatID, key: storyKey }),
+  /**
+   * The owner's own chat with Hachi changed (task #98, hachi-chat.ts: a message, a turn began or ended): the page reads it
+   * again with get_hachi_chat. Nothing else in it. A page from before this drops the message. HAC-102: a pup's session's
+   * chat changed: `pup` and `session` name it (the page reads that one); Hachi Main's message never has them, so a page or
+   * iPhone build from before reads Main as ever and drops a session's message (it shows no sessions).
+   */
+  hachi_chat: object({ type: literal("hachi_chat"), ...hachiChatAt }),
+  /**
+   * HAC-93: Hachi's answer while it is written (a turn of the owner's own chat with Hachi): the whole text so far, each
+   * time, with `n` counting up within the turn (a page keeps the highest it saw). Kept nowhere: the room passes it on to
+   * the pages that are open and forgets it; the answer the chat keeps is the finished one (hachi_chat, then
+   * get_hachi_chat). A page from before this drops the message and shows the answer when it is finished, as before.
+   */
+  hachi_writing: object({ type: literal("hachi_writing"), requestId: hachiChatRequestID, n: integer({ min: 0, max: 1_000_000 }), text: text({ min: 0, max: HACHI_CHAT_WRITING_MAX }), ...hachiChatAt }),
+  /**
+   * The owner's Vault changed (task #173 part C, vault.ts: a card or a file written or deleted, by the owner in another tab
+   * or by Hachi's own agent): a page showing the Vault reads it again. Nothing else in it, and only an Enterprise account's
+   * room ever sends it. A page from before this drops the message.
+   */
+  vault: object({ type: literal("vault") }),
+  /** Task #202: the owner's artifacts changed (a version became ready, one was deleted): the page reads list_hachi_artifacts again. HAC-102: `pup` and `session` name a pup's session's artifacts; Hachi Main's message never has them. A page from before this drops the message. */
+  artifacts: object({ type: literal("artifacts"), ...hachiChatAt }),
+  /** Task #223: the Context list of the owner's chat with Hachi changed (a read, or the chat cleared): the page reads list_hachi_context again. HAC-102: `pup` and `session` name a pup's session's list; Hachi Main's message never has them. A page from before this drops the message. */
+  hachi_context: object({ type: literal("hachi_context"), ...hachiChatAt }),
+  /**
+   * HAC-102: the owner's pups or their sessions changed (one made, renamed or deleted, a session got its title): the page
+   * reads list_pups again. Nothing else in it. A page from before this drops the message.
+   */
+  hachi_pups: object({ type: literal("hachi_pups") }),
+  /**
+   * The owner's preferences changed on another device (task #140, get_prefs): the page reads them again. Nothing else
+   * in it. A page from before this drops the message.
+   */
+  prefs: object({ type: literal("prefs") }),
+  /** Changes to the inbox ("sync.v1", added 2026-11-06): the connector's `sync` frame relayed as-is (sync.ts). */
+  sync: syncFrame,
+  // --- dynamic delegation (triage) ---
+  /**
+   * A chat got a new label from the classifier, or the owner changed it (added 2026-11-15, triage.ts):
+   * metadata only, to the owner's pages.
+   */
+  triage: object({ type: literal("triage"), ...triageLiveFields }),
+  /**
+   * The owner's pins or rules changed (added 2026-11-16, triage.ts): the page reads them again
+   * (list_triage_pins, get_triage_rules). Nothing else in it. A page from before this drops the message.
+   */
+  triage_taught: object({ type: literal("triage_taught"), what: enumOf(TRIAGE_TAUGHT) }),
+  // --- read marks (HAC-65) ---
+  /**
+   * The owner set read marks (added 2026-11-15, read-marks.ts): the marks just set, to the owner's
+   * pages so other tabs follow. A page from before this drops the message.
+   */
+  readMarks: object({ type: literal("readMarks"), ...readMarksLiveFields }),
+  /**
+   * Task #289 (added 2026-12-01): the owner read whole lists (Mark all read on All chats or an app's list): the list marks
+   * just set (read-marks.ts), to the owner's pages. A page from before this drops the message (it never asked for them).
+   */
+  readLists: object({ type: literal("readLists"), ...readListsLiveFields }),
+});
+
+export const liveClientMessage = discriminated("type", {
+  ping: object({ type: literal("ping"), t: epochMs }),
+});
+
+export type MeResponse = Infer<typeof meResponse>;
+export type DeviceView = Infer<typeof deviceView>;
+export type DevicesResponse = Infer<typeof devicesResponse>;
+export type SessionView = Infer<typeof sessionView>;
+export type SessionsResponse = Infer<typeof sessionsResponse>;
+export type EndSessionsResponse = Infer<typeof endSessionsResponse>;
+export type ApprovalsResponse = Infer<typeof approvalsResponse>;
+export type ApprovalDecisionRequest = Infer<typeof approvalDecisionRequest>;
+export type ApprovalEdits = Infer<typeof approvalEdits>;
+export type ApprovalBatchRequest = Infer<typeof approvalBatchRequest>;
+export type ApprovalBatchResponse = Infer<typeof approvalBatchResponse>;
+export type AuditEntry = Infer<typeof auditEntry>;
+export type AuditResponse = Infer<typeof auditResponse>;
+export type LiveServerMessage = Infer<typeof liveServerMessage>;
+export type LiveClientMessage = Infer<typeof liveClientMessage>;
+
+const MAX_LIVE_CLIENT_BYTES = 4096;
+type LiveResult<T> = { ok: true; value: T } | { ok: false; message: string; issues?: Issue[] };
+
+function parseJsonMessage<T>(schema: Schema<T>, text: string, maxChars: number): LiveResult<T> {
+  if (typeof text !== "string" || text.length > maxChars) return { ok: false, message: "message too large" };
+  let json: unknown;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    return { ok: false, message: "not JSON" };
+  }
+  const r = parse(schema, json);
+  return r.ok ? r : { ok: false, message: formatIssues(r.issues), issues: r.issues };
+}
+
+export function parseLiveServerMessage(text: string): LiveResult<LiveServerMessage> {
+  return parseJsonMessage(liveServerMessage, text, MAX_FRAME_BYTES);
+}
+
+export function parseLiveClientMessage(text: string): LiveResult<LiveClientMessage> {
+  return parseJsonMessage(liveClientMessage, text, MAX_LIVE_CLIENT_BYTES);
+}

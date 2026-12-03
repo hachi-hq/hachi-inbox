@@ -1,0 +1,331 @@
+// Package store keeps everything hachi-bridged shows through the API in one SQLite file
+// (<data>/store.db): rooms, members, people, timeline events, reactions, others' read receipts,
+// inbox state, media, uploads, the send outbox, account states and the /v1/ws event log, with FTS5
+// indexes for search. bridgev2 keeps only ID mappings in its own per-network databases; message content
+// lives here.
+//
+// It uses modernc.org/sqlite (pure Go, FTS5 built in), so `go test ./...` needs no build tags.
+// The bridge databases (<data>/net/*.db) use mattn/go-sqlite3 through mautrix's dbutil, which is
+// why the binary still needs CGO.
+package store
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"time"
+
+	_ "modernc.org/sqlite"
+)
+
+// ChangeKind is what kind of /v1/ws event a change becomes.
+type ChangeKind int
+
+const (
+	ChatUpserted ChangeKind = iota
+	ChatDeleted
+	MessageUpserted
+	MessageDeleted
+)
+
+// Change says a chat or some of its messages changed. The ws hub coalesces them into events.
+type Change struct {
+	Kind       ChangeKind
+	ChatID     string
+	MessageIDs []string
+	// Immediate skips the hub's coalescing delay (archive answers with an event at once).
+	Immediate bool
+}
+
+type Store struct {
+	db       *sql.DB
+	mediaDir string
+
+	// writeMu serialises writes that read-then-write (sort keys, unread math), so two bridges
+	// writing into one room at the same millisecond never get the same sort key.
+	writeMu sync.Mutex
+
+	notifyMu sync.RWMutex
+	notify   func(Change)
+
+	now func() time.Time
+}
+
+// Open opens (and creates or upgrades) <dir>/store.db and makes <dir>/media.
+func Open(dir string) (*Store, error) {
+	mediaDir := filepath.Join(dir, "media")
+	if err := os.MkdirAll(mediaDir, 0o700); err != nil {
+		return nil, err
+	}
+	dsn := "file:" + filepath.Join(dir, "store.db") +
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+	db, err := sql.Open("sqlite", dsn)
+	if err != nil {
+		return nil, err
+	}
+	db.SetMaxOpenConns(4)
+	s := &Store{db: db, mediaDir: mediaDir, now: time.Now}
+	if err = s.migrate(context.Background()); err != nil {
+		_ = db.Close()
+		return nil, fmt.Errorf("store schema: %w", err)
+	}
+	return s, nil
+}
+
+func (s *Store) Close() error { return s.db.Close() }
+
+// DB is the raw handle, for tests.
+func (s *Store) DB() *sql.DB { return s.db }
+
+// MediaDir is where media files live.
+func (s *Store) MediaDir() string { return s.mediaDir }
+
+// SetNotifier sets who hears about changes (the ws hub).
+func (s *Store) SetNotifier(fn func(Change)) {
+	s.notifyMu.Lock()
+	s.notify = fn
+	s.notifyMu.Unlock()
+}
+
+// SetClock replaces time.Now, for tests.
+func (s *Store) SetClock(now func() time.Time) { s.now = now }
+
+func (s *Store) nowMS() int64 { return s.now().UnixMilli() }
+
+func (s *Store) emit(c Change) {
+	s.notifyMu.RLock()
+	fn := s.notify
+	s.notifyMu.RUnlock()
+	if fn != nil {
+		fn(c)
+	}
+}
+
+// ChatChanged reports a chat change to the notifier (for callers that changed derived state).
+func (s *Store) ChatChanged(chatID string, immediate bool) {
+	s.emit(Change{Kind: ChatUpserted, ChatID: chatID, Immediate: immediate})
+}
+
+// MessagesChanged reports message changes to the notifier.
+func (s *Store) MessagesChanged(chatID string, ids ...string) {
+	s.emit(Change{Kind: MessageUpserted, ChatID: chatID, MessageIDs: ids})
+}
+
+// schemaVersion 2 added receipts, 3 the media cache. A table added later is created by its CREATE ...
+// IF NOT EXISTS on the next start, so an older store.db upgrades in place.
+const schemaVersion = 3
+
+var schema = []string{
+	`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
+	`CREATE TABLE IF NOT EXISTS rooms (
+		room_id TEXT PRIMARY KEY,
+		bridge_id TEXT NOT NULL,
+		portal_id TEXT NOT NULL DEFAULT '',
+		receiver TEXT NOT NULL DEFAULT '',
+		name TEXT NOT NULL DEFAULT '',
+		topic TEXT NOT NULL DEFAULT '',
+		avatar TEXT NOT NULL DEFAULT '',
+		is_dm INTEGER NOT NULL DEFAULT 0,
+		other_user TEXT NOT NULL DEFAULT '',
+		is_space INTEGER NOT NULL DEFAULT 0,
+		read_only INTEGER NOT NULL DEFAULT 0,
+		power_levels TEXT NOT NULL DEFAULT '',
+		created_ms INTEGER NOT NULL,
+		last_activity_ms INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS rooms_activity ON rooms (last_activity_ms DESC, room_id)`,
+	`CREATE TABLE IF NOT EXISTS members (
+		room_id TEXT NOT NULL REFERENCES rooms (room_id) ON DELETE CASCADE,
+		user_id TEXT NOT NULL,
+		membership TEXT NOT NULL,
+		name TEXT NOT NULL DEFAULT '',
+		avatar TEXT NOT NULL DEFAULT '',
+		power INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (room_id, user_id)
+	)`,
+	`CREATE INDEX IF NOT EXISTS members_user ON members (user_id)`,
+	`CREATE TABLE IF NOT EXISTS people (
+		user_id TEXT PRIMARY KEY,
+		name TEXT NOT NULL DEFAULT '',
+		avatar TEXT NOT NULL DEFAULT '',
+		phone TEXT NOT NULL DEFAULT '',
+		email TEXT NOT NULL DEFAULT '',
+		username TEXT NOT NULL DEFAULT '',
+		is_bot INTEGER NOT NULL DEFAULT 0,
+		remote_id TEXT NOT NULL DEFAULT ''
+	)`,
+	`CREATE TABLE IF NOT EXISTS events (
+		rowid INTEGER PRIMARY KEY,
+		event_id TEXT NOT NULL UNIQUE,
+		room_id TEXT NOT NULL REFERENCES rooms (room_id) ON DELETE CASCADE,
+		sender TEXT NOT NULL,
+		sort_key INTEGER NOT NULL,
+		ts_ms INTEGER NOT NULL,
+		type TEXT NOT NULL,
+		text TEXT NOT NULL DEFAULT '',
+		content TEXT NOT NULL DEFAULT '{}',
+		reply_to TEXT NOT NULL DEFAULT '',
+		net_msg_id TEXT NOT NULL DEFAULT '',
+		net_part_id TEXT NOT NULL DEFAULT '',
+		edited_ms INTEGER NOT NULL DEFAULT 0,
+		deleted INTEGER NOT NULL DEFAULT 0,
+		hidden INTEGER NOT NULL DEFAULT 0,
+		is_sender INTEGER NOT NULL DEFAULT 0,
+		mentions_me INTEGER NOT NULL DEFAULT 0,
+		send_status TEXT NOT NULL DEFAULT '',
+		send_reason TEXT NOT NULL DEFAULT '',
+		send_message TEXT NOT NULL DEFAULT '',
+		send_ms INTEGER NOT NULL DEFAULT 0
+	)`,
+	`CREATE INDEX IF NOT EXISTS events_room_sort ON events (room_id, sort_key)`,
+	`CREATE INDEX IF NOT EXISTS events_ts ON events (ts_ms)`,
+	`CREATE INDEX IF NOT EXISTS events_net ON events (room_id, net_msg_id)`,
+	`CREATE TABLE IF NOT EXISTS reactions (
+		event_id TEXT PRIMARY KEY,
+		room_id TEXT NOT NULL REFERENCES rooms (room_id) ON DELETE CASCADE,
+		target_id TEXT NOT NULL,
+		sender TEXT NOT NULL,
+		key TEXT NOT NULL,
+		ts_ms INTEGER NOT NULL,
+		UNIQUE (target_id, sender, key)
+	)`,
+	`CREATE TABLE IF NOT EXISTS inbox_state (
+		room_id TEXT PRIMARY KEY REFERENCES rooms (room_id) ON DELETE CASCADE,
+		archived INTEGER NOT NULL DEFAULT 0,
+		marked_unread INTEGER NOT NULL DEFAULT 0,
+		low_priority INTEGER NOT NULL DEFAULT 0,
+		pinned INTEGER NOT NULL DEFAULT 0,
+		muted_until_ms INTEGER NOT NULL DEFAULT 0,
+		draft TEXT NOT NULL DEFAULT '',
+		last_read_sort INTEGER NOT NULL DEFAULT 0
+	)`,
+	// room_id: the chat the file belongs to (deleted with it); '' for avatars and uploads not yet sent.
+	`CREATE TABLE IF NOT EXISTS media (
+		mxc TEXT PRIMARY KEY,
+		path TEXT NOT NULL,
+		mime TEXT NOT NULL DEFAULT '',
+		name TEXT NOT NULL DEFAULT '',
+		size INTEGER NOT NULL DEFAULT 0,
+		room_id TEXT NOT NULL DEFAULT '',
+		created_ms INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS media_room ON media (room_id)`,
+	`CREATE TABLE IF NOT EXISTS uploads (
+		upload_id TEXT PRIMARY KEY,
+		mxc TEXT NOT NULL,
+		name TEXT NOT NULL,
+		mime TEXT NOT NULL,
+		size INTEGER NOT NULL,
+		created_ms INTEGER NOT NULL
+	)`,
+	`CREATE TABLE IF NOT EXISTS outbox (
+		event_id TEXT PRIMARY KEY,
+		room_id TEXT NOT NULL,
+		idem_key TEXT NOT NULL DEFAULT '',
+		state TEXT NOT NULL,
+		reason TEXT NOT NULL DEFAULT '',
+		message TEXT NOT NULL DEFAULT '',
+		created_ms INTEGER NOT NULL,
+		updated_ms INTEGER NOT NULL
+	)`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS outbox_idem ON outbox (room_id, idem_key) WHERE idem_key <> ''`,
+	`CREATE INDEX IF NOT EXISTS outbox_state ON outbox (state)`,
+	`CREATE TABLE IF NOT EXISTS account_state (
+		bridge_id TEXT NOT NULL,
+		login_id TEXT NOT NULL,
+		state TEXT NOT NULL DEFAULT '',
+		error TEXT NOT NULL DEFAULT '',
+		message TEXT NOT NULL DEFAULT '',
+		updated_ms INTEGER NOT NULL DEFAULT 0,
+		connected_ms INTEGER NOT NULL DEFAULT 0,
+		first_seen_ms INTEGER NOT NULL DEFAULT 0,
+		first_sync_done INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (bridge_id, login_id)
+	)`,
+	`CREATE TABLE IF NOT EXISTS ws_log (
+		seq INTEGER PRIMARY KEY AUTOINCREMENT,
+		ts_ms INTEGER NOT NULL,
+		type TEXT NOT NULL,
+		chat_id TEXT NOT NULL DEFAULT '',
+		payload TEXT NOT NULL
+	)`,
+	// Each other person's newest read receipt per room: read up to sort_key, at ts_ms (0: unknown).
+	`CREATE TABLE IF NOT EXISTS receipts (
+		room_id TEXT NOT NULL REFERENCES rooms (room_id) ON DELETE CASCADE,
+		user_id TEXT NOT NULL,
+		sort_key INTEGER NOT NULL,
+		ts_ms INTEGER NOT NULL DEFAULT 0,
+		PRIMARY KEY (room_id, user_id)
+	)`,
+	// Media a network gives on request (direct media), kept in the cache directory (internal/mediacache):
+	// file is its name there; used_ms when it was last shown (the least recently shown go first).
+	`CREATE TABLE IF NOT EXISTS media_cache (
+		mxc TEXT PRIMARY KEY,
+		file TEXT NOT NULL,
+		mime TEXT NOT NULL DEFAULT '',
+		size INTEGER NOT NULL,
+		used_ms INTEGER NOT NULL
+	)`,
+	`CREATE INDEX IF NOT EXISTS media_cache_used ON media_cache (used_ms)`,
+	// Direct-media references made before references were signed, still served (CollectUnsignedRefs).
+	`CREATE TABLE IF NOT EXISTS media_unsigned (mxc TEXT PRIMARY KEY)`,
+	`CREATE INDEX IF NOT EXISTS ws_log_ts ON ws_log (ts_ms)`,
+	`CREATE INDEX IF NOT EXISTS ws_log_chat ON ws_log (chat_id)`,
+	// Trigram: substring matching in every script (CJK has no spaces to split words on).
+	`CREATE VIRTUAL TABLE IF NOT EXISTS messages_fts USING fts5 (text, content='', contentless_delete=1, tokenize='trigram')`,
+	`CREATE VIRTUAL TABLE IF NOT EXISTS chats_fts USING fts5 (title, content='', contentless_delete=1, tokenize='trigram')`,
+}
+
+func (s *Store) migrate(ctx context.Context) error {
+	for _, q := range schema {
+		if _, err := s.db.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("%w (%.60s)", err, q)
+		}
+	}
+	_, err := s.db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER)`, fmt.Sprint(schemaVersion))
+	return err
+}
+
+// Meta reads a value from the meta table ("" when unset).
+func (s *Store) Meta(ctx context.Context, key string) string {
+	var v string
+	_ = s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key = ?`, key).Scan(&v)
+	return v
+}
+
+// SetMeta writes a value to the meta table.
+func (s *Store) SetMeta(ctx context.Context, key, value string) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value`, key, value)
+	return err
+}
+
+// Reset empties every table except meta, keeping the ws seq counter (sqlite_sequence), so seq
+// stays monotonic for clients that remember one. Test control only.
+func (s *Store) Reset(ctx context.Context) error {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	for _, t := range []string{"reactions", "receipts", "events", "members", "inbox_state", "rooms", "people", "uploads", "media", "media_cache", "media_unsigned", "outbox", "account_state", "ws_log", "messages_fts", "chats_fts"} {
+		if _, err := s.db.ExecContext(ctx, "DELETE FROM "+t); err != nil {
+			return err
+		}
+	}
+	entries, _ := os.ReadDir(s.mediaDir)
+	for _, e := range entries {
+		_ = os.RemoveAll(filepath.Join(s.mediaDir, e.Name()))
+	}
+	return nil
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+var ErrNotFound = errors.New("not found")

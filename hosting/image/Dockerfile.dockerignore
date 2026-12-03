@@ -1,0 +1,9 @@
+# The build context is the repo root; the image needs only these.
+*
+!protocol/package.json
+!protocol/src
+!connector/package.json
+!connector/LICENSE
+!connector/src
+!bridged
+!THIRD_PARTY_NOTICES.md

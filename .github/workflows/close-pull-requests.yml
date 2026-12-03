@@ -1,0 +1,24 @@
+# This repository is a release mirror: development happens in a private repository, so pull requests from outside
+# are closed with a short note (CONTRIBUTING.md). It never checks out or runs the pull request's code.
+name: Close pull requests
+
+on:
+  pull_request_target:
+    types: [opened, reopened]
+
+permissions: {}
+
+jobs:
+  close:
+    if: ${{ !contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.pull_request.author_association) }}
+    runs-on: ubuntu-latest
+    permissions:
+      pull-requests: write
+    steps:
+      - name: Close with a note
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          PR: ${{ github.event.pull_request.number }}
+        run: |
+          gh pr close "$PR" --comment "Thank you for your pull request. This repository is a mirror of each Hachi inbox release: development happens in a private repository, so we cannot accept pull requests here and this one is closed. Issues are very welcome, and security problems can be reported privately (see SECURITY.md). Thank you for understanding."

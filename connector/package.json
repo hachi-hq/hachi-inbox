@@ -1,0 +1,23 @@
+{
+  "name": "@j-inbox/connector",
+  "version": "0.3.0",
+  "description": "J-Inbox connector: links a local Beeper Client API to your J-Inbox cloud room. Only whitelisted actions run.",
+  "license": "FSL-1.1-ALv2",
+  "type": "module",
+  "bin": {
+    "j-inbox": "src/cli.ts"
+  },
+  "scripts": {
+    "test": "bun test",
+    "build": "mkdir -p dist && cd dist && bun build --compile --target=bun-darwin-arm64 ../src/cli.ts --outfile j-inbox && rm -f .*.bun-build",
+    "build:linux-arm64": "mkdir -p dist && cd dist && bun build --compile --target=bun-linux-arm64 ../src/cli.ts --outfile j-inbox-linux-arm64 && rm -f .*.bun-build",
+    "build:linux-x64": "mkdir -p dist && cd dist && bun build --compile --target=bun-linux-x64 ../src/cli.ts --outfile j-inbox-linux-x64 && rm -f .*.bun-build"
+  },
+  "dependencies": {
+    "@j-inbox/protocol": "workspace:*"
+  },
+  "devDependencies": {
+    "@j-inbox/fake-beeper": "workspace:*",
+    "@j-inbox/fake-google": "workspace:*"
+  }
+}

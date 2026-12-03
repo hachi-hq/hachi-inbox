@@ -1,0 +1,61 @@
+/* Every word Hachi Inbox shows. English only for now; a translation is a copy of this file in <language>.lproj.
+   %@ is a word put in by the app (a host name, a time, a code), %d a number. */
+
+/* The app's name in the menu and the window. Dev builds add " Dev" (build.sh sets CFBundleName). */
+"app.quit" = "Quit %@";
+
+/* The state, in the menu's first line and the window. */
+"status.starting" = "Starting your inbox…";
+"status.waiting" = "Waiting to be linked";
+"status.waitingForCode" = "Getting a code from Hachi…";
+"status.linked.connected" = "Linked and connected to %@";
+"status.linked.connecting" = "Linked, connecting to %@…";
+"status.failed" = "Your inbox stopped";
+
+/* The window: waiting to be linked. */
+"link.title" = "Link this inbox to your Hachi account";
+"link.step1" = "1. Open the pairing page and sign in to Hachi.";
+"link.step2" = "2. Enter this code and confirm:";
+"link.expires" = "This code works until %@. A new one comes after that.";
+"link.warning" = "Only enter a code shown here. A code someone sends you would link their computer to your account.";
+"link.copy" = "Copy Code";
+"link.copied" = "Copied";
+"link.open" = "Open Pairing Page";
+
+/* The window: linked. */
+"linked.title" = "Your inbox is running on this Mac";
+"linked.body" = "Your chats and their sign-ins stay on this Mac. Connect chat apps in Hachi, under Settings > Chats.";
+"linked.open" = "Open Hachi";
+"linked.keepRunning" = "Keep this app running (it lives in the menu bar) so that Hachi can reach your chats. It updates itself, and with Start at login on (below) it starts when you log in.";
+
+/* The window: no code yet (Hachi refused or could not be reached); %@ is what it said. */
+"waitingForCode.title" = "No code from Hachi yet";
+"waitingForCode.body" = "It asks again on its own in a moment. Hachi said: %@";
+
+/* The window: starting. */
+"starting.body" = "This takes a few seconds.";
+
+/* The window: the inbox keeps stopping. */
+"failed.title" = "Your inbox keeps stopping";
+"failed.body" = "It tries again on its own. The logs say more.";
+"failed.generic" = "The inbox stopped without saying why.";
+"failed.launch" = "The inbox could not start: %@";
+"failed.retry" = "Try Again";
+
+/* The menu. %@ in menu.showWindow is the app's name. */
+"menu.showWindow" = "Show %@…";
+"menu.copyCode" = "Copy Code %@";
+"menu.openPairing" = "Open Pairing Page";
+"menu.openHachi" = "Open Hachi";
+"menu.startAtLogin" = "Start at Login";
+"menu.checkForUpdates" = "Check for Updates…";
+"menu.showLogs" = "Show Logs";
+
+/* Start at login: on by default (the first launch turns it on), and the owner can turn it off.
+   %@ in login.needsApproval is the app's name, as System Settings lists it. */
+"login.toggle" = "Start at login";
+"login.needsApproval" = "Allow %@ in System Settings > General > Login Items.";
+"login.failed" = "Could not change Start at login: %@";
+
+/* Shown when the app's own settings are wrong (a broken build). */
+"brokenBuild" = "This copy of Hachi Inbox is damaged (%@). Download it again from hachi.im.";

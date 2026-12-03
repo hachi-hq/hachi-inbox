@@ -1,0 +1,225 @@
+// The inbox kept for sync ("sync.v1", sync.ts, task #57): inbox.db (db.ts), what keeps it true
+// (ingest.ts), its first build (build.ts), sync_pull's answers (pull.ts) and the `sync` frames
+// (push.ts), put together for the service and the dispatcher. The owner's computer is the only
+// truth about the inbox: the pages keep a replica of this.
+//   - ready(): inbox.db is open and its first build has started. Only then does the hello say
+//     "sync.v1" (the cloud sends sync_pull only then, and the pages use the replica only then).
+//   - Every hour the chats time took out of the window (archived, and older than SYNC_WINDOW_DAYS)
+//     are removed; once a day (and at the start) every get_media URL inbox.db holds is allowed again.
+//   - The owner's actions (dispatcher.ts): `begin` holds a chat's reads while an action on it runs,
+//     then reads it with the request's opId; `caused` covers what is not one chat's (a new email's
+//     thread, a removed account's chats).
+import type { ActionResult, ConnectorActionName, EventFrame, SyncChange, SyncFrame, SyncPullParams } from "@j-inbox/protocol";
+import type { RequestContext } from "../actions.ts";
+import { InboxDB } from "./db.ts";
+import { FirstBuild, type FirstBuildOptions } from "./build.ts";
+import { InboxIngest, type ReadChat } from "./ingest.ts";
+import { syncPull, urlsOf, type PullOutcome } from "./pull.ts";
+import { SyncPusher } from "./push.ts";
+
+export { InboxDB, type SyncIntent } from "./db.ts";
+export { InboxIngest } from "./ingest.ts";
+export { FirstBuild } from "./build.ts";
+export { syncPull } from "./pull.ts";
+export { SyncPusher, syncFrames } from "./push.ts";
+
+/** What the dispatcher asks of the inbox (dispatcher.ts). */
+export type SyncHooks = {
+  pull(p: SyncPullParams): PullOutcome;
+  begin(chatID: string, opId?: string): (ok: boolean) => Promise<void>;
+  caused(action: ConnectorActionName, params: Record<string, unknown>, data: unknown, opId?: string): Promise<void>;
+};
+
+export type InboxOptions = {
+  /** paths.inboxFile, or ":memory:" (no key, tests). */
+  path: string;
+  /** Seals inbox.db's JSON (the Keychain's `inbox-key`). */
+  key?: Uint8Array | null;
+  /** read_chat as the dispatcher answers it, late-bound (the dispatcher is made with these hooks). */
+  read: ReadChat;
+  beeperPage?: FirstBuildOptions["beeperPage"];
+  gmail?: FirstBuildOptions["gmail"];
+  beeperReady?: FirstBuildOptions["beeperReady"];
+  /** Send a `sync` frame on the cloud link (CloudLink.sendSync). */
+  send: (f: SyncFrame) => boolean;
+  connected: () => boolean;
+  /** Asset URLs a sync_pull answer carries, and those inbox.db holds (allowKept) (AssetAllowlist.add). */
+  allow?: (url: string) => void;
+  /** The connector is answering requests (the build waits). */
+  busy?: () => boolean;
+  now?: () => number;
+  keep?: number;
+  paceMs?: number;
+  coalesceMs?: number;
+  buildCoalesceMs?: number;
+  sweepMs?: number;
+  /** How long after opening the kept chats are read once for people's pictures (PICTURES_MARK; tests make it 0). */
+  picturesAfterMs?: number;
+  log?: (msg: string) => void;
+};
+
+export type Inbox = SyncHooks & {
+  db: InboxDB;
+  ingest: InboxIngest;
+  build: FirstBuild;
+  pusher: SyncPusher;
+  ready(): boolean;
+  onEvent(f: EventFrame): void;
+  /** Take out the chats time took out of the window. */
+  sweep(): number;
+  stop(): void;
+};
+
+/** Open inbox.db and put the parts together. Throws when inbox.db cannot be opened (the service then goes without sync). */
+export function openInbox(o: InboxOptions): Inbox {
+  let pusher: SyncPusher | null = null;
+  const db = InboxDB.open({ path: o.path, key: o.key, now: o.now, keep: o.keep, log: o.log, onChanges: (c: SyncChange[], background: boolean) => pusher?.push(c, background) });
+  if (db.created) o.log?.("inbox: a new inbox.db (a new epoch)");
+  pusher = new SyncPusher({ epoch: db.epoch, send: o.send, connected: o.connected, coalesceMs: o.coalesceMs, buildCoalesceMs: o.buildCoalesceMs });
+  const ingest = new InboxIngest({ db, read: o.read, now: o.now, log: o.log });
+  const build = new FirstBuild({ db, ingest, beeperPage: o.beeperPage, gmail: o.gmail, beeperReady: o.beeperReady, paceMs: o.paceMs, busy: o.busy, now: o.now, log: o.log });
+  let allowedAt = Number.NEGATIVE_INFINITY;
+  const sweep = () => {
+    if (!db.isOpen) return 0;
+    const out = db.outOfWindow();
+    for (const id of out) ingest.removeChat(id);
+    const now = (o.now ?? Date.now)();
+    if (o.allow && now - allowedAt >= ALLOW_KEPT_EVERY_MS) {
+      allowedAt = now;
+      allowKept(db, o.allow, o.log);
+    }
+    return out.length;
+  };
+  const sweeper = setInterval(sweep, o.sweepMs ?? 3600_000);
+  const pictures = setTimeout(() => readForPictures({ db, ingest }, o.log), o.picturesAfterMs ?? PICTURES_AFTER_MS);
+  return {
+    db,
+    ingest,
+    build,
+    pusher,
+    ready: () => db.isOpen && build.started,
+    onEvent: (f) => ingest.onEvent(f),
+    sweep,
+    pull: (p) => syncPull(db, p, { allow: o.allow }),
+    begin: (chatID, opId) => ingest.begin(chatID, opId),
+    async caused(action, params, data, opId) {
+      const d = data as Record<string, any>;
+      if ((action === "compose_email" || action === "forward_email") && typeof d?.chatID === "string") return ingest.refresh(d.chatID, opId ? { opId } : {});
+      if (action === "remove_account") {
+        const ids = Array.isArray(d?.affectedAccountIDs) && d.affectedAccountIDs.length ? d.affectedAccountIDs : [params.accountID];
+        ingest.removeAccounts(ids.filter((x: unknown): x is string => typeof x === "string"), opId);
+        for (const id of ids) if (typeof id === "string" && id.startsWith("gmail:")) build.forgetAccount(id.slice(6));
+        return;
+      }
+      if (action === "gmail_connect") build.kick();
+      // Archive and unarchive (a snooze's too): Beeper may say so only a moment after answering, with no event.
+      if (action === "archive" && typeof d?.chatID === "string" && typeof d?.archived === "boolean") {
+        const archived = d.archived as boolean;
+        // Gone (an archived chat out of the window) shows an archive as well as a stored "archived" does.
+        await ingest.settle(d.chatID, (c) => (c ? c.isArchived === archived : archived), opId);
+      }
+    },
+    stop() {
+      clearInterval(sweeper);
+      clearTimeout(pictures);
+      build.stop();
+      ingest.stop();
+      pusher?.stop();
+      db.close();
+    },
+  };
+}
+
+/** How often what inbox.db holds is allowed again (allowKept): well inside the 7 days a URL is allowed for. */
+export const ALLOW_KEPT_EVERY_MS = 24 * 3600_000;
+
+/**
+ * The media of a chat left alone (bug hunt, 2026-11-16): get_media serves a URL for 7 days after the connector last put it
+ * in an answer (assets.ts), but inbox.db keeps a chat for SYNC_WINDOW_DAYS days or longer, and a page shows a kept chat from
+ * its replica without asking for it again. So a chat nobody wrote in for 8 days had its pictures, files and avatars refused
+ * (NOT_ALLOWED, which a page does not ask again). Every URL inbox.db holds now is allowed again once a day, and when the
+ * connector starts: only what a sync_pull snapshot would hand out, never a URL someone else names. A chat that left
+ * inbox.db is not allowed again, so its URLs still end after the 7 days. Returns how many.
+ */
+export function allowKept(db: InboxDB, allow: (url: string) => void, log?: (msg: string) => void): number {
+  if (!db.isOpen) return 0;
+  // One person's picture is on many messages: each URL once.
+  const urls = new Set<string>();
+  // It runs at the connector's start and from the hourly sweep's timer: a row that does not read (a bad seal, bad JSON,
+  // a disk error) skips its chat, and never stops the start or throws out of the timer.
+  let failed = 0;
+  let ids: string[] = [];
+  try {
+    ids = db.chatIDsWhere(() => true);
+  } catch (e) {
+    log?.(`inbox: allowing kept media failed: ${(e as Error).message}`);
+    return 0;
+  }
+  for (const id of ids) {
+    try {
+      const c = db.chat(id);
+      if (!c) continue;
+      for (const u of urlsOf(c)) urls.add(u);
+      for (const m of db.messages(id)) for (const u of urlsOf(m)) urls.add(u);
+    } catch {
+      failed++;
+    }
+  }
+  if (failed) log?.(`inbox: allowing kept media skipped ${failed} chats that did not read`);
+  for (const u of urls) allow(u);
+  return urls.size;
+}
+
+/**
+ * People's pictures on kept messages (task #23, 2026-11-11): messages kept before the connector put the sender's picture on
+ * them (senderAvatarURL, memberAvatarURLs) have none until their chat next changes, so a quiet group showed initials. Once per
+ * inbox.db, every kept chat but Gmail's is read again in the background (behind everything else, ingest's own pace), a while
+ * after the connector starts (Beeper may still be coming up). A new inbox.db is built with them, so it is marked at once.
+ */
+export const PICTURES_MARK = "pictures.v1";
+export const PICTURES_AFTER_MS = 60_000;
+
+export function readForPictures(inbox: Pick<Inbox, "db" | "ingest">, log?: (msg: string) => void): number {
+  const { db, ingest } = inbox;
+  if (!db.isOpen || db.meta(PICTURES_MARK) === "1") return 0;
+  const ids = db.created ? [] : db.chatIDsWhere((c) => !c.accountID.startsWith("gmail:"));
+  for (const id of ids) void ingest.refresh(id, { background: true });
+  db.setMeta(PICTURES_MARK, "1");
+  if (ids.length) log?.(`inbox: reading ${ids.length} kept chats again for people's pictures`);
+  return ids.length;
+}
+
+/** The most kept threads one change of people's photos reads again (in the background, behind everything else). */
+export const PHOTO_REREADS_AT_MOST = 500;
+
+/**
+ * A Gmail account's people's photos changed for `addresses` (gmail/people.ts): the kept threads where one of them is the
+ * row's person or wrote a kept email are read again (background), so their avatarURL and senderAvatarURL follow. Returns
+ * how many.
+ */
+export function photosChanged(inbox: Pick<Inbox, "db" | "ingest">, email: string, addresses: ReadonlySet<string>): number {
+  if (!inbox.db.isOpen || !addresses.size) return 0;
+  let n = 0;
+  for (const chatID of inbox.db.chatIDsOfAccounts([`gmail:${email}`])) {
+    if (n >= PHOTO_REREADS_AT_MOST) break;
+    const c = inbox.db.chat(chatID);
+    const p = c?.preview;
+    const row = p?.email ? (p.isSender ? p.email.to.find((x) => x.address !== email)?.address : p.email.from.address) : undefined;
+    const hit = (a: string | undefined) => !!a && addresses.has(a.toLowerCase());
+    if (hit(row) || inbox.db.messages(chatID).some((m) => !m.isSender && hit(m.email?.from.address))) {
+      n++;
+      void inbox.ingest.refresh(chatID, { background: true });
+    }
+  }
+  return n;
+}
+
+/** read_chat for the inbox: the dispatcher's own answer (decorated, checked), with the newest SYNC_MESSAGES_PER_CHAT messages. */
+export type DispatchRead = (action: "read_chat", params: { chatID: string; limit: number }, ctx: RequestContext) => Promise<{ kind: string; ok?: boolean; data?: unknown; error?: unknown }>;
+export function readThrough(dispatch: DispatchRead, limit: number): ReadChat {
+  return async (chatID, ctx) => {
+    const r = await dispatch("read_chat", { chatID, limit }, ctx);
+    if (r.kind !== "res") return { ok: false, error: { code: "INTERNAL", message: "unexpected answer" } };
+    return r.ok ? { ok: true, data: r.data as ActionResult<"read_chat"> } : { ok: false, error: r.error as never };
+  };
+}

@@ -1,0 +1,4 @@
+# Built binaries (go build -o ...).
+/hachi-bridged
+/hachi-bridged-*
+/dist/

@@ -1,0 +1,101 @@
+package linkedin_test
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+
+	"github.com/rs/zerolog"
+
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/linkedin"
+)
+
+const token = "test-token-0123456789"
+
+func call(t *testing.T, method, url, body string, out any) int {
+	t.Helper()
+	req, _ := http.NewRequest(method, url, strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer res.Body.Close()
+	if out != nil {
+		_ = json.NewDecoder(res.Body).Decode(out)
+	}
+	return res.StatusCode
+}
+
+// The real LinkedIn connector compiles in, starts with no login, offers email and password first and
+// cookies second, and a password login starts at the email-or-phone and password form. Nothing is
+// submitted: no request goes to LinkedIn.
+func TestLinkedInStartsAndOffersFlows(t *testing.T) {
+	n := linkedin.Network()
+	if n.BridgeID != "local-linkedin" || n.Type != "linkedin" || n.ChatNetwork != "LinkedIn" {
+		t.Fatalf("network: %+v", n)
+	}
+	c, err := n.NewConnector()
+	if err != nil {
+		t.Fatal(err)
+	}
+	li := c.(*linkedin.Connector)
+	if li.Config.Sync.CreateLimit != linkedin.CreateLimit || strings.Contains(li.Config.DisplaynameTemplate, "(LinkedIn)") {
+		t.Fatalf("settings not applied: %+v", li.Config)
+	}
+	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: token, Networks: []bridges.Network{n},
+		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err = a.StartBridges(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(a.Handler())
+	defer srv.Close()
+
+	var br struct {
+		Items []struct{ ID, Type, Network, Status string }
+	}
+	call(t, "GET", srv.URL+"/v1/bridges", "", &br)
+	if len(br.Items) != 1 || br.Items[0].ID != "local-linkedin" || br.Items[0].Type != "linkedin" || br.Items[0].Network != "LinkedIn" || br.Items[0].Status != "available" {
+		t.Fatalf("bridges: %+v", br)
+	}
+	var flows struct{ Items []struct{ ID, Name string } }
+	call(t, "GET", srv.URL+"/v1/bridges/local-linkedin/login-flows", "", &flows)
+	var got []string
+	for _, f := range flows.Items {
+		got = append(got, f.ID)
+	}
+	if strings.Join(got, ",") != "password,cookies" {
+		t.Fatalf("flows: %+v", flows)
+	}
+	var sess struct {
+		LoginSessionID string
+		Status         string
+		CurrentStep    struct {
+			Type, StepID, Instructions string
+			Fields                     []struct{ ID, Type, Label string }
+		}
+	}
+	if st := call(t, "POST", srv.URL+"/v1/bridges/local-linkedin/login-sessions", "{}", &sess); st != http.StatusOK {
+		t.Fatalf("create: %d", st)
+	}
+	s := sess.CurrentStep
+	if sess.Status != "waiting_for_input" || s.Type != "user_input" || s.StepID != "fi.mau.linkedin.login.credentials" || len(s.Fields) != 2 ||
+		s.Fields[0].ID != "identifier" || s.Fields[0].Type != "username" || s.Fields[1].ID != "password" || s.Fields[1].Type != "password" {
+		t.Fatalf("first step: %+v", sess)
+	}
+	if st := call(t, "DELETE", srv.URL+"/v1/bridges/local-linkedin/login-sessions/"+sess.LoginSessionID, "", nil); st >= 300 {
+		t.Fatalf("cancel: %d", st)
+	}
+}

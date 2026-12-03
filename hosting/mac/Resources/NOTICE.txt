@@ -1,0 +1,28 @@
+Hachi Inbox for Mac
+Copyright 2026 Hachi Technologies, Inc.
+
+This app runs your Hachi inbox on your Mac. It holds these programs, each under its own licence (the texts are in
+this folder):
+
+- Hachi Inbox (this app) and j-inbox (the connector): Hachi Technologies, Inc., under the Functional Source
+  License, Version 1.1, ALv2 Future License (FSL-1.1-ALv2, in j-inbox-LICENSE.txt).
+- hachi-bridged (the chat bridges) and hachi-supervise (which keeps them and the connector running): under the
+  GNU Affero General Public License, version 3 only (AGPL-3.0-only, in hachi-bridged-LICENSE.txt). hachi-bridged
+  is built on the mautrix bridges and libraries by Tulir Asokan and the mautrix contributors
+  (https://github.com/mautrix), with changes by Hachi; the modules, their versions and licences are listed in
+  hachi-bridged-NOTICE.md when this build has it, and in the source.
+- Sparkle (updates): Copyright the Sparkle Project contributors, under its own licence (Sparkle-LICENSE.txt).
+
+j-inbox is compiled with Bun (MIT licence, https://github.com/oven-sh/bun), which includes JavaScriptCore from
+WebKit, parts of it under the GNU Lesser General Public License, version 2 (the source of the WebKit Bun uses is at
+https://github.com/oven-sh/WebKit). It also includes the marked package (MIT, in marked-LICENSE.txt). The Go
+programs include the Go standard library (BSD-3-Clause, in go-LICENSE.txt) and many Go modules.
+THIRD_PARTY_NOTICES.md lists all the third-party software in j-inbox, hachi-bridged and hachi-supervise (the Bun
+runtime, npm packages, Go modules), each with its version and licence, with the licence texts (for the libraries
+inside Bun: Bun's own list).
+
+The source code of all of these, including hachi-bridged's and hachi-supervise's, is at
+https://github.com/hachi-hq/hachi-inbox.
+
+ffmpeg is not included. When ffmpeg is installed with Homebrew, the chat bridges use it to convert some media
+(see the README in the source).
