@@ -45,22 +45,20 @@ Linux with a clear message). The programs say `0.2.3+<commit>` (`j-inbox --versi
 
 ## Where the files go
 
-The download base is `https://hachi.im/download` (the installer's `HACHI_DOWNLOAD_BASE`). Everything goes to the R2
-bucket `hachi-downloads` with `scripts/release/publish-downloads.sh` (dry run by default; `--apply` uploads), each object
-named by its address without the first `/`:
+The download base is `https://hachi.im/download` (the installer's `HACHI_DOWNLOAD_BASE`). The files are GitHub release
+files of hachi-hq/hachi-inbox (one release a version, tag `v<version>`, next to that version's source), uploaded with
+`scripts/release/publish-downloads.sh` (dry run by default; `--apply` uploads into a draft release, `--publish` makes it
+the latest). hachi.im (the `hachi-site` Worker, repository hachi-hq/hachi-site, `src/downloads.js`) keeps the
+addresses and forwards each to GitHub, so people never see GitHub's:
 
-| File | URL |
-|---|---|
-| `hosting/install/install.sh` | `https://hachi.im/install.sh` (replaced at each release) |
-| `dist/<version>/*` (2 archives, `SHA256SUMS`) | `https://hachi.im/download/<version>/...` (never changed once up) |
-| `dist/latest.json` | `https://hachi.im/download/latest.json` (replaced last, once the version's files are up) |
+| File | URL | Forwards to |
+|---|---|---|
+| `hosting/install/install.sh` | `https://hachi.im/install.sh` | the latest release's `install.sh` |
+| `dist/latest.json` | `https://hachi.im/download/latest.json` | the latest release's `latest.json` |
+| `dist/<version>/*` (2 archives, `SHA256SUMS`) | `https://hachi.im/download/<version>/...` | release `v<version>`'s files |
 
-Keep at least the version before the newest: `HACHI_INBOX_VERSION=<version>` installs it again.
-
-hachi.im is the `hachi-site` Worker (repository hachi-hq/hachi-site): its `src/downloads.js` serves `/install.sh` and
-`/download/*` from that bucket (`latest.json` and the installer cached for a minute, the versioned files for good, byte
-ranges), and `/download/mac` redirects to the newest DMG. The archives (about 80 MB each) are over Workers static
-files' 25 MiB limit, hence R2; the installer is there too so that it goes out with the files it reads, in one upload.
+Every older release stays: `HACHI_INBOX_VERSION=<version>` installs one again. The installer follows the forwards
+(`curl -L`; wget does by itself).
 
 Dev: the Linux installer and archives are the same for both clouds (the cloud is chosen when it runs:
 `curl -fsSL https://hachi.im/install.sh | HACHI_CLOUD_URL=https://dev.hachi.im sh`). To try archives that are not

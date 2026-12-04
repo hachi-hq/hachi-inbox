@@ -164,9 +164,11 @@ stapled and checked with `spctl`, then the DMG is signed, notarized, stapled and
    | `appcast.xml` | `https://hachi.im/download/mac/appcast.xml` | `https://dev.hachi.im/download/mac/appcast.xml` |
 
    with `scripts/release/publish-downloads.sh --mac <dmg>` (`--dev` for the dev DMG; a dry run until `--apply`). It
-   uploads the DMG and its `.sha256`, then the pointer `mac/latest.json` that `https://hachi.im/download/mac` (dev:
-   `https://dev.hachi.im/download/mac`) redirects by, then the appcast: the appcast is what tells installed apps to
-   update. `appcast.xml` and the pointer are cached for a minute. The whole release order: `scripts/release/README.md`.
+   uploads the DMG and its `.sha256`, then the pointer (`mac-latest.json`; dev: `mac/latest.json`) that
+   `https://hachi.im/download/mac` (dev: `https://dev.hachi.im/download/mac`) goes by, then the appcast: the appcast is
+   what tells installed apps to update. The normal files go into the version's GitHub release of hachi-hq/hachi-inbox,
+   and hachi.im forwards these addresses to it; the dev ones into the dev bucket. The whole release order:
+   `scripts/release/README.md`.
 3. Installed apps check the feed once a day (and with **Check for Updates…**), verify the DMG's EdDSA signature and
    Apple's signature, and replace themselves; the inbox is stopped by Quit first and starts again with the new app.
 

@@ -35,6 +35,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
     DistributedNotificationCenter.default().addObserver(self, selector: #selector(showWindow), name: AppDelegate.showNotification, object: nil)
 
+    // Opened from Downloads or the DMG: offer to move into Applications first (Sparkle only updates it there). Moved:
+    // the copy in Applications starts once this one has quit. Not for a local test build (no update feed) or a snapshot run.
+    let feed = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String ?? ""
+    if !feed.isEmpty, snapshotDir == nil, offerMoveToApplications() {
+      stopped = true
+      NSApp.terminate(nil)
+      return
+    }
+
     let settings: InboxSettings
     do {
       settings = try InboxSettings(info: Bundle.main.infoDictionary ?? [:])
@@ -93,6 +102,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   @objc func showWindow() {
     window?.show()
+  }
+
+  // MARK: moving into Applications
+
+  /// Runs from outside Applications: asks to move there. True: it moved, and the copy there starts once this one quits.
+  private func offerMoveToApplications() -> Bool {
+    let defaults = UserDefaults.standard
+    let app = Bundle.main.bundleURL
+    let home = FileManager.default.homeDirectoryForCurrentUser.path
+    // Where the app really is: Gatekeeper's temporary copy of one already in Applications (copied there without
+    // Finder) is not asked about.
+    let real = originalLocation(of: app)?.path ?? app.path
+    guard MoveToApplications.shouldOffer(appPath: real, home: home, suppressed: defaults.bool(forKey: MoveToApplications.suppressKey)) else { return false }
+    NSApp.activate(ignoringOtherApps: true)
+    let alert = NSAlert()
+    alert.messageText = L.t("move.title", L.appName)
+    alert.informativeText = L.t("move.body", L.appName)
+    alert.addButton(withTitle: L.t("move.move"))
+    alert.addButton(withTitle: L.t("move.notNow"))
+    alert.showsSuppressionButton = true
+    alert.suppressionButton?.title = L.t("move.dontAsk")
+    let answer = alert.runModal()
+    if alert.suppressionButton?.state == .on { defaults.set(true, forKey: MoveToApplications.suppressKey) }
+    guard answer == .alertFirstButtonReturn else { return false }
+    do {
+      let moved = try moveIntoApplications(app, home: home)
+      relaunchWhenQuit(moved)
+      return true
+    } catch {
+      let failed = NSAlert()
+      failed.messageText = L.t("move.failed", error.localizedDescription)
+      failed.runModal()
+      return false
+    }
+  }
+
+  /// Copies the app into Applications (an older copy there to the Trash: it is not running, this is the only copy that
+  /// is), clears the download's quarantine flag on the copy, and puts the downloaded original in the Trash.
+  private func moveIntoApplications(_ app: URL, home: String) throws -> URL {
+    let fm = FileManager.default
+    let dest = URL(fileURLWithPath: MoveToApplications.destination(appName: app.lastPathComponent, home: home, systemWritable: fm.isWritableFile(atPath: "/Applications")))
+    try fm.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+    if fm.fileExists(atPath: dest.path) { try fm.trashItem(at: dest, resultingItemURL: nil) }
+    try fm.copyItem(at: app, to: dest)
+    // Gatekeeper already checked this app (notarized) and the owner opened it. A copy made here keeps the download's
+    // quarantine flag, and with it macOS would run the copy from a temporary place again: the flag goes, as Finder's
+    // own move would clear it.
+    let xattr = Process()
+    xattr.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+    xattr.arguments = ["-d", "-r", "com.apple.quarantine", dest.path]
+    try? xattr.run()
+    xattr.waitUntilExit()
+    // The downloaded original (in Downloads; never the DMG, which cannot change): to the Trash, so one copy is left.
+    if let original = originalLocation(of: app), original.standardizedFileURL != dest.standardizedFileURL,
+       (try? original.resourceValues(forKeys: [.volumeIsReadOnlyKey]).volumeIsReadOnly) != true {
+      try? fm.trashItem(at: original, resultingItemURL: nil)
+    }
+    return dest
+  }
+
+  /// Where the app really is: for Gatekeeper's temporary copy, the downloaded original (Security's
+  /// SecTranslocateCreateOriginalPathForURL, looked up at run time); nil when it cannot be told.
+  private func originalLocation(of app: URL) -> URL? {
+    guard app.path.contains("/AppTranslocation/") else { return app }
+    guard let lib = dlopen("/System/Library/Frameworks/Security.framework/Security", RTLD_LAZY) else { return nil }
+    defer { dlclose(lib) }
+    guard let sym = dlsym(lib, "SecTranslocateCreateOriginalPathForURL") else { return nil }
+    typealias Original = @convention(c) (CFURL, UnsafeMutablePointer<Unmanaged<CFError>?>?) -> Unmanaged<CFURL>?
+    let original = unsafeBitCast(sym, to: Original.self)
+    return original(app as CFURL, nil)?.takeRetainedValue() as URL?
+  }
+
+  /// Opens the moved copy once this process is gone (one copy at a time: started earlier, it would only show this one).
+  private func relaunchWhenQuit(_ app: URL) {
+    let wait = Process()
+    wait.executableURL = URL(fileURLWithPath: "/bin/sh")
+    wait.arguments = ["-c", "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; /usr/bin/open \"$2\"", "sh", String(ProcessInfo.processInfo.processIdentifier), app.path]
+    try? wait.run()
   }
 
   // MARK: menu bar

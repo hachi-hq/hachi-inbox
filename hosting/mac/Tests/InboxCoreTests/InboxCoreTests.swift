@@ -170,3 +170,30 @@ final class LoginDefaultTests: XCTestCase {
     XCTAssertFalse(LoginDefault.countsAsFirstLaunch(appPath: moved, onReadOnlyVolume: false))
   }
 }
+
+final class MoveToApplicationsTests: XCTestCase {
+  let home = "/Users/me"
+
+  func testAsksOutsideApplications() {
+    // Gatekeeper's temporary copy of an app opened from Downloads (what the 0.3.0 test ran from), the DMG, Downloads.
+    for path in ["/private/var/folders/x/T/AppTranslocation/ABC/d/Hachi Inbox.app", "/Volumes/Hachi Inbox/Hachi Inbox.app", "/Users/me/Downloads/Hachi Inbox.app"] {
+      XCTAssertFalse(MoveToApplications.isInApplications(appPath: path, home: home), path)
+      XCTAssertTrue(MoveToApplications.shouldOffer(appPath: path, home: home, suppressed: false), path)
+    }
+  }
+
+  func testNeverInApplicationsOrWhenToldNotTo() {
+    for path in ["/Applications/Hachi Inbox.app", "/Applications/Tools/Hachi Inbox.app", "/Users/me/Applications/Hachi Inbox.app"] {
+      XCTAssertTrue(MoveToApplications.isInApplications(appPath: path, home: home), path)
+      XCTAssertFalse(MoveToApplications.shouldOffer(appPath: path, home: home, suppressed: false), path)
+    }
+    // A folder whose name only starts the same is not Applications.
+    XCTAssertFalse(MoveToApplications.isInApplications(appPath: "/ApplicationsOld/Hachi Inbox.app", home: home))
+    XCTAssertFalse(MoveToApplications.shouldOffer(appPath: "/Users/me/Downloads/Hachi Inbox.app", home: home, suppressed: true))
+  }
+
+  func testDestination() {
+    XCTAssertEqual(MoveToApplications.destination(appName: "Hachi Inbox.app", home: home, systemWritable: true), "/Applications/Hachi Inbox.app")
+    XCTAssertEqual(MoveToApplications.destination(appName: "Hachi Inbox Dev.app", home: home, systemWritable: false), "/Users/me/Applications/Hachi Inbox Dev.app")
+  }
+}

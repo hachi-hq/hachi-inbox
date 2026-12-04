@@ -59,3 +59,12 @@
 
 /* Shown when the app's own settings are wrong (a broken build). */
 "brokenBuild" = "This copy of Hachi Inbox is damaged (%@). Download it again from hachi.im.";
+
+/* Opened from Downloads or the DMG: the app offers to move itself into Applications (updates only work there).
+   %@ in move.title and move.body is the app's name. */
+"move.title" = "Move %@ to Applications?";
+"move.body" = "%@ can only update itself and start at login from the Applications folder.";
+"move.move" = "Move to Applications";
+"move.notNow" = "Not Now";
+"move.dontAsk" = "Don't ask again";
+"move.failed" = "Could not move the app: %@";
