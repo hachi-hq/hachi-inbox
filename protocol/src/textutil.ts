@@ -189,21 +189,26 @@ export function hachiScreenURL(v: string): string | null {
 
 /**
  * HAC-102 item 9: where Hachi's browser is in the cloud (Browser Use), the owner signs in to a site in its live view, framed
- * in the sign-in card's dialog (appHtmlHeaders' frame-src). Its links are `${origin}/?wss=<that browser's own address>`.
+ * in the sign-in card's dialog (appHtmlHeaders' frame-src). Its links are `${origin}/#wss=<that browser's own address>` (before: `?wss=`).
  */
 export const HACHI_BROWSER_LIVE_ORIGIN = "https://live.browser-use.com";
 /** A live view of Hachi's browser as the agent Worker handed it on, or null for anything else (never framed then). */
 export function hachiBrowserLiveURL(v: string): string | null {
   let u: URL;
   let to: URL;
+  // Task #364: Browser Use now puts the browser's address after `#` (`/#wss=…`, kept off its server); before, after `?`.
+  // Exactly one of the two, holding `wss` alone.
+  let params: URLSearchParams;
   try {
     u = new URL(v);
-    to = new URL(u.searchParams.get("wss") ?? "");
+    if (u.search && u.hash) return null;
+    params = u.hash ? new URLSearchParams(u.hash.slice(1)) : u.searchParams;
+    to = new URL(params.get("wss") ?? "");
   } catch {
     return null;
   }
-  const keys = [...u.searchParams.keys()];
-  if (u.origin !== HACHI_BROWSER_LIVE_ORIGIN || u.pathname !== "/" || u.hash || u.username || u.password || keys.length !== 1) return null;
+  const keys = [...params.keys()];
+  if (u.origin !== HACHI_BROWSER_LIVE_ORIGIN || u.pathname !== "/" || u.username || u.password || keys.length !== 1 || keys[0] !== "wss") return null;
   return (to.protocol === "https:" || to.protocol === "wss:") && to.hostname.endsWith(".cdp.browser-use.com") && !to.username && !to.password ? u.href : null;
 }
 /** The sign-in card's viewer: Hachi's computer's screen, or its browser's live view. */

@@ -1,8 +1,8 @@
-// Plans (2026-11-21, task #105): Free, Plus $5, Pro $20 and Max $100 a month, as hachi.im/pricing
+// Plans (2026-11-21, task #105; prices 2026-12-04): Free, Plus $5, Pro $30 and Max $100 a month, as hachi.im/pricing
 // shows them. One per account, kept by the cloud (none kept: the deployment's default, PLAN_DEFAULT: Free on production,
 // Pro on dev); set by hand by the operator for now (POST /fleet/admin/users/<userID>/plan), by payments later.
-// What a plan changes today: how many chats dynamic delegation sorts a day (PLAN_SORTING_PER_DAY: Free 50, with Hachi's key
-// again since 2026-12-03). A cloud inbox comes with
+// What a plan changes today: how many chats dynamic delegation sorts a day (PLAN_SORTING_PER_DAY: Free 100, with Hachi's key
+// since 2026-12-03, 100 since 2026-12-04). A cloud inbox comes with
 // every plan (a Free one is paused after a week without use: the hosting side, task #104). Hachi's own agent and its
 // monthly usage come with Pro and Max once that is on main.
 import { array, enumOf, integer, isoDateTime, nullable, object, optional, boolean, string, type Infer } from "./schema.ts";
@@ -15,16 +15,23 @@ export const isPlan = (v: unknown): v is Plan => typeof v === "string" && (PLANS
 
 export const PLAN_NAMES: Record<Plan, string> = { free: m.free, plus: m.plus, pro: m.pro, max: m.max };
 /** Its price a month, in US dollars. */
-export const PLAN_PRICE_USD: Record<Plan, number> = { free: 0, plus: 5, pro: 20, max: 100 };
+export const PLAN_PRICE_USD: Record<Plan, number> = { free: 0, plus: 5, pro: 30, max: 100 };
 /**
- * Chats dynamic delegation sorts a day; null: no limit of the plan's own (only the classifier's daily safety cap). Free: 50 a
- * day with Hachi's key (2026-12-03; from 2026-12-01 it sorted only with the owner's own key).
- * A Free account past its 50 keeps its new chats with the owner until the next day (UTC).
+ * Chats dynamic delegation sorts a day; null: no limit of the plan's own (only the classifier's daily safety cap). Free: 100 a
+ * day with Hachi's key (2026-12-04 a60093da; 50 from 2026-12-03; from 2026-12-01 it sorted only
+ * with the owner's own key). A Free account past its 100 keeps its new chats with the owner until the next day (UTC). Plus: 1,000 a day (
+ * 2026-12-04; it was 500).
  */
-export const PLAN_SORTING_PER_DAY: Record<Plan, number | null> = { free: 50, plus: 500, pro: null, max: null };
+export const PLAN_SORTING_PER_DAY: Record<Plan, number | null> = { free: 100, plus: 1000, pro: null, max: null };
+/**
+ * The owner's usage a month, in US dollars (cloud room-usage.ts: the usage bar, task #61). Pro $30 (2026-12-04,
+ *: as much as its price; it was $20 for every plan) and Max $100 (the same thread, 27814304). Free and Plus keep
+ * $20: they have no Hachi agent, so only sorting counts there, far below it.
+ */
+export const PLAN_USAGE_USD: Record<Plan, number> = { free: 20, plus: 20, pro: 30, max: 100 };
 /**
  * Task #293: the plans whose sorting runs only with the owner's own Jev key (none set: it sorts nothing). None since
- * 2026-12-03 (decided: Free sorts 50 a day with Hachi's key); the key stays settable, and a plan set here uses it again.
+ * 2026-12-03 (decided: Free sorts with Hachi's key, 100 a day since 2026-12-04); the key stays settable, and a plan set here uses it again.
  */
 export const PLAN_OWN_SORTING_KEY: Record<Plan, boolean> = { free: false, plus: false, pro: false, max: false };
 /**
@@ -46,7 +53,10 @@ export function planLimitWords(kind: "apps" | "agents", plan: Plan, limit: numbe
 /** A refusal's message that is a plan's limit (the pages show it as it is, with See plans). It reads the cloud's words, English for now (task #200). */
 export const isPlanLimitWords = (m: unknown): boolean => typeof m === "string" && /^Your (Free|Plus|Pro|Max) plan /.test(m);
 
-/** Where the plans are explained (and, later, changed). */
+/**
+ * Where the plans are explained. Task #334: they are bought in Settings > Account (billing.ts), where the deployment has
+ * billing on; this page stays the explanation (emails, the limits' words).
+ */
 export const PRICING_PAGE = "https://hachi.im/pricing";
 
 /** The account's profile picture, kept from its Google sign-in: an https link on Google's own picture host, nothing else. */
@@ -54,7 +64,7 @@ export const PROFILE_PICTURE_RE = /^https:\/\/lh[3-6]\.googleusercontent\.com\/[
 export const profilePicture = string({ min: 10, max: 700, pattern: PROFILE_PICTURE_RE, format: "profile-picture" });
 export const isProfilePicture = (v: unknown): v is string => typeof v === "string" && v.length <= 700 && PROFILE_PICTURE_RE.test(v);
 
-/** Where a kept plan came from (2026-11-22): given to a tester, set by hand, or paid for (payments, later). */
+/** Where a kept plan came from (2026-11-22): given to a tester, set by hand, or paid for (task #334: Stripe, billing.ts). */
 export const PLAN_SOURCES = ["gift", "admin", "paid"] as const;
 export type PlanSource = (typeof PLAN_SOURCES)[number];
 export const planSource = enumOf(PLAN_SOURCES);

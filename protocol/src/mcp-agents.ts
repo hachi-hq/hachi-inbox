@@ -254,7 +254,7 @@ export type HachiRoutines = Infer<typeof hachiRoutines>;
  */
 export const HACHI_USAGE_SOURCES = ["triage", "model", "computer", "web"] as const;
 export type HachiUsageSource = (typeof HACHI_USAGE_SOURCES)[number];
-/** Every owner's monthly amount until plans set it ($20). */
+/** The monthly amount when the account's plan cannot be read ($20); a plan's own is PLAN_USAGE_USD (plans.ts). */
 export const DEFAULT_HACHI_USAGE_LIMIT_MICRO = 20_000_000;
 export const HACHI_COMPUTER_STATES = ["none", "asleep", "working"] as const;
 /** Hachi's computer as it last reported (never woken to be looked at). */
@@ -433,6 +433,9 @@ function onHostOf(u: URL, origins: readonly string[]): boolean {
   });
 }
 
+/** A host name without the root's dot DNS allows at its end ("localhost." is localhost, "app.hachi.im." is app.hachi.im): what the checks below read. */
+const rooted = (hostname: string): string => hostname.replace(/\.$/, "");
+
 /**
  * Why this webhook URL cannot be used, or null: https on a named host, no port, credentials, query or fragment, not Hachi itself
  * (its own origin, or a host of `legacyOrigins`: the origins it used to live on, when the caller has any).
@@ -445,8 +448,9 @@ export function webhookURLProblem(url: string, appOrigin: string, legacyOrigins:
     return "Give the webhook's full https URL.";
   }
   if (u.protocol !== "https:" || u.username || u.password || u.port || u.search || u.hash || url.length > 2048) return "The webhook URL must be https, without a port, credentials, query or fragment.";
-  if (/^[\d.]+$/.test(u.hostname) || u.hostname.startsWith("[") || !u.hostname.includes(".") || /(^|\.)(localhost|local|internal)$/.test(u.hostname)) return "The webhook URL must name a public host.";
-  if (u.origin === new URL(appOrigin).origin || onHostOf(u, legacyOrigins)) return "The webhook URL cannot be Hachi itself.";
+  const host = rooted(u.hostname);
+  if (/^[\d.]+$/.test(host) || host.startsWith("[") || !host.includes(".") || /(^|\.)(localhost|local|internal)$/.test(host)) return "The webhook URL must name a public host.";
+  if (host === new URL(appOrigin).hostname || onHostOf(u, legacyOrigins)) return "The webhook URL cannot be Hachi itself.";
   return null;
 }
 
@@ -499,8 +503,9 @@ export function eventCallbackProblem(url: unknown, appOrigin: string, legacyOrig
     return "delivery.url must be an https URL.";
   }
   if (u.protocol !== "https:" || u.username || u.password || u.port || u.hash) return "delivery.url must be https, without a port, credentials or fragment.";
-  if (/^[\d.]+$/.test(u.hostname) || u.hostname.startsWith("[") || !u.hostname.includes(".") || /(^|\.)(localhost|local|internal)$/.test(u.hostname)) return "delivery.url must name a public host.";
-  if (u.origin === new URL(appOrigin).origin || onHostOf(u, legacyOrigins)) return "delivery.url cannot be Hachi itself.";
+  const host = rooted(u.hostname);
+  if (/^[\d.]+$/.test(host) || host.startsWith("[") || !host.includes(".") || /(^|\.)(localhost|local|internal)$/.test(host)) return "delivery.url must name a public host.";
+  if (host === new URL(appOrigin).hostname || onHostOf(u, legacyOrigins)) return "delivery.url cannot be Hachi itself.";
   return null;
 }
 

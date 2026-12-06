@@ -80,6 +80,17 @@ export function isSignInQuestion(id: string | undefined | null): boolean {
   return typeof id === "string" && id.startsWith(SIGN_IN_QUESTION_PREFIX) && id.length > SIGN_IN_QUESTION_PREFIX.length;
 }
 export const signInQuestionID = string({ min: 12, max: 40, pattern: /^qst_si_[A-Za-z0-9_-]+$/, format: "question-id" });
+/**
+ * Task #368 (Browser Handoff, 2026-12-06): Hachi's own agent hands its live browser to the owner for one step (a
+ * picture code, a code sent to their phone, a payment), with one sentence for them: a question of its own kind, whose id
+ * starts with this. An app that knows it shows the hand-off card (the live browser in a window, Skip and Done) in place
+ * of the question; an app from before shows the sentence and its two choices (HANDOFF_CHOICES).
+ */
+export const HANDOFF_QUESTION_PREFIX = "qst_hb_";
+export function isHandoffQuestion(id: string | undefined | null): boolean {
+  return typeof id === "string" && id.startsWith(HANDOFF_QUESTION_PREFIX) && id.length > HANDOFF_QUESTION_PREFIX.length;
+}
+export const handoffQuestionID = string({ min: 12, max: 40, pattern: /^qst_hb_[A-Za-z0-9_-]+$/, format: "question-id" });
 export const questionText = text({ min: 1, max: QUESTION_MAX_LENGTH });
 export const questionChoice = string({ min: 1, max: QUESTION_CHOICE_MAX_LENGTH });
 export const questionChoices = array(questionChoice, { min: 2, max: QUESTION_CHOICES_MAX });

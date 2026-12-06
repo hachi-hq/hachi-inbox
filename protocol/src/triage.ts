@@ -43,10 +43,37 @@
 // messages it would catch; nothing is kept; writer "none" when the cloud has no writer). An example's text is the
 // only message text the cloud keeps: sealed in the owner's room, checked for instructions to an AI before it is
 // kept, never in a log, an error or the triage table.
-import { array, boolean, enumOf, integer, isoDateTime, literal, nullable, number, object, optional, refine, string, text, type Infer, type Schema } from "./schema.ts";
+//
+// Dynamic delegation v2 (HAC-118, added 2026-12-03): the four kinds stop deciding who gets a message. One Jev call per new
+// message picks the helper row that gets it (triageHelper: You, Hachi, each pup, each external agent with a "what it does"
+// line, each category's helper) and answers noise yes/no, needs-a-reply yes/no, urgency and inject in the same call. The top
+// pick wins; Sensitivity (triageRouting.personal / .noise) moves the You margin and the noise bar. Overrides (an app, a
+// person or group chat, an email sender -> a helper or Noise) win over sorting; the old pins are Overrides with the same ids.
+// New owner-only actions: get/set_triage_routing, list_triage_routes (triageRouteView = the v1 view + to/noise/reply),
+// list_triage_overrides, save_triage_override (Send to… with `now`), delete_triage_override, set_triage_noise (Not noise);
+// /live `triage_route` (sent before the v1 `triage` frame for the same change) and triage_taught "routing". Every v1 result
+// and frame keeps its exact shape (older pages and the shipped iPhone app parse strictly): new data travels only in the new
+// actions and the new frame; save_triage_category gains the optional param `to`. isRoutableAgent is the one rule for which
+// external agents can be helpers (cloud, web and iPhone).
+//
+// Categories are the only way to an agent (HAC-118 rework, chalk 2026-12-03): an external agent gets messages from Auto-sort
+// only as the helper of a category (save_triage_category `to`); external agents are no longer rows of their own. The cloud
+// carries every stored agent row over to a category handled by that agent once (no Jev call; routing.agents is then [], a
+// legacy field the cloud always answers empty and set_triage_routing ignores). MAX_TRIAGE_CATEGORIES is 12 (was 6), and
+// TRIAGE_CATEGORY_PRESETS are the quick-fill examples of a new category (English: what the classifier reads).
+//
+// New people (HAC-118 phase 2, chalk 2026-12-03): triageRouting.newPeople ("Let new people through", absent = off) lets a chat
+// app's message from someone the owner never wrote to go to its helper (Gmail still needs DMARC; suspicious still wins). A
+// chat whose newest route says "stranger" (a helper was picked, the known-sender rule failed) gets the header's "Auto-delegate?"
+// ✓ / ✕: approve_triage_person (the person counts as known from now on, not an Override, and this chat goes to the helper
+// Auto-sort picked through Send to…'s path: sendToCheck, SEND_TO_DELAY_MS, delete_triage_approval its Undo) or
+// save_triage_override {chatID, to: you, now: true, keep: true} (Keep with me: the chat's own hand-off, if any, is left alone;
+// in a group the Override is the whole group's, as every chat Override is: the ✕ says so there).
+import { array, boolean, discriminated, enumOf, integer, isoDateTime, literal, nullable, number, object, optional, refine, string, text, type Infer, type Schema } from "./schema.ts";
 import { chatID, messageID } from "./model.ts";
 import { raftAgentID } from "./drafts.ts";
 import { raftChannel } from "./delegations.ts";
+import { pupID } from "./pup-ref.ts";
 
 /**
  * The classifier's leaves, plus `undecided` (no leaf reached 0.5, or the classifier failed):
@@ -160,8 +187,8 @@ export type TriagePinTarget = Infer<typeof triagePinTarget>;
 export const triagePinBefore = object({ label: triageOwnerLabel, category: optional(triageCategoryID), at: isoDateTime() });
 export type TriagePinBefore = Infer<typeof triagePinBefore>;
 
-/** What a /live `triage_taught` says changed: the pins, the rules or (added 2026-11-19) the categories (the page reads them again). */
-export const TRIAGE_TAUGHT = ["pins", "rules", "categories"] as const;
+/** What a /live `triage_taught` says changed: the pins (and v2 Overrides), the rules, (added 2026-11-19) the categories or (v2, HAC-118) the routing (the page reads them again). */
+export const TRIAGE_TAUGHT = ["pins", "rules", "categories", "routing"] as const;
 
 /**
  * One of the owner's rules: a sentence for the classifier, on or off. The cloud keeps it as one line
@@ -180,6 +207,28 @@ export type TriageRules = Infer<typeof triageRules>;
 /** Who handles a kind of message: an allowed agent (and, for a Raft agent, the channel for its tasks). */
 export const triageHandler = object({ agentID: raftAgentID, channel: optional(raftChannel) });
 export type TriageHandler = Infer<typeof triageHandler>;
+
+// ------------------------------------------------------------------ v2 (HAC-118): helpers (Block A: before triageCategorySave uses triageHelper)
+const youHelper = object({ kind: literal("you") });
+/** Hachi's own agent (Hachi Main), resolved at hand-off. */
+const hachiHelper = object({ kind: literal("hachi") });
+const pupHelper = object({ kind: literal("pup"), pup: pupID });
+/** A Raft or MCP agent of the owner's; never Hachi's own id (Hachi has its own row). */
+const agentHelper = object({ kind: literal("agent"), agentID: raftAgentID, channel: optional(raftChannel) });
+const noiseTarget = object({ kind: literal("noise") });
+/** Who a message goes to (v2): the owner, Hachi, one of its pups, or an external agent. */
+export const triageHelper = discriminated("kind", { you: youHelper, hachi: hachiHelper, pup: pupHelper, agent: agentHelper });
+export type TriageHelper = Infer<typeof triageHelper>;
+/** Where an Override sends a sender: a helper, or Noise (kept for the old Noise pins). */
+export const triageOverrideTo = discriminated("kind", { you: youHelper, hachi: hachiHelper, pup: pupHelper, agent: agentHelper, noise: noiseTarget });
+export type TriageOverrideTo = Infer<typeof triageOverrideTo>;
+/**
+ * The agent providers that can be a sort row (one rule for cloud, web and iPhone): the external agents supported today
+ * (Raft, Grok Bot, Hermes Agent). Never Hachi's own agent (Hachi has its own row); no other MCP provider.
+ */
+export const ROUTABLE_PROVIDERS = ["raft", "grok", "hermes"] as const;
+/** An agent of the owner's that can be a sort row: a Raft agent (no provider) or a ROUTABLE_PROVIDERS one. */
+export const isRoutableAgent = (a: { provider?: string | null }): boolean => !a.provider || (ROUTABLE_PROVIDERS as readonly string[]).includes(a.provider);
 
 /** The minutes a chat may wait before triage hands it to an agent (draftDelayMin). */
 export const TRIAGE_DRAFT_DELAYS = [0, 10, 30] as const;
@@ -251,7 +300,7 @@ export type TriageUsage = Infer<typeof triageUsage>;
 
 /**
  * 2026-12-01: on Free, dynamic delegation sorted only with the owner's own TypeSafe Jev API key (none: it sorted
- * nothing). Since 2026-12-03 no plan needs it (Free sorts 50 a day with Hachi's key: plans.ts PLAN_OWN_SORTING_KEY). set_triage_key keeps it sealed in the cloud, checked first with one
+ * nothing). Since 2026-12-03 no plan needs it (Free sorts 100 a day with Hachi's key: plans.ts PLAN_OWN_SORTING_KEY). set_triage_key keeps it sealed in the cloud, checked first with one
  * call to Jev; nothing ever sends it back. get_triage_key / set_triage_key answer whether one is set (`set`) and whether the
  * account's plan needs one to sort at all (`needed`: a plan in PLAN_OWN_SORTING_KEY; none today).
  */
@@ -262,8 +311,8 @@ export type TriageKeyState = Infer<typeof triageKeyState>;
 
 // ------------------------------------------------------------------ custom categories under Work (2026-11-19)
 
-/** Categories an owner may have, all under Work (one level). */
-export const MAX_TRIAGE_CATEGORIES = 6;
+/** Categories an owner may have, all under Work (one level). 12 since 2026-12-03 (HAC-118 rework: agents come only through categories). */
+export const MAX_TRIAGE_CATEGORIES = 12;
 /** A category's name, sentence ("what is it"), and each of its criteria (yes, no), at most. */
 export const MAX_TRIAGE_CATEGORY_NAME = 40;
 export const MAX_TRIAGE_CATEGORY_SENTENCE = 200;
@@ -358,6 +407,11 @@ export const triageCategorySave = object({
   enabled: optional(boolean()),
   version: optional(integer({ min: 1, max: Number.MAX_SAFE_INTEGER })),
   written: optional(triageCategoryWriter),
+  /**
+   * v2 (HAC-118): the category's helper (You, Hachi, a pup or an external agent). Kept by the cloud beside the category (the
+   * category itself is unchanged); `handler` is then set from it for older apps. Absent (an older app): the helper follows `handler`.
+   */
+  to: optional(triageHelper),
 });
 export type TriageCategorySave = Infer<typeof triageCategorySave>;
 
@@ -401,3 +455,208 @@ export const triageCategoryDraft = object({
   writer: enumOf(TRIAGE_DRAFT_WRITERS),
 });
 export type TriageCategoryDraft = Infer<typeof triageCategoryDraft>;
+
+// ------------------------------------------------------------------ v2 (HAC-118): routing, routes, Overrides (Block B)
+
+/** The Sensitivity settings (Personal and Noise): Normal is the bench's setting. */
+export const TRIAGE_SENSITIVITIES = ["low", "normal", "high"] as const;
+export type TriageSensitivity = (typeof TRIAGE_SENSITIVITIES)[number];
+export const triageSensitivity = enumOf(TRIAGE_SENSITIVITIES);
+/** Noise when Jev's noise answer >= the bar (higher sensitivity = lower bar = more noise). Normal = 0.5, the default. */
+export const TRIAGE_NOISE_BAR: Record<TriageSensitivity, number> = { low: 0.8, normal: 0.5, high: 0.3 };
+/** You wins when p(You) - p(best helper) >= the margin. Normal 0 = the top pick (bench). */
+export const TRIAGE_PERSONAL_MARGIN: Record<TriageSensitivity, number> = { low: 0.2, normal: 0, high: -0.2 };
+/** Needs a reply when Jev's reply answer >= this (no setting). */
+export const TRIAGE_REPLY_BAR = 0.5;
+
+/**
+ * Legacy (HAC-118 rework, 2026-12-03): external agent rows at most, and the most a row's "what it does" line may be. Agents are
+ * no longer rows: the cloud answers `agents: []` and ignores the rows a page sends (kept so older pages still parse and send).
+ */
+export const MAX_TRIAGE_AGENT_ROWS = 8;
+export const MAX_TRIAGE_AGENT_ABOUT = 500;
+/** Legacy: an external agent's row as an earlier v2 build kept it (the cloud carries each over to a category, then keeps none). */
+export const triageAgentRow = object({ agentID: raftAgentID, channel: optional(raftChannel), about: text({ min: 1, max: MAX_TRIAGE_AGENT_ABOUT }) });
+export type TriageAgentRow = Infer<typeof triageAgentRow>;
+/**
+ * get/set_triage_routing (triageSettings keeps enabled and draftDelayMin). agents: legacy, always [] from the cloud; rows sent are
+ * ignored (never refused): an agent gets messages through a category it handles.
+ */
+export const triageRouting = object({
+  agents: array(triageAgentRow, { max: MAX_TRIAGE_AGENT_ROWS }),
+  personal: triageSensitivity,
+  noise: triageSensitivity,
+  /**
+   * "Let new people through" (HAC-118 phase 2, chalk 2026-12-03; Settings > Dynamic delegation). Absent = false (off, the
+   * default). On: a chat app's message skips the known-sender rule; a Gmail one still needs its DMARC to pass; the inject
+   * check (suspicious) is unchanged and still wins. set_triage_routing without it turns it off. The cloud's answer carries
+   * it only when on (a page from before parses the routing strictly), so read it as `newPeople === true`.
+   */
+  newPeople: optional(boolean()),
+});
+export type TriageRouting = Infer<typeof triageRouting>;
+/** Off by default: newPeople absent (= false). */
+export const DEFAULT_TRIAGE_ROUTING: TriageRouting = Object.freeze({ agents: [], personal: "normal", noise: "normal" }) as TriageRouting;
+export const triageRoutingView = object({
+  ...triageRouting.shape,
+  /**
+   * Each category's helper as it acts on this plan (read only here; save_triage_category `to` sets it). A stored hachi/pup
+   * reads as you while `hachi` is false; the stored value comes back on upgrade.
+   */
+  categories: array(object({ id: triageCategoryID, to: triageHelper }), { max: MAX_TRIAGE_CATEGORIES }),
+  /** The plan has Hachi's agent (Pro and up), it is on and allowed: the Hachi row exists. */
+  hachi: boolean(),
+  /** Pups are on and `hachi`: each pup is a row. */
+  pups: boolean(),
+});
+export type TriageRoutingView = Infer<typeof triageRoutingView>;
+
+/**
+ * A new category's quick-fill examples (HAC-118 rework, 2026-12-03; one list for the cloud and the clients): tapping one fills
+ * Name and "What it filters for". `line` is what the classifier reads, English whatever the page's language; `name` the
+ * English name the cloud gives a category it carries over from an agent row that said exactly `line` (the external agent
+ * rows' presets had these lines).
+ */
+export const TRIAGE_CATEGORY_PRESETS = [
+  { id: "replies", name: "Work replies", line: "Replies to work messages: clients, colleagues and partners who expect an answer." },
+  { id: "scheduling", name: "Scheduling", line: "Scheduling: meeting requests, rescheduling and calendar questions." },
+  { id: "support", name: "Customer support", line: "Customer support: questions and problems from customers about the product or an order." },
+  { id: "sales", name: "Sales and leads", line: "Sales and leads: new prospects, pricing questions and follow-ups on offers." },
+  { id: "money", name: "Invoices and payments", line: "Invoices and payments: bills, receipts, payment reminders and questions about money owed." },
+] as const;
+export type TriageCategoryPreset = (typeof TRIAGE_CATEGORY_PRESETS)[number];
+
+/** A chat's v2 view (list_triage_routes, set_triage_noise): the v1 view plus where it went, noise, and whether it needs a reply. */
+export const triageRouteView = object({
+  ...triageView.shape,
+  /** The helper the newest message went to (You included). Absent: no verdict and no Override (Jev failed). */
+  to: optional(triageHelper),
+  noise: boolean(),
+  /** Needs a reply from the owner (For You) or only a look (Info). Absent: unknown (treated as For You). */
+  reply: optional(boolean()),
+});
+export type TriageRouteView = Infer<typeof triageRouteView>;
+/** The /live `triage_route` frame's fields (web.ts). */
+export const triageRouteLiveFields = { ...triageLiveFields, to: optional(triageHelper), noise: boolean(), reply: optional(boolean()) };
+
+/** An app's key for app Overrides (appKeyOf). */
+export const triageAppKey = string({ min: 1, max: 40, pattern: /^[a-z0-9]+$/ });
+const APP_ALIASES: Record<string, string> = { twitter: "x", xtwitter: "x", twitterx: "x", facebookmessenger: "messenger", fbmessenger: "messenger", googlemessage: "googlemessages" };
+/** A chat's network as an app key (one function for cloud and clients); a Gmail chat's key is "gmail". */
+export function appKeyOf(network: string): string {
+  const k = network.toLowerCase().replace(/[^a-z0-9]+/g, "").slice(0, 40);
+  return APP_ALIASES[k] ?? (k || "app");
+}
+
+/** What an Override matches: an app (every chat of it), a chat (a person's 1:1 chat or a whole group), an email sender (DMARC passed). */
+export const TRIAGE_OVERRIDE_KINDS = ["app", "chat", "email"] as const;
+export type TriageOverrideKind = (typeof TRIAGE_OVERRIDE_KINDS)[number];
+/** An Override (v2: the old pins are Overrides with the same ids): who it matches and where it sends them. */
+export const triageOverride = object({
+  /** The pin id scheme: HMAC(kind, match). */
+  id: triagePin.shape.id,
+  kind: enumOf(TRIAGE_OVERRIDE_KINDS),
+  group: optional(boolean()),
+  /** An app key, a chat id, or a lower-cased email address. */
+  match: string({ min: 1, max: 1024 }),
+  name: string({ min: 0, max: 200 }),
+  to: triageOverrideTo,
+  at: isoDateTime(),
+});
+export type TriageOverride = Infer<typeof triageOverride>;
+/**
+ * save_triage_override: exactly one of id (change `to`), app, chatID (the cloud reads who: a Gmail thread's newest inbound
+ * sender, else the chat).
+ */
+export const triageOverrideSave = object({
+  id: optional(triagePin.shape.id),
+  app: optional(triageAppKey),
+  /** With app only: the app's name as the owner sees it. */
+  name: optional(text({ min: 1, max: 200 })),
+  chatID: optional(chatID),
+  /** With chatID only: the sender the page showed (as set_triage_label's expect). */
+  expect: optional(triagePinTarget),
+  /** With chatID: also hand this chat to `to` (Send to…) after SEND_TO_DELAY_MS. Default false. */
+  now: optional(boolean()),
+  /** With chatID: this chat only, no Override kept (a Gmail thread with no sender to match). Needs now. */
+  only: optional(boolean()),
+  /**
+   * Phase 2 (D2, the Auto-delegate? ✕): with chatID, now and to you: the chat moves to You and the Override is kept, but its
+   * own hand-off (a request or delegation open, a hand-off waiting) is left as it is. Default false (Send to… You cancels the
+   * chat's automatic requests and waits).
+   */
+  keep: optional(boolean()),
+  to: triageOverrideTo,
+});
+export type TriageOverrideSave = Infer<typeof triageOverrideSave>;
+/** save_triage_override's cross-field rule (its ActionDef check): null when the params are well formed. */
+export function triageOverrideSaveProblem(p: TriageOverrideSave): string | null {
+  const n = (p.id !== undefined ? 1 : 0) + (p.app !== undefined ? 1 : 0) + (p.chatID !== undefined ? 1 : 0);
+  if (n !== 1) return "exactly one of id, app or chatID";
+  if (p.name !== undefined && p.app === undefined) return "name goes only with app";
+  if (p.chatID === undefined && (p.expect !== undefined || p.now !== undefined || p.only !== undefined || p.keep !== undefined)) return "expect, now, only and keep go only with chatID";
+  if (p.only && (p.now !== true || p.to.kind === "you" || p.to.kind === "noise")) return "only needs now: true and a helper";
+  if (p.keep && (p.now !== true || p.to.kind !== "you")) return "keep needs now: true and to you";
+  return null;
+}
+/** Why Send to… did not schedule a hand-off (the chat's row says it). */
+export const TRIAGE_SEND_TO_WHY = ["suspicious", "too_long", "unchecked", "no_agent", "busy"] as const;
+export type TriageSendToWhy = (typeof TRIAGE_SEND_TO_WHY)[number];
+export const triageOverrideSaved = object({
+  /** Absent only with `only`. */
+  override: optional(triageOverride),
+  /** The Override this one replaced (the same sender): what Send to…'s Undo puts back. */
+  replaced: optional(triageOverride),
+  /** With now and a helper `to` (hachi, pup, agent): a hand-off is scheduled. Absent with to you or noise: nothing is handed over, the chat only moves. */
+  handed: optional(boolean()),
+  /** With now and handed false: why not. */
+  why: optional(enumOf(TRIAGE_SEND_TO_WHY)),
+});
+export type TriageOverrideSaved = Infer<typeof triageOverrideSaved>;
+/** Send to…'s Undo window (cloud): the Undo line's 5 s where the chat is (Store noticeMs) plus room for two round trips and the room's queue. */
+export const SEND_TO_DELAY_MS = 10_000;
+
+// ------------------------------------------------------------------ v2 phase 2 (HAC-118, chalk 2026-12-03): new people
+
+/** Approved people the cloud keeps at most (the newest; sealed in the owner's room). */
+export const MAX_TRIAGE_APPROVALS = 1000;
+/**
+ * A person the owner approved with the chat header's ✓ ("Automatically delegate in the future", approve_triage_person): the
+ * gate counts them as known from then on (Auto-sort still picks the helper for each message: not an Override). Keyed as an
+ * Override's person: kind chat, match the chat id (a one-to-one chat); kind email, match the lower-cased address (a Gmail
+ * sender, matched only when the message's DMARC passed); in a group (kind chat, group true, match the group's chat id) only
+ * that member is approved: `sender` is their sender id within the group (the other members stay new people). id: the pin id
+ * scheme, HMAC(kind, match[, sender]).
+ */
+export const triageApproval = object({
+  id: triagePin.shape.id,
+  kind: enumOf(TRIAGE_PIN_KINDS),
+  group: optional(boolean()),
+  match: string({ min: 1, max: 1024 }),
+  /** With group only: the approved member's sender id in that group. */
+  sender: optional(string({ min: 1, max: 1024 })),
+  /** What the owner sees: the person's name (a group member's), or the address. */
+  name: string({ min: 0, max: 200 }),
+  at: isoDateTime(),
+});
+export type TriageApproval = Infer<typeof triageApproval>;
+/** approve_triage_person's params: the chat whose newest route said "stranger", and who the page showed (as save_triage_override's expect). */
+export const triageApprove = object({ chatID, expect: optional(triagePinTarget) });
+export type TriageApprove = Infer<typeof triageApprove>;
+/**
+ * approve_triage_person's answer. approval: who is known now. route: the chat's view after it (known true, reason no longer
+ * "stranger": absent while the hand-off waits; with why: "suspicious", "too_long" or "no_agent" as that reason, "unchecked"
+ * and "busy" as "error"), so the mark goes at once. handed / why: as Send to…'s (triageOverrideSaved): handed true, the chat
+ * goes to route.to after SEND_TO_DELAY_MS unless delete_triage_approval (the Undo) comes first; false, why not. false with no
+ * why: the chat already had a request or delegation open, which is left as it is (only the person is approved).
+ */
+export const triageApproved = object({
+  approval: triageApproval,
+  route: triageRouteView,
+  handed: boolean(),
+  why: optional(enumOf(TRIAGE_SEND_TO_WHY)),
+});
+export type TriageApproved = Infer<typeof triageApproved>;
+/** delete_triage_approval's answer: whether one was removed, and the chat's view when the Undo of an approve put it back. */
+export const triageApprovalDeleted = object({ deleted: boolean(), route: optional(triageRouteView) });
+export type TriageApprovalDeleted = Infer<typeof triageApprovalDeleted>;

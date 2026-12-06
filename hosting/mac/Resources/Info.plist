@@ -33,6 +33,8 @@
   <key>SUPublicEDKey</key><string>kARn6eH+IV+BIregNI89Uox6dEWP3hMcP0UhlU6g+4k=</string>
   <key>SUEnableAutomaticChecks</key><true/>
   <key>SUScheduledCheckInterval</key><integer>86400</integer>
+  <!-- Updates download and install without asking (AppDelegate.swift, QuietUpdates). -->
+  <key>SUAutomaticallyUpdate</key><true/>
   <key>SUVerifyUpdateBeforeExtraction</key><true/>
 </dict>
 </plist>

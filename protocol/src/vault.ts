@@ -26,7 +26,7 @@
 // Hachi's own agent pushes one (vault_push: text in the call, or a one-time upload address for curl) and pulls one
 // (vault_pull: in the answer up to MAX_VAULT_INLINE_PULL_BYTES, else a one-time download address); the owner's page
 // uploads and downloads through VAULT_FILES_PATH. Only the owner deletes one (vault_delete), and its bytes go with it.
-import { array, base64, boolean, enumOf, integer, isoDateTime, jsonObject, jsonValue, literal, nullable, object, optional, string, text, type Infer } from "./schema.ts";
+import { array, base64, boolean, enumOf, id, integer, isoDateTime, jsonObject, jsonValue, literal, nullable, object, optional, string, text, type Infer } from "./schema.ts";
 import { fileName } from "./uploads.ts";
 
 /** A card's id: made by the cloud. */
@@ -193,6 +193,8 @@ export const vaultHit = object({ id: vaultID, kind: vaultName, title, missing: i
  * to" column, which shows both directions): the cards that link to this one, newest written first, files left out (a
  * card's files are shown in the card, not in that column). Optional: an older cloud's rows have none.
  */
+export const vaultChangedBy = object({ id: id(64), name: nullable(string({ max: 200 })), agent: optional(boolean()) });
+export type VaultChangedBy = Infer<typeof vaultChangedBy>;
 export const vaultRow = object({
   id: vaultID,
   kind: vaultName,
@@ -202,6 +204,12 @@ export const vaultRow = object({
   links: array(linkedTitle, { max: MAX_VAULT_LINKS }),
   linkedFrom: optional(array(linkedTitle, { max: MAX_VAULT_LINKED_FROM })),
   updatedAt: isoDateTime(),
+  /**
+   * HAC-109 step 5: the person who changed the card last (`agent`: Hachi's agent wrote it, in a request of theirs). Only
+   * in rows asked with `withWho` (an older page parses a row strictly and never asks), and only on a card written since
+   * HAC-109 step 5 by someone the room could name.
+   */
+  changedBy: optional(vaultChangedBy),
 });
 export type VaultHit = Infer<typeof vaultHit>;
 export type VaultRow = Infer<typeof vaultRow>;
@@ -266,6 +274,8 @@ export const vaultSearchParams = {
   offset: optional(integer({ min: 0, max: MAX_VAULT_CARDS })),
   /** Part C (2026-11-25): the results as `rows` (vaultRow: with their fields, links and updatedAt) instead of `results`. */
   withFields: optional(boolean()),
+  /** HAC-109 step 5, with withFields: each row says who changed its card last (`changedBy`), where the room kept that. */
+  withWho: optional(boolean()),
   /**
    * With kind "file" (2026-11-26): the files of Files in this folder (a folder card's id), or at the top level (""), a
    * card's attachments left out, so a folder's pages hold its files alone.

@@ -16,19 +16,21 @@ struct StatusView: View {
       footer
     }
     .padding(24)
+    .padding(.top, 12)
     // One size for every state, so that the window does not jump when the state changes: the tallest state
     // (waiting to be linked, with the login message under the toggle) needs about 430. Long messages are cut
     // to a few lines; the whole text is in the log.
-    .frame(width: 440, height: 460, alignment: .topLeading)
+    .frame(width: 440, height: 472, alignment: .topLeading)
+    .background(Color(nsColor: .hachiBackground).ignoresSafeArea())
   }
 
   private var header: some View {
     HStack(spacing: 12) {
       Image(nsImage: NSApp.applicationIconImage)
         .resizable()
-        .frame(width: 40, height: 40)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(L.appName).font(.headline)
+        .frame(width: 48, height: 48)
+      VStack(alignment: .leading, spacing: 3) {
+        Text(L.appName).font(.title3.weight(.semibold))
         HStack(spacing: 6) {
           Circle().fill(dotColor).frame(width: 8, height: 8)
           Text(Self.statusLine(model.status, host: model.settings.cloudHost))
@@ -67,8 +69,8 @@ struct StatusView: View {
           .padding(.vertical, 6)
           .accessibilityIdentifier("pairing-code")
         HStack {
-          Button(model.copied ? L.t("link.copied") : L.t("link.copy")) { model.copyCode() }
-          Button(L.t("link.open")) { model.openPairingPage() }.keyboardShortcut(.defaultAction)
+          Button(model.copied ? L.t("link.copied") : L.t("link.copy")) { model.copyCode() }.buttonStyle(PillButton(primary: false))
+          Button(L.t("link.open")) { model.openPairingPage() }.buttonStyle(PillButton()).keyboardShortcut(.defaultAction)
         }
         .frame(maxWidth: .infinity)
         Text(L.t("link.expires", Self.time(expires))).font(.caption).foregroundColor(.secondary)
@@ -79,7 +81,7 @@ struct StatusView: View {
         Text(L.t("linked.title")).font(.title3).bold()
         Text(L.t("linked.body")).fixedSize(horizontal: false, vertical: true)
         Text(L.t("linked.keepRunning")).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-        Button(L.t("linked.open")) { model.openHachi() }.keyboardShortcut(.defaultAction)
+        Button(L.t("linked.open")) { model.openHachi() }.buttonStyle(PillButton()).keyboardShortcut(.defaultAction).padding(.top, 4)
       }
     case let .failed(message):
       VStack(alignment: .leading, spacing: 10) {
@@ -87,8 +89,8 @@ struct StatusView: View {
         Text(message).font(.system(.body, design: .monospaced)).textSelection(.enabled).lineLimit(6).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
         Text(L.t("failed.body")).foregroundColor(.secondary)
         HStack {
-          Button(L.t("menu.showLogs")) { model.showLogs() }
-          Button(L.t("failed.retry")) { model.retry() }.keyboardShortcut(.defaultAction)
+          Button(L.t("menu.showLogs")) { model.showLogs() }.buttonStyle(PillButton(primary: false))
+          Button(L.t("failed.retry")) { model.retry() }.buttonStyle(PillButton()).keyboardShortcut(.defaultAction)
         }
       }
     }
@@ -134,12 +136,35 @@ struct StatusView: View {
   }
 }
 
+/// Hachi's buttons, as on its web pages: a pill, filled with the text colour (black in light mode, white in dark) for
+/// the main action, outlined for the others.
+struct PillButton: ButtonStyle {
+  var primary = true
+
+  func makeBody(configuration: Configuration) -> some View {
+    configuration.label
+      .font(.body.weight(.medium))
+      .padding(.horizontal, 16)
+      .padding(.vertical, 7)
+      .foregroundColor(primary ? Color(nsColor: .hachiBackground) : .primary)
+      .background(Capsule().fill(primary ? Color.primary : Color.clear))
+      .overlay(Capsule().strokeBorder(Color.primary.opacity(primary ? 0 : 0.25), lineWidth: 1))
+      .opacity(configuration.isPressed ? 0.7 : 1)
+      .contentShape(Capsule())
+  }
+}
+
 /// The window around StatusView: one, made once, shown again from the menu.
 final class StatusWindowController: NSWindowController, NSWindowDelegate {
   convenience init(model: InboxModel) {
     let host = NSHostingController(rootView: StatusView(model: model))
     let window = NSWindow(contentViewController: host)
-    window.styleMask = [.titled, .closable, .miniaturizable]
+    // Plain black (dark mode) or white (light), title bar included: the view runs under a see-through title bar,
+    // which keeps only the three buttons (the title is still there for VoiceOver and the Window menu).
+    window.styleMask = [.titled, .closable, .miniaturizable, .fullSizeContentView]
+    window.titlebarAppearsTransparent = true
+    window.titleVisibility = .hidden
+    window.backgroundColor = .hachiBackground
     window.title = L.appName
     window.isReleasedWhenClosed = false
     // The view's own size, every time: no saved frame, which a build with another size would leave behind and
@@ -158,7 +183,7 @@ final class StatusWindowController: NSWindowController, NSWindowDelegate {
     let size = frame.bounds.size
     guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: Int(size.width * scale), pixelsHigh: Int(size.height * scale), bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0),
           let ctx = NSGraphicsContext(bitmapImageRep: rep)?.cgContext else { return }
-    ctx.setFillColor(NSColor.windowBackgroundColor.cgColor)
+    ctx.setFillColor(NSColor.hachiBackground.cgColor)
     ctx.fill(CGRect(x: 0, y: 0, width: size.width * scale, height: size.height * scale))
     ctx.scaleBy(x: scale, y: scale)
     if !frame.isFlipped {} else { ctx.translateBy(x: 0, y: size.height); ctx.scaleBy(x: 1, y: -1) }
@@ -173,5 +198,12 @@ final class StatusWindowController: NSWindowController, NSWindowDelegate {
     NSApp.activate(ignoringOtherApps: true)
     showWindow(nil)
     window?.makeKeyAndOrderFront(nil)
+  }
+}
+
+extension NSColor {
+  /// The window's background: black in dark mode, white in light mode, as Hachi's own pages.
+  static let hachiBackground = NSColor(name: "HachiBackground") { appearance in
+    appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua ? .black : .white
   }
 }

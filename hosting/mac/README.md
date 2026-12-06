@@ -46,7 +46,14 @@ The app's log is `~/Library/Logs/Hachi Inbox/inbox.log` (everything the programs
   is not the DMG or Gatekeeper's temporary copy) turns it on and remembers that it did (`StartAtLoginDefaultApplied`
   in the app's defaults), so an owner who turns it off keeps it off. macOS shows its usual "login item added"
   notice. `Sources/InboxCore/LoginDefault.swift` decides when.
-- The app updates itself (Sparkle 2): it checks once a day, and **Check for Updates…** in the menu checks now.
+- The app updates itself (Sparkle 2): it checks once a day (**Check for Updates…** in the menu checks now), and downloads
+  and installs an update without asking (`SUAutomaticallyUpdate`): it quits, the update goes in and it opens again,
+  so the inbox is away for a few seconds (`QuietUpdates` in `AppDelegate.swift`).
+- **The menu bar icon** is Hachi's face (`Resources/MenuBarIcon.png` and `@2x`, a template image made from the logo's
+  lines, `web/src/favicon.svg`): dimmed until the inbox is linked and connected, a warning sign while it keeps stopping.
+- **The DMG** opens on a laid-out window (`Resources/dmg/`): the app, an arrow and Applications on a light background
+  (Finder writes the icon names in black on any picture, so a dark one would hide them). `build.sh` makes it with
+  dmgbuild through uv (`brew install uv`); a test build without uv gets the plain DMG.
 
 ### Where the state comes from
 

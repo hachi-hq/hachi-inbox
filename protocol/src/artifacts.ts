@@ -32,7 +32,7 @@
 import { array, base64, boolean, enumOf, integer, isoDateTime, literal, nullable, object, optional, refine, string, text, type Infer, type Schema } from "./schema.ts";
 import { cleanMimeType, fileName, sanitizeFileName } from "./uploads.ts";
 import { MAX_VAULT_FILE_BYTES, MAX_VAULT_INLINE_PULL_BYTES, VAULT_TRANSFER_TTL_MS } from "./vault.ts";
-import { hachiChatRequestID, isHachiChatRequest } from "./hachi-chat.ts";
+import { hachiChatPerson, hachiChatRequestID, isHachiChatRequest } from "./hachi-chat.ts";
 
 // ---- Limits ----
 
@@ -289,6 +289,11 @@ export const artifactSummary = object({
    * strictly and never asks). A list without it (an older cloud) is read as all current.
    */
   current: optional(boolean()),
+  /**
+   * HAC-109 step 5: the person who asked for it (whose words the turn that made it answered). Only in a list asked with
+   * `who` (an older page parses the list strictly and never asks), and only where the room kept it (its newest requests).
+   */
+  for: optional(hachiChatPerson),
 });
 export type ArtifactSummary = Infer<typeof artifactSummary>;
 

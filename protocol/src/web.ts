@@ -35,7 +35,7 @@ import { beeperHealth, chatID, emailRecipient, messageID, ownId, versionString }
 import { SNOOZE_REASONS } from "./snooze.ts";
 import { draftMeta, MAX_ACTIVE_DRAFTS, raftAgentID } from "./drafts.ts";
 import { delegationMeta } from "./delegations.ts";
-import { TRIAGE_TAUGHT, triageLiveFields } from "./triage.ts";
+import { TRIAGE_TAUGHT, triageLiveFields, triageRouteLiveFields } from "./triage.ts";
 import { readListsLiveFields, readMarksLiveFields } from "./read-marks.ts";
 import { storyKey } from "./stories.ts";
 import { HACHI_CHAT_WRITING_MAX, hachiChatAt, hachiChatRequestID } from "./hachi-chat.ts";
@@ -93,6 +93,37 @@ export const LIVE_CLOSE_CODES = {
  */
 export const ME_DEVICE_KIND_HEADER = "x-j-inbox-device-kind";
 
+// --- a person's own profile picture (task #365, 2026-12-06: "like Notion") ---
+// Settings > Account: the avatar is a button; a picture picked is cut to its middle square and made PROFILE_PICTURE_SIDE
+// pixels by the page, then uploaded (API_ROUTES.uploadPicture). The cloud keeps it in its bucket, one per person (not per
+// workspace), and serves it in place of the Google sign-in's (API_ROUTES.mePicture, API_ROUTES.teamPicture).
+/**
+ * Task #365: GET /api/me and API_ROUTES.team (and the team's changes, which answer the team) with this header ("1") also
+ * say when each person uploaded their picture (meResponse.pictureAt, teamPerson.pictureAt). Only to a client that asks:
+ * pages and iPhone builds from before parse both strictly.
+ */
+export const PICTURE_AT_HEADER = "x-j-inbox-picture-at";
+/** The most an uploaded picture may weigh (the page sends about a tenth of it). */
+export const PROFILE_PICTURE_MAX_BYTES = 512 * 1024;
+/** The side, in pixels, of the square the page makes of a picture before it uploads it. */
+export const PROFILE_PICTURE_SIDE = 256;
+/** The types an uploaded picture may be (declared and by its first bytes: file-types.ts profile "picture"). */
+export const PROFILE_PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+/** When a person uploaded their picture (ms since the epoch); null: none (their Google sign-in's, if any, stands). */
+export const pictureAt = nullable(integer({ min: 0, max: Number.MAX_SAFE_INTEGER }));
+/** POST API_ROUTES.uploadPicture and API_ROUTES.removePicture: when the picture now shown was uploaded (null: removed). */
+export const pictureChanged = object({ pictureAt });
+export type PictureChanged = Infer<typeof pictureChanged>;
+/**
+ * The address a person's picture is shown from: theirs (`own`: API_ROUTES.mePicture) or a person's of the workspace
+ * (API_ROUTES.teamPicture), with `?v=<pictureAt>` once one was uploaded: a new upload is a new address, so no browser
+ * shows the old one from its cache.
+ */
+export function profilePicturePath(who: { own: true } | { id: string }, at?: number | null): string {
+  const path = "own" in who ? API_ROUTES.mePicture.path : API_ROUTES.teamPicture.path.replace("{id}", encodeURIComponent(who.id));
+  return typeof at === "number" ? `${path}?v=${at}` : path;
+}
+
 export const API_ROUTES = {
   me: { method: "GET", path: "/api/me" },
   /** Body: the action's params. Response: apiResponse(action result). Humans never need approval. */
@@ -140,8 +171,8 @@ export const API_ROUTES = {
   /** Where the owner is signed in (added 2026-11-14): the account's live sessions, this one first. Response: sessionsResponse. */
   sessions: { method: "GET", path: "/api/sessions" },
   /**
-   * Signs one other session out: its row goes, its /live sockets close, and its next request is UNAUTHENTICATED (another
-   * isolate may still take it for up to 10 s, cloud's AUTH_CACHE_TTL_MS, as with a sign-out). This one's own: BAD_PARAMS (use logout).
+   * Signs one other session out: its row goes, with the agent tokens it approved, its /live sockets close, and its next
+   * request is UNAUTHENTICATED on every server at once (as with a sign-out). This one's own: BAD_PARAMS (use logout).
    * Response: endSessionsResponse. Audited as account.session_end.
    */
   endSession: { method: "POST", path: "/api/sessions/{id}/end" },
@@ -182,6 +213,75 @@ export const API_ROUTES = {
   redeem: { method: "POST", path: "/api/me/redeem" },
   /** Task #173: response apiResponse(enterpriseView): whether the signed-in account is enterprise now, and when that ends. Web only. */
   enterprise: { method: "GET", path: "/api/enterprise" },
+  /**
+   * Task #334: response apiResponse(billingView) {on, subscribed}: whether buying a plan is set up on this deployment, and
+   * whether the account has a subscription at Stripe that is not over. Web only; /api/me says nothing of it (older iPhone
+   * apps read it strictly).
+   */
+  billing: { method: "GET", path: "/api/billing" },
+  /**
+   * Task #334: body billingCheckoutBody {plan: "plus"|"pro"|"max", back?: "setup"}. Response: apiResponse(billingRedirect) {url}: Stripe
+   * Checkout's page for that plan, a month at a time; back from it to Settings > Account (`?billing=done` once paid), or with
+   * back "setup" (task #340: an account with no inbox yet) to the first run at /. Billing
+   * off: NOT_FOUND; an Enterprise account: NOT_ALLOWED; a subscription already: CONFLICT (the page asks billingChange).
+   */
+  billingCheckout: { method: "POST", path: "/api/billing/checkout" },
+  /** Task #334: no body. Response: apiResponse(billingRedirect) {url}: Stripe's customer portal (its card and invoices too), back to Settings > Account. None yet: NOT_FOUND. */
+  billingPortal: { method: "POST", path: "/api/billing/portal" },
+  /**
+   * Task #334 (2026-12-05: "I cannot downgrade from here?"): body billingChangeBody {plan: "free"|"plus"|"pro"|"max"}.
+   * Response: apiResponse(billingRedirect) {url}: Stripe's portal on the one page that confirms the change (a paid plan: the
+   * new price and its proration; Free: the subscription's end, at the end of the period), back to Settings > Account
+   * (`?billing=done` once confirmed). Billing off: NOT_FOUND; Enterprise, or not the workspace's Owner: NOT_ALLOWED; no
+   * subscription (billingCheckout is the way), the plan it is on already, or one set to end already: CONFLICT; too many
+   * tries: RATE_LIMITED; Stripe failing: UPSTREAM_DOWN.
+   */
+  billingChange: { method: "POST", path: "/api/billing/change" },
+  /**
+   * HAC-109 step 3 (team.ts): the workspace's people and open invitations, for every person of it. Response:
+   * apiResponse(teamView). Web only; /api/me says nothing of it (older iPhone apps read it strictly).
+   */
+  team: { method: "GET", path: "/api/team" },
+  /** The Owner invites an address with no Hachi account. Body: teamInviteBody. Response: apiResponse(teamView). The email goes out now. */
+  teamInvite: { method: "POST", path: "/api/team/invites" },
+  /** The Owner sends an open invitation's email again; its days start again. Response: apiResponse(teamView). */
+  teamInviteAgain: { method: "POST", path: "/api/team/invites/{id}/send" },
+  /** The Owner takes an open invitation back. Response: apiResponse(teamView). */
+  teamInviteEnd: { method: "POST", path: "/api/team/invites/{id}/end" },
+  /** The Owner removes a Member: their account is closed, what they did stays in the workspace. Response: apiResponse(teamView). */
+  teamRemove: { method: "POST", path: "/api/team/people/{id}/remove" },
+  /** A Member leaves: their own account is closed and they are signed out. Response: `{left: true}`. */
+  teamLeave: { method: "POST", path: "/api/team/leave" },
+  /**
+   * Task #343: the signed-in person deletes their own account (Settings, under Sign out). Body: deleteAccountBody.
+   * Response: deleteAccountResponse. An Owner with Members: CONFLICT (remove them first). Web pages, the iPhone app's among them.
+   */
+  deleteAccount: { method: "POST", path: "/api/me/delete" },
+  /** The Owner names the team. Body: teamNameBody. Response: apiResponse(teamView). */
+  teamName: { method: "POST", path: "/api/team/name" },
+  /**
+   * HAC-109 step 4: the profile picture of a person of the workspace (their Google sign-in's), for every person of it:
+   * the picture's bytes, as /api/me/picture gives the person's own, or 404 when they have none (the page shows their
+   * initial) or are not of this workspace.
+   */
+  teamPicture: { method: "GET", path: "/api/team/people/{id}/picture" },
+  /**
+   * Task #105: the signed-in person's own picture's bytes, or 404 when there is none (the page shows their initial).
+   * Task #365: the one they uploaded (API_ROUTES.uploadPicture), else their Google sign-in's. `?v=<pictureAt>`
+   * (profilePicturePath): the browser keeps it a day; without it (or an older v) an uploaded one for 5 minutes.
+   */
+  mePicture: { method: "GET", path: "/api/me/picture" },
+  /**
+   * Task #365: the body is the picture's bytes (Content-Type one of PROFILE_PICTURE_TYPES, at most PROFILE_PICTURE_MAX_BYTES;
+   * its first bytes must be of that type). Response: apiResponse(pictureChanged). Refused: NOT_SUPPORTED (another type, or
+   * bytes that are not one; a cloud with no bucket for them), TOO_LARGE, BAD_PARAMS (empty), RATE_LIMITED. Web only.
+   */
+  uploadPicture: { method: "POST", path: "/api/me/picture" },
+  /**
+   * Task #365: the uploaded picture removed (the Google sign-in's, or the initial, again). No body. Response:
+   * apiResponse(pictureChanged) {pictureAt: null}. POST, as every change here (the route table has GET and POST only).
+   */
+  removePicture: { method: "POST", path: "/api/me/picture/remove" },
   /**
    * Body: unfurlRequest {url}, a link in a message the owner is looking at. Response: apiResponse(linkPreview): what the
    * page says of itself (its og: and twitter: tags, else its <title>), read by the cloud (https, public hosts only,
@@ -299,6 +399,8 @@ export const WEB_PAGES = {
   activity: "/settings/activity",
   appearance: "/settings/appearance",
   account: "/settings/account",
+  /** Settings > Team (HAC-109 step 3): the workspace's people, the Owner's invitations. In the navigation only where teams are on or the workspace has more than one person; the address itself opens for anyone (a workspace of one sees its Owner alone). */
+  team: "/settings/team",
   /** Settings > Connections: Raft (connect, connected as @handle on its server, disconnect). Added 2026-11-08 (task #13). */
   connections: "/settings/connections",
   /** Settings > Feedback: the account's feedback to the Hachi team and their replies (Hands, through /api/feedback). Added 2026-11-09 (task #15). */
@@ -495,6 +597,71 @@ export const KIT_ENV_ATTR = "data-kit-env";
 /** The app's page with the environment's say on its <html> (the first tag of the kind; a page without one is left as it is). */
 export const withKitEnv = (html: string): string => html.replace(/<html(?=[\s>])/, `<html ${KIT_ENV_ATTR}="on"`);
 
+/**
+ * Task #348 (rUI theme in Raft Desktop): Hachi opened inside Raft Desktop is drawn in the "rui" theme; everywhere else
+ * it stays "hachi". Raft Desktop sends `Raft-Host: desktop` on the app's top-level page loads (not visible to page
+ * script); the cloud keeps it in a first-party cookie (Raft's own web-preview storage, so it never reaches the person's
+ * browser) for the loads that come without it, and marks the page's <html> (withRaftHostPage). The page itself falls
+ * back to Raft Desktop's user agent where neither came (web/src/lib/kit-boot.ts bootRaftHost). Only desktop draws the
+ * theme for now; ios and android are parsed but leave the page as it is.
+ */
+export const RAFT_HOST_HEADER = "Raft-Host";
+/** The Raft clients that send RAFT_HOST_HEADER: raft-sdk's RAFT_HOST_PLATFORMS. */
+export const RAFT_HOST_PLATFORMS = ["desktop", "ios", "android"] as const;
+export type RaftHostPlatform = (typeof RAFT_HOST_PLATFORMS)[number];
+/** On <html>: the Raft client the page is shown in ("desktop" only, for now). */
+export const RAFT_HOST_ATTR = "data-raft-host";
+/** The cookie that remembers a Raft Desktop page load for the loads without the header. Its only value: "desktop". */
+export const IN_RAFT_COOKIE = "hachi_in_raft";
+/** The cookie's life: a year. */
+export const IN_RAFT_COOKIE_MAX_AGE = 31536000;
+/** The theme drawn inside Raft Desktop (<html data-theme>), instead of "hachi". */
+export const RUI_THEME = "rui";
+/**
+ * Raft Desktop's user agent marks (its Electron product names: release, canary, preview). Never plain "Electron/":
+ * every Electron app has it.
+ */
+export const RAFT_DESKTOP_UA_MARKS = ["@botiverse/raft-desktop-electron/", "raft-desktop-canary", "raft-desktop-preview"] as const;
+
+/** One Raft-Host value, as raft-sdk's parseRaftHost reads it: trimmed, any case, one of the three; anything else null. */
+export function parseRaftHostValue(raw: string | null | undefined): RaftHostPlatform | null {
+  if (raw === null || raw === undefined) return null;
+  const v = raw.trim().toLowerCase();
+  return (RAFT_HOST_PLATFORMS as readonly string[]).includes(v) ? (v as RaftHostPlatform) : null;
+}
+
+/** IN_RAFT_COOKIE in a Cookie header, when it says "desktop" exactly; anything else (absent, another value) false. */
+export function inRaftCookie(cookieHeader: string | null | undefined): boolean {
+  if (!cookieHeader) return false;
+  for (const part of cookieHeader.split(";")) {
+    const eq = part.indexOf("=");
+    if (eq < 0 || part.slice(0, eq).trim() !== IN_RAFT_COOKIE) continue;
+    if (part.slice(eq + 1).trim() === "desktop") return true;
+  }
+  return false;
+}
+
+/** The Set-Cookie that remembers Raft Desktop (Secure where the app is on https; never read by the page's script). */
+export function inRaftSetCookie(https: boolean): string {
+  return `${IN_RAFT_COOKIE}=desktop; Path=/; Max-Age=${IN_RAFT_COOKIE_MAX_AGE}; HttpOnly${https ? "; Secure" : ""}; SameSite=Lax`;
+}
+
+/** Whether a user agent is Raft Desktop's (RAFT_DESKTOP_UA_MARKS). */
+export function isRaftDesktopUA(ua: string | null | undefined): boolean {
+  return !!ua && RAFT_DESKTOP_UA_MARKS.some((m) => ua.includes(m));
+}
+
+/**
+ * The app's page as shown in Raft Desktop: its first <html> tag says data-theme="rui" (in place of any data-theme it
+ * had) and data-raft-host="desktop" (in place of any it had). A page without an <html> tag is left as it is.
+ */
+export function withRaftHost(html: string): string {
+  return html.replace(/<html(?=[\s>])([^>]*)>/i, (_m, attrs: string) => {
+    const rest = attrs.replace(/\s+(?:data-theme|data-raft-host)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, "");
+    return `<html${rest} data-theme="${RUI_THEME}" ${RAFT_HOST_ATTR}="desktop">`;
+  });
+}
+
 /** appHtmlHeaders' pageFrameSrc (task #305): artifactPageFrameSrc's shape, a scheme, "*." and a lowercase domain, maybe a port. */
 const PAGE_FRAME_SRC_RE = /^https?:\/\/\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d{1,5})?$/;
 
@@ -653,6 +820,11 @@ export const meResponse = object({
   cloudInboxEndsAt: optional(nullable(isoDateTime())),
   /** The account's profile picture from its Google sign-in (plans.ts profilePicture); null: none (an email code's account, or not kept yet). */
   picture: optional(nullable(profilePicture)),
+  /**
+   * Task #365, only with PICTURE_AT_HEADER: when the person uploaded their own picture, shown in place of `picture`; null:
+   * none. Absent: this cloud cannot keep one (no bucket: the page offers no upload), or the client did not ask.
+   */
+  pictureAt: optional(pictureAt),
   /** Hachi's own agent is open to this account (task #123, 2026-11-23): the Worker var HACHI_AGENT_ON ("on": a plan with PLAN_HACHI_AGENT; "team": the accounts in HACHI_AGENT_TEAM). Absent or false: the web shows nothing of it. */
   hachiAgent: optional(boolean()),
   /** Each active draft request's metadata (added 2026-11-03), from the cloud alone: what a chat's first frame needs of them, with the account confirmed and nothing read from the computer. Absent: a cloud that does not say yet; list_drafts then has the first word. */
@@ -714,6 +886,12 @@ export const auditEntry = object({
   /** approval.approve: the owner changed the text before approving (which text is never said). */
   edited: optional(boolean()),
   durationMs: optional(integer({ min: 0, max: 86_400_000 })),
+  /**
+   * HAC-109 step 5: the person an agent's action was for (who started the request it ran in). Only in an answer to a
+   * client that asked (`?who=1`: a page or iPhone build from before parses strictly), and only where it was kept: a
+   * person's own row, the connector's, and an agent's row from before HAC-109 have none.
+   */
+  for: optional(object({ id: string({ min: 1, max: 128 }), name })),
 });
 export const auditResponse = object({ items: array(auditEntry, { max: 100 }), nextCursor: nullable(cursor()) });
 
@@ -803,6 +981,12 @@ export const liveServerMessage = discriminated("type", {
    * in it. A page from before this drops the message.
    */
   prefs: object({ type: literal("prefs") }),
+  /**
+   * Task #344: the workspace's answer to "Allow Hachi to use AI?" changed (set_ai_consent; not allowed also turned sorting
+   * and Hachi's own agent off): the page reads get_ai_consent again, and those two. Nothing else in it. A page from
+   * before this drops the message.
+   */
+  ai_consent: object({ type: literal("ai_consent") }),
   /** Changes to the inbox ("sync.v1", added 2026-11-06): the connector's `sync` frame relayed as-is (sync.ts). */
   sync: syncFrame,
   // --- dynamic delegation (triage) ---
@@ -812,8 +996,15 @@ export const liveServerMessage = discriminated("type", {
    */
   triage: object({ type: literal("triage"), ...triageLiveFields }),
   /**
+   * v2 (HAC-118, added 2026-12-03, triage.ts): a chat's v2 view changed (where its newest message went, noise, needs a
+   * reply), metadata only, to the owner's pages. Sent before the v1 `triage` frame for the same change, with the same `at`.
+   * A page from before this drops the message.
+   */
+  triage_route: object({ type: literal("triage_route"), ...triageRouteLiveFields }),
+  /**
    * The owner's pins or rules changed (added 2026-11-16, triage.ts): the page reads them again
    * (list_triage_pins, get_triage_rules). Nothing else in it. A page from before this drops the message.
+   * v2 (HAC-118): "pins" also covers the Overrides (list_triage_overrides); "routing" (get_triage_routing) is dropped by an older page.
    */
   triage_taught: object({ type: literal("triage_taught"), what: enumOf(TRIAGE_TAUGHT) }),
   // --- read marks (HAC-65) ---

@@ -6,6 +6,11 @@
 // chunk, each answered before the next: stop-and-wait flow control). The cloud keeps nothing of it:
 // not the bytes, not the name, not the size. The file name and size are read back from the
 // computer like a draft's text (draft_store_get).
+// Task #362 (2026-12-06): one exception, the third after the Vault and the artifacts: a file the owner sends in
+// their chat with Hachi (hachi-chat.ts HachiChatFile) is copied into the cloud's private bucket while its message is kept,
+// so it stays viewable after UPLOAD_TTL_MS (cloud room-hachi-chat-files.ts). Its name is kept only sealed in its message.
+// Task #210: only known file types (file-types.ts); from upload_begin until the upload is committed the room keeps its
+// extension and type alone, to check the first chunk's bytes against them.
 import { base64, integer, object, optional, parse, refine, string, type Infer } from "./schema.ts";
 import { MAX_CHUNK_BASE64_LENGTH, MAX_CHUNK_BYTES, MAX_MEDIA_BYTES, MEDIA_TIMEOUT_MS } from "./limits.ts";
 import { mimeType } from "./model.ts";

@@ -12,7 +12,7 @@
 // - The conversation is the owner's: kept in their room in the cloud, sealed (as stories are), only the latest
 //   HACHI_CHAT_KEEP messages; get_hachi_chat reads it, clear_hachi_chat deletes it, and turning Hachi off deletes it too.
 //   Nobody but the owner writes in it, so nothing anyone else wrote reaches Hachi as the owner's words.
-import { array, boolean, enumOf, integer, isoDateTime, nullable, object, optional, refine, string, text, type Infer } from "./schema.ts";
+import { array, boolean, enumOf, id, integer, isoDateTime, nullable, object, optional, refine, string, text, type Infer } from "./schema.ts";
 import { isSkillID, skillEntry, skillIDShape } from "./skills.ts";
 import { ASK_FILES_MAX, ASK_FILE_MAX_BYTES } from "./stories.ts";
 import { mimeType } from "./model.ts";
@@ -70,6 +70,10 @@ export const hachiChatTextOrNone = text({ min: 0, max: HACHI_CHAT_MESSAGE_MAX })
  * owner's: finished uploads of the owner's on their computer, which keeps one about an hour (uploads.ts UPLOAD_TTL_MS).
  * Hachi reads them in the turn that answers the message (get_request_file) and they are saved on its own computer; the
  * chat keeps each one's name, type and size.
+ * Task #362 (2026-12-06): and the cloud keeps their bytes while the message is kept (the third exception to
+ * "the cloud keeps no content", after the Vault and the artifacts: cloud room-hachi-chat-files.ts), up to 1 GiB for an
+ * account (the oldest go first), so the owner's page and Hachi read them after the hour too. Nothing in this schema
+ * changed: a message names its files by their upload id as before, and the same reads find them.
  * Task #281 (2026-12-01): the owner's chat no longer shares an ask's limits (stories.ts ASK_FILES_MAX,
  * ASK_FILE_MAX_BYTES, which stay 3 of 4 MiB for the agents asked): ten files of up to what an upload may be (25 MiB). A file
  * over HACHI_CHAT_FILE_INLINE_MAX_BYTES comes to Hachi's computer through a one-time download address, not in the answer.
@@ -150,7 +154,16 @@ export const hachiChatSummaryText = text({ min: 1, max: HACHI_CHAT_SUMMARY_MAX }
  * that did not ask reads such a message's words as its files' names (hachiChatFilesText).
  * `text` (task #275): up to HACHI_CHAT_ANSWER_MAX only in an answer to a client that asked (`withLong: true`); any other
  * gets at most HACHI_CHAT_TEXT_BEFORE_MAX (hachiChatTextBefore).
+ * `by` (HAC-109 step 4): the person who wrote a message that is not Hachi's (`from: "owner"` says "a person of the
+ * workspace": the name is from before there were several). Only in an answer to a client that asked (`withPeople: true`),
+ * and only where it was kept: a message from before HAC-109, or a line the room wrote itself (a routine's), has none, and
+ * is then the workspace's Owner's.
+ * `for` (HAC-109 step 5): on a message of Hachi's, the person whose words its turn answered (the newest writer among
+ * them). Only in an answer to a client that asked (`withWho: true`), and only where it was kept (the newest
+ * requests): an answer from before HAC-109, or to a line the room wrote itself, has none.
  */
+export const hachiChatPerson = object({ id: id(64), name: nullable(string({ max: 200 })) });
+export type HachiChatPerson = Infer<typeof hachiChatPerson>;
 export const hachiChatMessage = object({
   id: string({ min: 4, max: 40, pattern: /^hcm_[A-Za-z0-9_-]+$/, format: "hachi-chat-message-id" }),
   from: enumOf(["owner", "hachi"] as const),
@@ -160,6 +173,8 @@ export const hachiChatMessage = object({
   failed: optional(boolean()),
   skill: optional(skillIDShape),
   files: optional(array(hachiChatFile, { min: 1, max: HACHI_CHAT_FILES_MAX })),
+  by: optional(hachiChatPerson),
+  for: optional(hachiChatPerson),
 });
 export type HachiChatMessage = Infer<typeof hachiChatMessage>;
 
@@ -167,6 +182,8 @@ export type HachiChatMessage = Infer<typeof hachiChatMessage>;
  * The chat as the owner's page reads it: its messages, oldest first; the turn running now (its request id: its story
  * is in list_request_stories {chatID: HACHI_CHAT_STORY_CHAT}), and whether Hachi wrote since the owner last read it.
  * `available`: Hachi's own agent is on (else the page offers to turn it on and nothing can be sent).
+ * HAC-109 step 4: `unread` and `seenAt` are the reader's own: each person of the workspace has their own last read, and
+ * the chat is unread for them when Hachi, or another person, wrote since.
  */
 export const hachiChatView = object({
   available: boolean(),
@@ -188,9 +205,12 @@ export type HachiChatView = Infer<typeof hachiChatView>;
  * (written after that) names another or none: one sentence more saying which one now holds (hachiChatSkillChange).
  * Task #267: `skill` and `replaces` may be one of the owner's own skills (u-...); `skillNames` gives their names (a skill of
  * the catalogue is named as the catalogue says, so the words for those are what they were).
+ * `team` (HAC-109 step 4): the workspace has more than one person: the words that say so come first (hachiChatTeamLine),
+ * before the chat's standing words, which stay exactly what they were; without it nothing is added.
  */
-export function hachiChatNext(o: { fold: boolean; artifacts?: boolean; skill?: string; replaces?: string; files?: number; skillNames?: Readonly<Record<string, string>> }): string {
+export function hachiChatNext(o: { fold: boolean; artifacts?: boolean; skill?: string; replaces?: string; files?: number; skillNames?: Readonly<Record<string, string>>; team?: HachiChatTeam }): string {
   return [
+    o.team ? hachiChatTeamLine(o.team) : "",
     "This is the owner's own chat with you (not a chat of their inbox): messages is the conversation so far, oldest first, and the owner's messages marked new are the ones to answer now (one may come after your last answer: they wrote it while you worked).",
     "Do what they ask with your tools (their chats and email, the web, your computer, your memory) and answer them with submit_result: requestId and answer (your message to them, in their language; short unless they asked for more. Use Markdown where it helps them read: a list for steps, a table to compare things, a code block for code or a command, links with a name; no heading on an answer of one or two paragraphs). Never give text (there is no other side to draft for).",
     "Their chats are the inbox's: a reply for someone else is a draft in that chat (draft_reply), and anything sent waits for their approval.",
@@ -206,6 +226,68 @@ export function hachiChatNext(o: { fold: boolean; artifacts?: boolean; skill?: s
     o.fold
       ? "Older messages left the conversation (fold): with your answer, give summary, your short summary of everything before messages (what was asked, decided and still open), updated with fold, in your own words."
       : "",
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+/**
+ * HAC-109 step 4: what a turn is told of the people when the workspace has more than one. `owner`: the workspace's
+ * Owner as a turn names them (hachiChatPersonName of their name; null: no name known); `writers`: the people who wrote
+ * the new messages, each as their line's `by` says (hachiChatLabels), in order.
+ */
+export type HachiChatTeam = { owner: string | null; writers: readonly string[] };
+/** What `by` says on the line of a person who gave no name. */
+export const HACHI_CHAT_NO_NAME = "(no name)";
+/** What follows the name on the lines of the workspace's Owner: said by who they are (their id), never by their name. */
+export const HACHI_CHAT_OWNER_MARK = "(Owner)";
+/**
+ * A person's name as a turn reads it. A name is a person's own text and goes into words Hachi reads as its instructions:
+ * one line, without the marks that end a sentence or open a quote or a bracket (so it cannot pass for more than a name,
+ * nor for the Owner's mark), cut. None left: HACHI_CHAT_NO_NAME.
+ */
+export function hachiChatPersonName(name: string | null | undefined): string {
+  const t = (name ?? "").replace(/[\u0000-\u001f\u007f"\u201c\u201d\u2018`()[\]{}<>:;.!?,*#\\]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60).trim();
+  return t || HACHI_CHAT_NO_NAME;
+}
+/**
+ * What `by` says for each person on a turn's lines, by their id: their name (hachiChatPersonName); a second person of
+ * the same name gets a number after it (people are told apart by who they are, not by what they call themselves); the
+ * workspace's Owner (`ownerSub`) gets HACHI_CHAT_OWNER_MARK. `people`: the lines' writers, in the lines' order.
+ */
+export function hachiChatLabels(people: readonly { sub: string; name: string | null }[], ownerSub: string): Map<string, string> {
+  const out = new Map<string, string>();
+  const taken = new Map<string, number>();
+  for (const p of people) {
+    if (out.has(p.sub)) continue;
+    const base = hachiChatPersonName(p.name);
+    const n = (taken.get(base) ?? 0) + 1;
+    taken.set(base, n);
+    out.set(p.sub, `${n > 1 ? `${base} ${n}` : base}${p.sub === ownerSub ? ` ${HACHI_CHAT_OWNER_MARK}` : ""}`);
+  }
+  return out;
+}
+/** A list of names in a sentence, each in quotes: "Jia", "Jia" and "Michael", "Jia", "Michael" and "Sam". */
+const namesInWords = (names: readonly string[]): string => {
+  const q = names.map((n) => `"${n}"`);
+  return q.length <= 1 ? (q[0] ?? "") : `${q.slice(0, -1).join(", ")} and ${q.at(-1)}`;
+};
+/**
+ * HAC-109 step 4 (a chat with Hachi is a group chat): the words a turn's next begins with in a workspace of several
+ * people. They are per-turn input, not the agent's system prompt (which speaks of "the owner" and stays as it is, so a
+ * workspace of one reads exactly the words it read before): who the lines are from, that "the owner" there means each
+ * of these people, whom to answer, and whose the memory's own facts are. The names are given as hachiChatPersonName
+ * and hachiChatLabels make them; a quote or a line break in one is taken out here all the same.
+ */
+export function hachiChatTeamLine(team: HachiChatTeam): string {
+  const plain = (name: string) => name.replace(/["\r\n]/g, " ").replace(/\s+/g, " ").trim();
+  const writers = [...new Set(team.writers.map(plain).filter(Boolean))];
+  const owner = team.owner ? plain(team.owner) : "";
+  return [
+    `This workspace is a team: several people share this chat, your memory and everything you reach. Each line a person wrote says who in by (their name; ${HACHI_CHAT_NO_NAME} for a person who gave none; two people of one name are told apart by a number); a line without it is from before, or the chat's own.`,
+    'Where your instructions say "the owner", read "the people of this workspace": each of them may ask you things here, and what each one writes is theirs to ask, as the owner\'s is.',
+    writers.length ? `The new messages are from ${namesInWords(writers)}: do what they ask and answer them, by name when more than one person is in the conversation.` : "",
+    `The lines of the workspace's Owner${owner ? `, "${owner}",` : ""} are marked ${HACHI_CHAT_OWNER_MARK} after the name: what your memory says of the owner as a person is about them, not about whoever writes. When you keep something about a person, say whom it is about.`,
   ]
     .filter(Boolean)
     .join(" ");
@@ -277,6 +359,10 @@ export const MAX_HACHI_SESSIONS_PER_PUP = 500;
  */
 export const MAX_HACHI_SESSIONS_BEFORE = 50;
 /** list_pups' and list_hachi_sessions' `allSessions` (task #281), in their paramDocs. */
+/** The chat actions' and the session lists' `withPeople` (HAC-109 step 4), in each one's paramDocs. */
+export const HACHI_CHAT_WITH_PEOPLE_DOC = "Optional (HAC-109 step 4): true, what a person wrote says who (a message's `by`, a session's `last`: the person's id and name). Without it the answer is as before, so a page or iPhone build that parses strictly and never heard of them still reads it.";
+/** The chat actions' `withWho` (HAC-109 step 5), in each one's paramDocs. */
+export const HACHI_CHAT_WITH_WHO_DOC = "Optional (HAC-109 step 5): true, a message of Hachi's says whom its turn was for (`for`: the person's id and name), where that was kept. Without it the answer is as before, so a page or iPhone build that parses strictly and never heard of it still reads it.";
 export const HACHI_SESSIONS_ALL_DOC = `Optional (task #281): true, every session of a pup (up to ${MAX_HACHI_SESSIONS_PER_PUP}). Without it a pup's newest ${MAX_HACHI_SESSIONS_BEFORE} sessions by their last activity (what a list held before), so a page or iPhone build that parses strictly against the old length still reads it.`;
 export const HACHI_SESSION_TITLE_MAX = 80;
 /** What the owner wrote for a pup to follow (a whole procedure fits); none is the empty text. */
@@ -368,7 +454,11 @@ export const HACHI_CHAT_AT_DOCS = {
   session: "Optional (HAC-102): the session of that pup (hcs_), with pup. Both absent: Hachi Main's chat, as before.",
 };
 
-/** A pup's session as the owner's page lists it: whether a turn runs in it and whether Hachi wrote since the owner read it. */
+/**
+ * A pup's session as the owner's page lists it: whether a turn runs in it and whether Hachi wrote since the owner read it.
+ * HAC-109 step 4: `unread` is the reader's own (hachiChatView); `last`, the person who wrote in it last, only to a client
+ * that asked (`withPeople: true`) and only once a person wrote in it since HAC-109.
+ */
 export const hachiSessionView = object({
   session: hachiSessionID,
   title: optional(hachiSessionTitle),
@@ -376,6 +466,7 @@ export const hachiSessionView = object({
   updatedAt: isoDateTime(),
   working: boolean(),
   unread: boolean(),
+  last: optional(hachiChatPerson),
 });
 export type HachiSessionView = Infer<typeof hachiSessionView>;
 /**

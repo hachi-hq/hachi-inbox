@@ -4,7 +4,7 @@
 // package's version with "-dev". The cloud compares the x.y.z (protocol MIN_CONNECTOR_VERSION).
 declare const HACHI_CONNECTOR_VERSION: string | undefined;
 /** Kept in step with package.json (test/cli-misc.test.ts checks it). */
-export const PACKAGE_VERSION = "0.3.1";
+export const PACKAGE_VERSION = "0.3.2";
 export const CONNECTOR_VERSION: string = typeof HACHI_CONNECTOR_VERSION === "string" && HACHI_CONNECTOR_VERSION ? HACHI_CONNECTOR_VERSION : `${PACKAGE_VERSION}-dev`;
 /** How the connector is installed and upgraded (connector/install.sh, served by the J-Inbox web app). */
 export const UPDATE_COMMAND = "curl -fsSL https://app.hachi.im/install.sh | sh";

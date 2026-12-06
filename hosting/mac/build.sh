@@ -28,8 +28,8 @@
 #   GO_VERSION       the Go of hosting/image/Dockerfile's Go image, e.g. go1.26.11 (default: asked from the image with
 #                    Docker). Go downloads that exact version when this Mac's go is another one.
 #
-# Needs: macOS on Apple silicon, Xcode (swift, codesign, notarytool), the Dockerfile's Bun (ARG BUN), Go, and Docker
-# (or GO_VERSION).
+# Needs: macOS on Apple silicon, Xcode (swift, codesign, notarytool), the Dockerfile's Bun (ARG BUN), Go, Docker
+# (or GO_VERSION), and uv for the DMG's window (dmgbuild; a test build without it gets a plain DMG).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -99,6 +99,7 @@ fi
 feed="$download_base/appcast.xml"
 identity=${SIGN_IDENTITY:--}
 sparkle_account=${SPARKLE_ACCOUNT:-hachi-inbox}
+dmgbuild_version=2.0.0
 if [ "$identity" != "-" ] && [ "$reuse" = 1 ]; then die "--reuse-programs is for test builds: a release builds its programs from this commit."; fi
 # A release names its commit (the programs' version, the build number), so it is built from exactly that commit.
 if [ -n "$(git -C "$root" status --porcelain)" ]; then
@@ -193,6 +194,9 @@ cp "$sparkle_dir/LICENSE" "$app/Contents/Resources/Licenses/Sparkle-LICENSE.txt"
 # Everything third-party in the three programs, with every licence text (scripts/release/third-party-notices.sh).
 cp "$root/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/Licenses/THIRD_PARTY_NOTICES.md"
 
+# The menu bar's icon: the logo's lines, as a template image (macOS colours it for a light or dark menu bar).
+cp "$here/Resources/MenuBarIcon.png" "$here/Resources/MenuBarIcon@2x.png" "$app/Contents/Resources/"
+
 iconset="$work/AppIcon.iconset"
 rm -rf "$iconset"
 mkdir -p "$iconset"
@@ -270,16 +274,25 @@ if [ -n "${NOTARY_PROFILE:-}" ]; then
   spctl --assess --type execute "$app" || die "Gatekeeper does not accept $app."
 fi
 
-# ---- 4. the DMG: the app and a link to /Applications ----
+# ---- 4. the DMG: the app and a link to /Applications, in a window laid out by Resources/dmg (its background, the
+# icons' places, no toolbar). dmgbuild writes the window's .DS_Store itself (no Finder, so it runs without a screen),
+# run by uv at a fixed version. Without uv, a test build gets the plain DMG of before; a release needs uv. ----
 say "making $(basename "$dmg")"
-stage="$work/dmg"
-rm -rf "$stage"
-mkdir -p "$stage"
-ditto "$app" "$stage/$name.app"
-ln -s /Applications "$stage/Applications"
 rm -f "$dmg" "$dmg.sha256"
-hdiutil create -quiet -volname "$name" -srcfolder "$stage" -fs HFS+ -format ULFO -ov "$dmg"
-rm -rf "$stage"
+if command -v uvx >/dev/null 2>&1; then
+  uvx --quiet --from "dmgbuild==$dmgbuild_version" dmgbuild -s "$here/Resources/dmg/settings.py" \
+    -D app="$app" -D background="$here/Resources/dmg/background.png" "$name" "$dmg" >/dev/null
+else
+  [ "$identity" = "-" ] || die "uv is missing (brew install uv): a release's DMG has its window laid out by dmgbuild."
+  echo "warning: uv is missing, so the DMG has no background or layout (allowed for an ad-hoc test build only)" >&2
+  stage="$work/dmg"
+  rm -rf "$stage"
+  mkdir -p "$stage"
+  ditto "$app" "$stage/$name.app"
+  ln -s /Applications "$stage/Applications"
+  hdiutil create -quiet -volname "$name" -srcfolder "$stage" -fs HFS+ -format ULFO -ov "$dmg"
+  rm -rf "$stage"
+fi
 if [ "$identity" != "-" ]; then codesign --force --timestamp ${keychain[@]+"${keychain[@]}"} --sign "$identity" "$dmg"; fi
 if [ -n "${NOTARY_PROFILE:-}" ]; then
   say "notarizing the DMG"

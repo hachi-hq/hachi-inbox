@@ -23,6 +23,8 @@ export const ACCOUNT_AUTH_ROUTES = {
   google: { method: "POST", path: "/api/auth/sign-in/social" },
   /** Google's way back (a top-level navigation): 302 to `/` signed in, or to WEB_PAGES.signIn with `?error=<code>` (INVITE_SIGN_IN_ERRORS among them). */
   googleCallback: { method: "GET", path: "/api/auth/callback/google" },
+  /** HAC-109 step 3: `?t=<an invitation link's token>`, no session needed. Response: apiResponse(joinView) (team.ts): what the invitation says, for the sign-in page. */
+  join: { method: "GET", path: "/api/auth/join" },
 } as const;
 
 export const EMAIL_CODE_LENGTH = 6;
@@ -79,8 +81,8 @@ export function normalizeInviteCode(input: unknown): string | null {
 export const INVITE_REQUIRED_MESSAGE = m.inviteRequired;
 /** An invite code that is no code, or was used already (NOT_FOUND): which of the two is never said. */
 export const INVITE_INVALID_MESSAGE = m.inviteInvalid;
-/** Google's way back to the sign-in page (`?error=<code>`) for a new account: no invite code, one that does not work, too many tried. */
-export const INVITE_SIGN_IN_ERRORS = ["invite_required", "invite_invalid", "invite_rate_limited"] as const;
+/** Google's way back to the sign-in page (`?error=<code>`) for a new account: no invite code, one that does not work, too many tried, a team invitation that cannot be taken (join_invalid, HAC-109). */
+export const INVITE_SIGN_IN_ERRORS = ["invite_required", "invite_invalid", "invite_rate_limited", "join_invalid"] as const;
 export type InviteSignInError = (typeof INVITE_SIGN_IN_ERRORS)[number];
 /** Invite codes tried per minute from one address (Cloudflare's connecting IP), either way of signing in; then RATE_LIMITED. */
 export const INVITE_CODE_TRIES_PER_MINUTE = 5;
@@ -101,8 +103,29 @@ export const inviteView = object({ id: string({ min: 1, max: 40, pattern: /^inv_
 export const inviteCreated = object({ items: array(object({ id: inviteView.shape.id, code: string({ min: 11, max: 11 }) }), { min: 1, max: INVITE_CREATE_MAX }) });
 export const inviteList = object({ items: array(inviteView, { max: 100_000 }) });
 
-export const emailCodeSignIn = object({ email: accountEmail, otp: string({ min: EMAIL_CODE_LENGTH, max: EMAIL_CODE_LENGTH, pattern: /^[0-9]+$/ }), inviteCode: optional(inviteCodeInput) });
-export const googleSignInRequest = object({ provider: literal("google"), inviteCode: optional(inviteCodeInput) });
+/**
+ * HAC-109 step 3 (team.ts): the token of a team invitation's link, sent with a sign-in from the page that link opened.
+ * A new account made by that sign-in, for the invited address, is a Member of the inviting workspace and needs no invite
+ * code. For an account that exists it does nothing.
+ */
+export const joinToken = string({ min: 32, max: 64, pattern: /^[A-Za-z0-9]+$/ });
+/** A team invitation that cannot be taken with this sign-in (NOT_FOUND): it ended, or it is for another address. */
+export const JOIN_INVALID_MESSAGE = m.joinInvalid;
+/** HAC-109 step 4: the name a person gives as they join a team with an emailed code (Google gives its own): what the team sees beside their words. */
+export const JOIN_NAME_MAX = 60;
+export const joinName = string({ min: 1, max: JOIN_NAME_MAX });
+export const emailCodeSignIn = object({ email: accountEmail, otp: string({ min: EMAIL_CODE_LENGTH, max: EMAIL_CODE_LENGTH, pattern: /^[0-9]+$/ }), inviteCode: optional(inviteCodeInput), join: optional(joinToken), name: optional(joinName) });
+
+/**
+ * Task #343 (App Review 5.1.1(v)): POST API_ROUTES.deleteAccount, the signed-in person deleting their own account from
+ * Settings. `confirm` says it was meant (the page's confirm step), so nothing deletes an account by a body left empty.
+ * A Member's account goes alone (the workspace stays); an Owner's goes with its workspace and everything in it (its
+ * cloud inbox and backups, Hachi's agent, its files, its paid plan at Stripe), and only once it has no Members:
+ * CONFLICT until then. Response: `{deleted: true}`; the person is signed out (their sessions are gone).
+ */
+export const deleteAccountBody = object({ confirm: literal("delete") });
+export const deleteAccountResponse = object({ deleted: literal(true) });
+export const googleSignInRequest = object({ provider: literal("google"), inviteCode: optional(inviteCodeInput), join: optional(joinToken) });
 /** `google`: Continue with Google works here (the cloud has GOOGLE_SIGNIN_CLIENT_ID and _SECRET). A code by email always does. */
 export const signInMethods = object({ google: boolean() });
 /** How long a browser may keep the methods' answer: Google set up (or taken away) shows on the page within this. */

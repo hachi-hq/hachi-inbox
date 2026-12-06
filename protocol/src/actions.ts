@@ -55,7 +55,7 @@ import {
 } from "./model.ts";
 import { errorBody } from "./error-schema.ts";
 import { planKeepParams, planLimitsView } from "./plans.ts";
-import { HACHI_CHAT_AT_DOCS, HACHI_CHAT_FILES_MAX, HACHI_CHAT_FILE_MAX_BYTES, HACHI_CHAT_IMAGE_SIDE_MAX, HACHI_CHAT_SENDS_PER_MINUTE, HACHI_CHAT_WITH_BIG_FILES_DOC, HACHI_CHAT_WITH_DIMS_DOC, HACHI_CHAT_WITH_FILES_DOC, HACHI_CHAT_WITH_LONG_DOC, HACHI_SESSIONS_ALL_DOC, MAX_HACHI_SESSIONS_PER_PUP, MAX_PUPS, hachiChatAt, hachiChatRequestID, hachiChatFileDims, hachiChatTextOrNone, hachiChatView, hachiPupView, hachiSessionID, hachiSessionTitle, hachiSessionView, pupFilePath, pupFilesList, pupID, pupInstructions, pupName, avatarCode, avatarCodeOrNone } from "./hachi-chat.ts";
+import { HACHI_CHAT_AT_DOCS, HACHI_CHAT_FILES_MAX, HACHI_CHAT_WITH_WHO_DOC, HACHI_CHAT_FILE_MAX_BYTES, HACHI_CHAT_IMAGE_SIDE_MAX, HACHI_CHAT_SENDS_PER_MINUTE, HACHI_CHAT_WITH_BIG_FILES_DOC, HACHI_CHAT_WITH_DIMS_DOC, HACHI_CHAT_WITH_PEOPLE_DOC, HACHI_CHAT_WITH_FILES_DOC, HACHI_CHAT_WITH_LONG_DOC, HACHI_SESSIONS_ALL_DOC, MAX_HACHI_SESSIONS_PER_PUP, MAX_PUPS, hachiChatAt, hachiChatPerson, hachiChatRequestID, hachiChatFileDims, hachiChatTextOrNone, hachiChatView, hachiPupView, hachiSessionID, hachiSessionTitle, hachiSessionView, pupFilePath, pupFilesList, pupID, pupInstructions, pupName, avatarCode, avatarCodeOrNone } from "./hachi-chat.ts";
 import { oauthToken } from "./gmail.ts";
 import { MAX_SNOOZES, snoozeItem } from "./snooze.ts";
 import {
@@ -73,18 +73,20 @@ import {
   storedRequestID,
 } from "./drafts.ts";
 import { MAX_RECENT_CHANNELS, MAX_SHOWN_DELEGATIONS, delegationInstruction, delegationRequestID, delegationView, raftChannel } from "./delegations.ts";
-import { MAX_TRIAGE_BACKFILL, MAX_TRIAGE_CATEGORIES, MAX_TRIAGE_ITEMS, MAX_TRIAGE_PINS, TRIAGE_CATEGORY_TIMEOUT_MS, triageKeyState, triageOwnKey, triageBackfill, triageCategory, triageCategoryChoice, triageCategoryDraft, triageCategoryDraftParams, triageCategoryID, triageCategoryItem, triageCategorySave, triageLabel, triagePin, triagePinBefore, triagePinTarget, triageRules, triageSettings, triageUsage, triageView } from "./triage.ts";
+import { MAX_TRIAGE_BACKFILL, MAX_TRIAGE_CATEGORIES, MAX_TRIAGE_ITEMS, MAX_TRIAGE_PINS, TRIAGE_CATEGORY_TIMEOUT_MS, triageKeyState, triageOwnKey, triageBackfill, triageCategory, triageCategoryChoice, triageCategoryDraft, triageCategoryDraftParams, triageCategoryID, triageCategoryItem, triageCategorySave, triageLabel, triagePin, triagePinBefore, triagePinTarget, triageRules, triageSettings, triageUsage, triageView, triageRouting, triageRoutingView, triageRouteView, triageOverride, triageOverrideSave, triageOverrideSaveProblem, triageOverrideSaved, triageApprove, triageApproved, triageApprovalDeleted } from "./triage.ts";
 import { MAX_LIST_READ_MARKS, MAX_READ_MARKS, MAX_READ_MARKS_PER_SET, listReadMark, readMark } from "./read-marks.ts";
 import { MAX_PUP_TEMPLATES, pupTemplateID, pupTemplateLang, pupTemplateView } from "./pup-templates.ts";
 import { MAX_VAULT_FILE_BYTES, MAX_VAULT_INLINE_PULL_BYTES, MAX_VAULT_TEXT_PUSH_BYTES, VAULT_FILE_KIND, vaultCard, vaultDeleteResult, vaultID, vaultPullResult, vaultPushParams, vaultPushResult, vaultPutParams, vaultPutResult, vaultSearchParams, vaultSearchResult } from "./vault.ts";
 import { ARTIFACT_BASE_DOCS, ARTIFACT_FORMS_GET_DOCS, ARTIFACT_FORM_DOCS, ARTIFACT_FORM_UPDATE_DOCS, ARTIFACT_PAGE_DOCS, MAX_ARTIFACT_FILE_BYTES, MAX_ARTIFACT_FORM_FIELDS, MAX_ARTIFACT_NOTE, artifactCreateParams, artifactFileIndex, artifactFilesCheck, artifactFormChange, artifactFormSaveCheck, artifactGetParams, artifactGetResult, artifactID, artifactListParams, artifactListResult, artifactRequestCheck, artifactUpdateParams, artifactVersionNumber, artifactWriteResult, deleteHachiArtifactResult, getHachiArtifactFormResult, hachiArtifactView, listHachiArtifactsResult, saveHachiArtifactFormResult } from "./artifacts.ts";
 import { listHachiContextResult } from "./hachi-context.ts";
-import { ASK_FILES_MAX, QUESTION_PARTS_MAX, SKILL_EDIT_CHOICES, answerPartText, answerText, docusignDraftView, memoryAskID, questionChoice, questionID, requestStory, signInQuestionID, storyRequestID } from "./stories.ts";
+import { aiConsentSet, aiConsentView } from "./ai-consent.ts";
+import { ASK_FILES_MAX, QUESTION_PARTS_MAX, SKILL_EDIT_CHOICES, answerPartText, answerText, docusignDraftView, memoryAskID, questionChoice, questionID, requestStory, handoffQuestionID, signInQuestionID, storyRequestID } from "./stories.ts";
 import { chatLastAgent, taskReportID } from "./asks.ts";
 import { MAX_STORED_UPLOADS, MAX_UPLOAD_BYTES, MAX_UPLOAD_CHUNKS, fileName, uploadApprovalID, uploadChunkData, uploadID, uploadInfo, uploadOwner } from "./uploads.ts";
 import { syncPullParams, syncPullResult } from "./sync.ts";
 import { HACHI_AGENT_LEVELS, HACHI_MODELS, HACHI_MEMORY_ENTRY_SECTIONS, HACHI_MEMORY_NOTES, hachiMemoryOwn, HACHI_SCREEN_OPS, HACHI_SCREEN_TIMEOUT_MS, HACHI_SIGN_IN_OPS, HACHI_SIGN_IN_TIMEOUT_MS, hachiScreenLink, hachiSignInValues, hachiSignInView, signInStep, MAX_HACHI_MEMORY_KEY, MAX_HACHI_MEMORY_TEXT, agentTest, hachiAgentState, hachiDreams, hachiMemory, HACHI_ROUTINE_OPS, hachiRoutineID, hachiRoutineTime, hachiRoutines, hachiUsage, timeZoneName, isMcpAgentID, mcpAgentID, mcpAgentName, mcpAgentView, mcpAgentsResult, webhookKey } from "./mcp-agents.ts";
 import { toolID, toolsView } from "./tools.ts";
+import { HACHI_HANDOFF_OPS, hachiHandoffView, webAppConnectResult, webAppFinishResult, webAppID, webAppsView } from "./web-apps.ts";
 import { dsDraftID } from "./docusign.ts";
 import { anySkillID, skillID, skillsView } from "./skills.ts";
 import { PUP_SKILLS_MAX, SKILL_EDIT_CHANGES_MAX, SKILL_EDIT_TEXT_MAX, SKILL_FILES_MAX, customSkillFiles, customSkillID, editableSkillID, pupSkillFiles, pupSkillID, pupSkillsView, skillEditChange, skillEditWhy, skillUploadFile } from "./custom-skills.ts";
@@ -195,6 +197,14 @@ export const OWNER_PREFS_ASKS = { avatar: optional(literal(true)) };
 export const ownerPrefs = object({ ...ownerPrefsFields, /** When they last changed (null: never saved here yet). */ at: nullable(isoDateTime()) });
 export type OwnerPrefs = Infer<typeof ownerPrefs>;
 
+/** list_sent_by (HAC-109 step 5): at most this many messages in one ask. */
+export const SENT_BY_ASK_MAX = 200;
+/**
+ * list_sent_by: who sent one message through Hachi. `wrote`: whose words they were: "person" (the sender's own, or an
+ * agent's they changed before sending), "agent" (an agent's draft, or an agent's approved send, as written).
+ */
+export const sentBy = object({ messageID, by: hachiChatPerson, wrote: enumOf(["person", "agent"] as const) });
+export type SentBy = Infer<typeof sentBy>;
 export const idempotencyKey = string({ min: 8, max: 64, pattern: /^[A-Za-z0-9_-]+$/, format: "idempotency-key" });
 /**
  * The cloud forwards scopeIdempotencyKey(caller, key) instead of the caller's own key, so two
@@ -933,7 +943,7 @@ export const ACTIONS = {
 
   get_hachi_memory: define({
     description:
-      "What Hachi's own agent remembers about the owner (task #56), entry by entry: its sections (about, people, topics, style, instructions), each entry's short name, its text and when it was saved. Empty while Hachi's agent is off. Owner only. HAC-102: with own, one agent's own notes instead (section notes): Hachi Main's (main) or a pup's.",
+      "What Hachi's own agent remembers about the owner (task #56), entry by entry: its sections (about, people, topics, style, instructions), each entry's short name, its text and when it was saved. Empty while Hachi's agent is off. Owner only. HAC-102: with own, one agent's own notes instead (section notes): Hachi Main's (main) or a pup's. HAC #363: main is the caller's own Hachi Main's notes (each person's Main is their own).",
     params: object({ own: optional(hachiMemoryOwn) }),
     paramDocs: { own: "Optional (HAC-102): main or a pup's id: that agent's own notes. Absent: the shared memory, as before." },
     defaults: {},
@@ -950,7 +960,7 @@ export const ACTIONS = {
 
   edit_hachi_memory: define({
     description:
-      "Change what Hachi's own agent remembers about the owner (task #56): with section, key and text, save that entry (the owner's own words; it replaces an entry of the same section and key); with section and key alone, delete it; with wipe, delete everything. Answers the memory as it is now. Owner only. HAC-102: with own, the same in that agent's own notes (section notes; wipe empties those alone).",
+      "Change what Hachi's own agent remembers about the owner (task #56): with section, key and text, save that entry (the owner's own words; it replaces an entry of the same section and key); with section and key alone, delete it; with wipe, delete everything. Answers the memory as it is now. Owner only. HAC-102: with own, the same in that agent's own notes (section notes; wipe empties those alone). HAC #363: main is the caller's own Hachi Main's notes; a wipe of the shared memory spares every other person's Main's notes.",
     params: object({ own: optional(hachiMemoryOwn), section: optional(enumOf(HACHI_MEMORY_ENTRY_SECTIONS)), key: optional(string({ min: 1, max: MAX_HACHI_MEMORY_KEY })), text: optional(string({ min: 1, max: MAX_HACHI_MEMORY_TEXT })), wipe: optional(boolean()) }),
     paramDocs: { own: "Optional (HAC-102): main or a pup's id: that agent's own notes. Absent: the shared memory, as before.", section: "about, people, topics, style or instructions; with own, notes", key: "The entry's short name", text: "Its new text (absent: delete the entry)", wipe: "true: delete everything Hachi remembers (with own: that agent's notes alone)" },
     // The notes section is an agent's own: only with own, and with own nothing else.
@@ -985,7 +995,7 @@ export const ACTIONS = {
   }),
 
   get_hachi_routines: define({
-    description: "The owner's scheduled tasks for Hachi's own agent (task #130 phase 7): each one's words, when (in the owner's zone), paused or its next time, and the morning brief. Empty while Hachi's agent is off. Owner only.",
+    description: "The owner's scheduled tasks for Hachi's own agent (task #130 phase 7): each one's words, when (in the owner's zone), paused or its next time, and the morning brief. Empty while Hachi's agent is off. Owner only. HAC #363: the caller's own Hachi Main's tasks and brief, and the pups' (the team's).",
     params: object({}),
     paramDocs: {},
     defaults: {},
@@ -1001,7 +1011,7 @@ export const ACTIONS = {
   }),
 
   edit_hachi_routine: define({
-    description: "Pause, resume, delete or run now one of the owner's scheduled tasks (task #130 phase 7). Answers the routines after it. Owner only.",
+    description: "Pause, resume, delete or run now one of the owner's scheduled tasks (task #130 phase 7). Answers the routines after it. Owner only. HAC #363: one of the caller's own Hachi Main's, or a pup's.",
     params: object({ id: hachiRoutineID, op: enumOf(HACHI_ROUTINE_OPS) }),
     paramDocs: { id: "The routine's id (get_hachi_routines)", op: "pause, resume, delete, or run (a turn now, its schedule unchanged)" },
     defaults: {},
@@ -1017,7 +1027,7 @@ export const ACTIONS = {
   }),
 
   set_hachi_brief: define({
-    description: "The morning brief (task #130 phase 7): on at a time (HH:MM in the owner's zone, default 08:00) or off. A routine of its own: what is waiting on the owner, drafts ready to send, snoozes ending today, and what is due from Hachi's memory. Owner only.",
+    description: "The morning brief (task #130 phase 7): on at a time (HH:MM in the owner's zone, default 08:00) or off. A routine of its own: what is waiting on the owner, drafts ready to send, snoozes ending today, and what is due from Hachi's memory. Owner only. HAC #363: the caller's own brief (each person's Hachi Main is their own).",
     params: object({ on: boolean(), time: optional(hachiRoutineTime) }),
     paramDocs: { on: "true: on (made, or moved to `time`); false: off", time: "Optional: HH:MM, 24-hour, in the owner's zone (default 08:00)" },
     defaults: {},
@@ -1102,9 +1112,9 @@ export const ACTIONS = {
 
   get_hachi_chat: define({
     description:
-      "The owner's own chat with Hachi's agent (task #98, hachi-chat.ts): its messages oldest first (the latest kept), the turn Hachi is working on now (its story is list_request_stories with chatID hachi:chat), whether Hachi wrote since the owner last read it, and whether Hachi's agent is on. Owner only.",
-    params: object({ skills: optional(boolean()), withFiles: optional(boolean()), withDims: optional(boolean()), withLong: optional(boolean()), withBigFiles: optional(boolean()), ...hachiChatAt }),
-    paramDocs: { skills: "Optional (task #222): true, each message of the owner's that named a skill carries it (`skill`). Without it the messages are as before, so a page or iPhone build that parses strictly and never heard of `skill` still reads the chat.", withFiles: HACHI_CHAT_WITH_FILES_DOC, withDims: HACHI_CHAT_WITH_DIMS_DOC, withLong: HACHI_CHAT_WITH_LONG_DOC, withBigFiles: HACHI_CHAT_WITH_BIG_FILES_DOC, ...HACHI_CHAT_AT_DOCS },
+      "The owner's own chat with Hachi's agent (task #98, hachi-chat.ts): its messages oldest first (the latest kept), the turn Hachi is working on now (its story is list_request_stories with chatID hachi:chat), whether Hachi wrote since the owner last read it, and whether Hachi's agent is on. HAC #363: without pup and session, the caller's own Hachi Main (each person's is their own: the server picks it from the session). Owner only.",
+    params: object({ skills: optional(boolean()), withFiles: optional(boolean()), withDims: optional(boolean()), withLong: optional(boolean()), withBigFiles: optional(boolean()), withPeople: optional(boolean()), withWho: optional(boolean()), ...hachiChatAt }),
+    paramDocs: { skills: "Optional (task #222): true, each message of the owner's that named a skill carries it (`skill`). Without it the messages are as before, so a page or iPhone build that parses strictly and never heard of `skill` still reads the chat.", withFiles: HACHI_CHAT_WITH_FILES_DOC, withDims: HACHI_CHAT_WITH_DIMS_DOC, withLong: HACHI_CHAT_WITH_LONG_DOC, withBigFiles: HACHI_CHAT_WITH_BIG_FILES_DOC, withPeople: HACHI_CHAT_WITH_PEOPLE_DOC, withWho: HACHI_CHAT_WITH_WHO_DOC, ...HACHI_CHAT_AT_DOCS },
     defaults: {},
     result: hachiChatView,
     write: false,
@@ -1121,8 +1131,8 @@ export const ACTIONS = {
     description:
       "Write to Hachi in the owner's own chat with it (task #98): the message is kept, and Hachi starts working on it (a turn) unless it is working already, in which case it reads this one too when that turn ends. Task #222: with `skill`, the message names one of Hachi's skills, which Hachi reads first and follows for it. Refused while Hachi's agent is off, agent access is off, or its month is used up. Answers the chat as it is now. Owner only.",
     // Task #238: words, files or both. A message with neither is refused by the room (the schema cannot say "one of two").
-    params: object({ text: optional(hachiChatTextOrNone), files: optional(array(uploadID, { min: 1, max: HACHI_CHAT_FILES_MAX })), dims: optional(array(hachiChatFileDims, { min: 1, max: HACHI_CHAT_FILES_MAX })), skill: optional(string({ min: 1, max: 64, pattern: /^[a-z0-9-]+$/, format: "skill-id" })), skills: optional(boolean()), withFiles: optional(boolean()), withDims: optional(boolean()), withLong: optional(boolean()), withBigFiles: optional(boolean()), ...hachiChatAt }),
-    paramDocs: { text: "The owner's message (may be left out or empty only when files go with it)", files: `Optional (task #238; task #281: ten of 25 MiB): up to ${HACHI_CHAT_FILES_MAX} files that go with the message, each the uploadId of a finished upload of the owner's, at most ${HACHI_CHAT_FILE_MAX_BYTES / (1024 * 1024)} MiB each. Hachi reads them in the turn that answers the message; the owner's computer keeps an upload about an hour.`, dims: `Optional (task #238): the size in pixels of pictures among files, each {uploadId, width, height} (1 to ${HACHI_CHAT_IMAGE_SIDE_MAX}), as the page measured it. An uploadId that is not in files is refused; one of a file that is not a picture (image/*) is left out. Read back with withDims: true.`, skill: "Optional (task #222): the id of a skill the owner picked for this message, one of Hachi's skills or (task #267) one of the owner's own (get_skills; on only): Hachi reads and follows it in this turn. An unknown, off or deleted skill is refused.", skills: "Optional (task #222): true, each message of the owner's that named a skill carries it (`skill`). Without it the messages are as before, so a page or iPhone build that parses strictly and never heard of `skill` still reads the chat.", withFiles: HACHI_CHAT_WITH_FILES_DOC, withDims: HACHI_CHAT_WITH_DIMS_DOC, withLong: HACHI_CHAT_WITH_LONG_DOC, withBigFiles: HACHI_CHAT_WITH_BIG_FILES_DOC, ...HACHI_CHAT_AT_DOCS },
+    params: object({ text: optional(hachiChatTextOrNone), files: optional(array(uploadID, { min: 1, max: HACHI_CHAT_FILES_MAX })), dims: optional(array(hachiChatFileDims, { min: 1, max: HACHI_CHAT_FILES_MAX })), skill: optional(string({ min: 1, max: 64, pattern: /^[a-z0-9-]+$/, format: "skill-id" })), skills: optional(boolean()), withFiles: optional(boolean()), withDims: optional(boolean()), withLong: optional(boolean()), withBigFiles: optional(boolean()), withPeople: optional(boolean()), withWho: optional(boolean()), ...hachiChatAt }),
+    paramDocs: { text: "The owner's message (may be left out or empty only when files go with it)", files: `Optional (task #238; task #281: ten of 25 MiB): up to ${HACHI_CHAT_FILES_MAX} files that go with the message, each the uploadId of a finished upload of the owner's, at most ${HACHI_CHAT_FILE_MAX_BYTES / (1024 * 1024)} MiB each. Hachi reads them in the turn that answers the message; the owner's computer keeps an upload about an hour.`, dims: `Optional (task #238): the size in pixels of pictures among files, each {uploadId, width, height} (1 to ${HACHI_CHAT_IMAGE_SIDE_MAX}), as the page measured it. An uploadId that is not in files is refused; one of a file that is not a picture (image/*) is left out. Read back with withDims: true.`, skill: "Optional (task #222): the id of a skill the owner picked for this message, one of Hachi's skills or (task #267) one of the owner's own (get_skills; on only): Hachi reads and follows it in this turn. An unknown, off or deleted skill is refused.", skills: "Optional (task #222): true, each message of the owner's that named a skill carries it (`skill`). Without it the messages are as before, so a page or iPhone build that parses strictly and never heard of `skill` still reads the chat.", withFiles: HACHI_CHAT_WITH_FILES_DOC, withDims: HACHI_CHAT_WITH_DIMS_DOC, withLong: HACHI_CHAT_WITH_LONG_DOC, withBigFiles: HACHI_CHAT_WITH_BIG_FILES_DOC, withPeople: HACHI_CHAT_WITH_PEOPLE_DOC, withWho: HACHI_CHAT_WITH_WHO_DOC, ...HACHI_CHAT_AT_DOCS },
     defaults: {},
     result: hachiChatView,
     write: true,
@@ -1137,8 +1147,8 @@ export const ACTIONS = {
 
   stop_hachi_chat: define({
     description: "Stop the turn Hachi is working on in the owner's chat (task #98): it ends, and what Hachi hands back for it afterwards is not taken. Answers the chat as it is now. Owner only.",
-    params: object({ skills: optional(boolean()), withFiles: optional(boolean()), withDims: optional(boolean()), withLong: optional(boolean()), withBigFiles: optional(boolean()), ...hachiChatAt }),
-    paramDocs: { skills: "Optional (task #222): true, each message of the owner's that named a skill carries it (`skill`). Without it the messages are as before, so a page or iPhone build that parses strictly and never heard of `skill` still reads the chat.", withFiles: HACHI_CHAT_WITH_FILES_DOC, withDims: HACHI_CHAT_WITH_DIMS_DOC, withLong: HACHI_CHAT_WITH_LONG_DOC, withBigFiles: HACHI_CHAT_WITH_BIG_FILES_DOC, ...HACHI_CHAT_AT_DOCS },
+    params: object({ skills: optional(boolean()), withFiles: optional(boolean()), withDims: optional(boolean()), withLong: optional(boolean()), withBigFiles: optional(boolean()), withPeople: optional(boolean()), withWho: optional(boolean()), ...hachiChatAt }),
+    paramDocs: { skills: "Optional (task #222): true, each message of the owner's that named a skill carries it (`skill`). Without it the messages are as before, so a page or iPhone build that parses strictly and never heard of `skill` still reads the chat.", withFiles: HACHI_CHAT_WITH_FILES_DOC, withDims: HACHI_CHAT_WITH_DIMS_DOC, withLong: HACHI_CHAT_WITH_LONG_DOC, withBigFiles: HACHI_CHAT_WITH_BIG_FILES_DOC, withPeople: HACHI_CHAT_WITH_PEOPLE_DOC, withWho: HACHI_CHAT_WITH_WHO_DOC, ...HACHI_CHAT_AT_DOCS },
     defaults: {},
     result: hachiChatView,
     write: true,
@@ -1169,8 +1179,8 @@ export const ACTIONS = {
 
   clear_hachi_chat: define({
     description: "Delete the owner's chat with Hachi (task #98): every message and Hachi's summary of it; a turn still running is stopped. Hachi's memory stays (Settings > Hachi has it). Owner only.",
-    params: object({ skills: optional(boolean()), withFiles: optional(boolean()), withDims: optional(boolean()), withLong: optional(boolean()), withBigFiles: optional(boolean()), ...hachiChatAt }),
-    paramDocs: { skills: "Optional (task #222): true, each message of the owner's that named a skill carries it (`skill`). Without it the messages are as before, so a page or iPhone build that parses strictly and never heard of `skill` still reads the chat.", withFiles: HACHI_CHAT_WITH_FILES_DOC, withDims: HACHI_CHAT_WITH_DIMS_DOC, withLong: HACHI_CHAT_WITH_LONG_DOC, withBigFiles: HACHI_CHAT_WITH_BIG_FILES_DOC, ...HACHI_CHAT_AT_DOCS },
+    params: object({ skills: optional(boolean()), withFiles: optional(boolean()), withDims: optional(boolean()), withLong: optional(boolean()), withBigFiles: optional(boolean()), withPeople: optional(boolean()), withWho: optional(boolean()), ...hachiChatAt }),
+    paramDocs: { skills: "Optional (task #222): true, each message of the owner's that named a skill carries it (`skill`). Without it the messages are as before, so a page or iPhone build that parses strictly and never heard of `skill` still reads the chat.", withFiles: HACHI_CHAT_WITH_FILES_DOC, withDims: HACHI_CHAT_WITH_DIMS_DOC, withLong: HACHI_CHAT_WITH_LONG_DOC, withBigFiles: HACHI_CHAT_WITH_BIG_FILES_DOC, withPeople: HACHI_CHAT_WITH_PEOPLE_DOC, withWho: HACHI_CHAT_WITH_WHO_DOC, ...HACHI_CHAT_AT_DOCS },
     defaults: {},
     result: hachiChatView,
     write: true,
@@ -1185,8 +1195,8 @@ export const ACTIONS = {
 
   list_pups: define({
     description: "The owner's pups (HAC-102, hachi-chat.ts): their helpers, each with chats (sessions) of its own beside Hachi Main's, oldest first, each with what the owner wrote for it (instructions) when there is some and the avatar picked for it when there is one. Owner only.",
-    params: object({ sessions: optional(literal(true)), allSessions: optional(boolean()), lang: optional(pupTemplateLang) }),
-    paramDocs: { lang: "The language templates' names and words come in: en (the default) or zh.", sessions: "true: each pup comes with its sessions (as list_hachi_sessions gives them, newest first).", allSessions: `With sessions: true. ${HACHI_SESSIONS_ALL_DOC}` },
+    params: object({ sessions: optional(literal(true)), allSessions: optional(boolean()), withPeople: optional(boolean()), lang: optional(pupTemplateLang) }),
+    paramDocs: { lang: "The language templates' names and words come in: en (the default) or zh.", sessions: "true: each pup comes with its sessions (as list_hachi_sessions gives them, newest first).", allSessions: `With sessions: true. ${HACHI_SESSIONS_ALL_DOC}`, withPeople: `With sessions: true. ${HACHI_CHAT_WITH_PEOPLE_DOC}` },
     defaults: {},
     result: object({ items: array(hachiPupView, { max: MAX_PUPS }), templates: optional(array(pupTemplateView, { max: MAX_PUP_TEMPLATES })) }),
     write: false,
@@ -1249,8 +1259,8 @@ export const ACTIONS = {
 
   list_hachi_sessions: define({
     description: "A pup's sessions (HAC-102): each a chat of its own, newest first, with whether a turn runs in it and whether Hachi wrote since the owner read it. Owner only.",
-    params: object({ pup: pupID, allSessions: optional(boolean()) }),
-    paramDocs: { pup: "The pup's id (list_pups).", allSessions: HACHI_SESSIONS_ALL_DOC },
+    params: object({ pup: pupID, allSessions: optional(boolean()), withPeople: optional(boolean()) }),
+    paramDocs: { pup: "The pup's id (list_pups).", allSessions: HACHI_SESSIONS_ALL_DOC, withPeople: HACHI_CHAT_WITH_PEOPLE_DOC },
     defaults: {},
     result: object({ items: array(hachiSessionView, { max: MAX_HACHI_SESSIONS_PER_PUP }) }),
     write: false,
@@ -1362,6 +1372,23 @@ export const ACTIONS = {
     beeper: "none: Hachi's agent",
   }),
 
+  hachi_handoff: define({
+    description:
+      "The hand-off card (task #368): Hachi's own agent handed its live browser to the owner for one step (an open question whose id starts with qst_hb_), with one sentence saying what to do. `status` reads the card: its live view while it waits, and on a page Hachi's makers tested, whether the step is done (it then ends by itself); `done` says the owner did it (the browser stays open: Hachi reads the page and decides); `skip` ends it without it. Hachi, still working, gets the outcome at once. Owner only.",
+    params: object({ requestId: storyRequestID, questionId: handoffQuestionID, op: enumOf(HACHI_HANDOFF_OPS) }),
+    paramDocs: { requestId: "The request Hachi works on (drq_..., dlg_... or hch_...)", questionId: "The hand-off question's id (qst_hb_...)", op: "status, done or skip" },
+    defaults: {},
+    result: hachiHandoffView,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: HACHI_SIGN_IN_TIMEOUT_MS,
+    rateLimitPerMinute: 90,
+    beeper: "none: Hachi's agent",
+  }),
+
   // ---- Settings > Tools (task #174, tools.ts): the owner's switches for the tools of Hachi's own agent.
 
   get_tools: define({
@@ -1409,6 +1436,88 @@ export const ACTIONS = {
     streamed: false,
     timeoutMs: REQUEST_TIMEOUT_MS,
     rateLimitPerMinute: 30,
+    beeper: "none: Hachi's agent",
+  }),
+
+  // ---- Settings > Capabilities > Websites (task #364, web-apps.ts): pre-connected browser websites on Hachi's cloud browser profile.
+
+  get_web_apps: define({
+    description: "Settings > Capabilities > Websites (task #364): websites Hachi's cloud browser can stay signed in to and whether each is connected. Owner and Members can read; only the Owner can connect or disconnect.",
+    params: object({}),
+    paramDocs: {},
+    defaults: {},
+    result: webAppsView,
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitPerMinute: 30,
+    beeper: "none: Hachi's agent",
+  }),
+
+  connect_web_app: define({
+    description: "Open Hachi's cloud browser on a preset website's sign-in page (task #364) and return its live view URL so the Owner can sign in. Only preset IDs are accepted; the server resolves the URL. Owner only.",
+    params: object({ app: webAppID, narrow: optional(boolean()) }),
+    paramDocs: { app: "Preset website ID (get_web_apps)", narrow: "Optional: true when opened from a narrow phone screen" },
+    defaults: {},
+    result: webAppConnectResult,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: HACHI_SIGN_IN_TIMEOUT_MS,
+    rateLimitPerMinute: 20,
+    beeper: "none: Hachi's agent",
+  }),
+
+  finish_web_app: define({
+    description: "Verify whether the Owner finished signing in to a website in Hachi's cloud browser (task #364). When signed in, stops the browser and marks it connected. When not signed in: Done keeps the browser open; Close (close: true) clears that host's cookies and storage and stops the browser. Owner only.",
+    params: object({ app: webAppID, close: optional(boolean()) }),
+    paramDocs: { app: "Preset website ID", close: "Optional: true when closing the dialog (X); clears host data and stops the browser if not signed in" },
+    defaults: {},
+    result: webAppFinishResult,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: HACHI_SIGN_IN_TIMEOUT_MS,
+    rateLimitPerMinute: 30,
+    beeper: "none: Hachi's agent",
+  }),
+
+  set_web_app: define({
+    description: "Turn a connected website on or off (task #364), as a tool's switch: off, Hachi does not use it; its sign-in stays. Owner only.",
+    params: object({ app: webAppID, on: boolean() }),
+    paramDocs: { app: "Preset website ID", on: "true: Hachi may use the website; false: it does not" },
+    defaults: {},
+    result: webAppsView,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitPerMinute: 30,
+    beeper: "none: Hachi's agent",
+  }),
+
+  disconnect_web_app: define({
+    description: "Sign Hachi's cloud browser out of one preset website (task #364): clears cookies and site storage for that host only, stops the browser cleanly to save to the profile, and returns the updated websites list. Refused while a run has the browser open. Owner only.",
+    params: object({ app: webAppID }),
+    paramDocs: { app: "Preset website ID" },
+    defaults: {},
+    result: webAppsView,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: HACHI_SIGN_IN_TIMEOUT_MS,
+    rateLimitPerMinute: 20,
     beeper: "none: Hachi's agent",
   }),
 
@@ -1686,7 +1795,7 @@ export const ACTIONS = {
   // A request's story (stories.ts): its progress notes, the agent's questions and the owner's answers, kept in the room.
   list_request_stories: define({
     description:
-      "The stories of the requests shown on chats (stories.ts): each one's progress notes in order, the agent's questions and the owner's answers, oldest first. A request with nothing said yet has none. Owner only.",
+      "The stories of the requests shown on chats (stories.ts): each one's progress notes in order, the agent's questions and the owner's answers, oldest first. A request with nothing said yet has none. Owner only. HAC #363: with chatID hachi:chat, the turns of the caller's own Hachi Main alone.",
     // Task #223 (Progress, production): `plan` asks for each story's `plan`; a page that does not ask (an older one, whose
     // strict schema refuses a key it does not know) gets the stories without it. Task #272: `memory` the same way.
     // Task #276: `drafts` the same way.
@@ -1812,7 +1921,7 @@ export const ACTIONS = {
   // and may hand a known sender's work message to the owner's work agent. Owner only.
 
   get_triage_settings: define({
-    description: "Dynamic delegation's setting: whether it is on and who handles each kind of message (v1: only work may go to an agent; personal and info stay with the owner, noise is hidden). Owner only.",
+    description: "Dynamic delegation's setting: whether it is on and who handles each kind of message (v1: only work may go to an agent; personal and info stay with the owner, noise is hidden). v2: who gets what is get/set_triage_routing and the Overrides; handlers stays for older apps. Owner only.",
     params: object({}),
     paramDocs: {},
     defaults: {},
@@ -1826,7 +1935,7 @@ export const ACTIONS = {
     beeper: "none (the cloud room's setting)",
   }),
   set_triage_settings: define({
-    description: "Turn dynamic delegation on or off and choose the agent (one of the allowed agents) that gets work messages from known senders. Owner only.",
+    description: "Turn dynamic delegation on or off and choose the agent (one of the allowed agents) that gets work messages from known senders. v2: who gets what is get/set_triage_routing and the Overrides; handlers stays for older apps. Owner only.",
     params: triageSettings,
     paramDocs: { enabled: "Dynamic delegation is on", handlers: "Who handles what: work {agentID, channel?} or null (the owner); personal and info null", draftDelayMin: "Minutes a chat waits before it is handed to its agent: 0, 10 or 30 (absent: 10)" },
     defaults: {},
@@ -1854,7 +1963,7 @@ export const ACTIONS = {
     beeper: "none (the cloud's triage store: sealed chat ids and labels)",
   }),
   set_triage_label: define({
-    description: "Change a chat's label by hand (the page's kind menu: Work / Personal / Info / Noise): kept as the owner's override and sent to the owner's other pages. With pin, the sender is pinned too (the chat is read for it, so the computer must be online): their new messages get this label without the classifier, and other chats keep theirs. With Work, category picks one of the owner's categories (or other: plain Work); when that changes the chat's category, the cloud then learns from it in the background (the chat's newest inbound message becomes an example of both categories, and their pages are told by triage_taught categories). Owner only.",
+    description: "Change a chat's label by hand (the page's kind menu: Work / Personal / Info / Noise): kept as the owner's override and sent to the owner's other pages. With pin, the sender is pinned too (the chat is read for it, so the computer must be online): their new messages get this label without the classifier, and other chats keep theirs. With Work, category picks one of the owner's categories (or other: plain Work); when that changes the chat's category, the cloud then learns from it in the background (the chat's newest inbound message becomes an example of both categories, and their pages are told by triage_taught categories). Kept for older apps; v2 maps the label to a helper (a pin becomes an Override). Owner only.",
     params: object({ chatID, label: triageLabel, pin: optional(boolean()), expect: optional(triagePinTarget), category: optional(triageCategoryChoice) }),
     paramDocs: {
       chatID: "Chat ID",
@@ -1873,6 +1982,159 @@ export const ACTIONS = {
     streamed: false,
     timeoutMs: REQUEST_TIMEOUT_MS,
     beeper: "none (the cloud's triage store)",
+  }),
+  // Dynamic delegation v2 (HAC-118, added 2026-12-03, protocol triage.ts): helper rows, Sensitivity, Overrides, Send to…,
+  // Not noise. New data travels only here and in /live triage_route; every v1 result above keeps its shape.
+  get_triage_routing: define({
+    description: "Who sorting may send new messages to (v2): the Personal and Noise sensitivity, each category's helper as it acts on this plan (an external agent gets messages only through a category), and whether Hachi and its pups are rows. agents: legacy, always empty. Owner only.",
+    params: object({}),
+    paramDocs: {},
+    defaults: {},
+    result: triageRoutingView,
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "none (the cloud room's triage store)",
+  }),
+  set_triage_routing: define({
+    description: "Set the Personal and Noise sensitivity and Let new people through. agents is legacy and ignored (an external agent gets messages only as a category's helper: save_triage_category `to`). Owner only.",
+    params: triageRouting,
+    paramDocs: {
+      agents: "Legacy, ignored (send []): external agents are no longer rows of their own",
+      personal: "low, normal or high: how readily a message stays with the owner instead of a helper (normal: the top pick)",
+      noise: "low, normal or high: how readily a message is noise (high: more noise)",
+      newPeople: "Let new people through (absent: false, off): a chat app's message from someone the owner never wrote to may go to its helper; Gmail still needs DMARC to pass; a message that tries to instruct an agent still stays with the owner",
+    },
+    defaults: {},
+    result: triageRoutingView,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "none (the cloud room's triage store)",
+  }),
+  list_triage_routes: define({
+    description: "Each sorted chat's v2 view: the v1 view plus the helper its newest message went to (You included), whether it is noise and whether it needs a reply from the owner. Metadata only. Owner only.",
+    params: object({}),
+    paramDocs: {},
+    defaults: {},
+    result: object({ items: array(triageRouteView, { max: MAX_TRIAGE_ITEMS }) }),
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "none (the cloud room's triage store: sealed chat ids and verdicts)",
+  }),
+  list_triage_overrides: define({
+    description: "The owner's Overrides, newest first: an app, a person or group chat, or an email sender, and the helper (or Noise) their new messages go to without sorting. Owner only.",
+    params: object({}),
+    paramDocs: {},
+    defaults: {},
+    result: object({ items: array(triageOverride, { max: MAX_TRIAGE_PINS }) }),
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "none (the cloud room's triage store: sealed Overrides)",
+  }),
+  save_triage_override: define({
+    description: "Add or change an Override: an app (every chat of it), or the sender of a chat (a Gmail thread's newest inbound sender, else the chat: a person or a whole group), or an existing one by id. With now (Send to…), this chat is also handed to that helper after a short Undo window; nothing is ever sent without the owner's tap. Owner only.",
+    params: triageOverrideSave,
+    paramDocs: {
+      id: "An existing Override to change (list_triage_overrides); only its helper changes",
+      app: "An app key (appKeyOf of the chat's network): every chat of that app",
+      name: "With app only: the app's name as the owner sees it",
+      chatID: "A chat: the Override is for its sender (a Gmail thread's newest inbound sender, matched only when DMARC passed), else the chat itself",
+      expect: "With chatID: the {kind, match} the owner was shown; another sender found now is BAD_PARAMS and nothing changes",
+      now: "With chatID: this chat goes there now too; to a helper (hachi, pup, agent) it is also handed over after the Undo window. To you or noise only the chat's place changes: no hand-off, and the answer has no handed (default false)",
+      only: "With chatID and now: this chat only, no Override kept (a Gmail thread with no sender to match); needs a helper",
+      keep: "With chatID, now and to you (the Auto-delegate? ✕): the chat moves to You and the Override is kept, but its own hand-off (a request or delegation open, a hand-off waiting) is left as it is",
+      to: "Where it goes: {kind: you}, {kind: hachi}, {kind: pup, pup}, {kind: agent, agentID, channel?} or {kind: noise}",
+    },
+    defaults: {},
+    check: triageOverrideSaveProblem,
+    result: triageOverrideSaved,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "read_chat (the chat's newest inbound sender) with chatID; else none (the cloud room's triage store)",
+  }),
+  delete_triage_override: define({
+    description: "Remove an Override (the sender goes back to sorting; views already given stay). With restore, the Override goes back to what it was instead (the toast's Undo of one that replaced another). A delete within the Undo window of a Send to… also stops that hand-off and puts the chat back. Owner only.",
+    params: object({ id: triagePin.shape.id, restore: optional(triageOverride) }),
+    paramDocs: { id: "The Override's id (list_triage_overrides)", restore: "The Override save_triage_override's answer gave as replaced (the same id): it is kept instead of going. The cloud checks its helper as save_triage_override does" },
+    defaults: {},
+    // Undo puts back the same sender's Override (its id is the HMAC of kind and match), never another one.
+    check: (p) => (p.restore !== undefined && p.restore.id !== p.id ? "restore is the Override with this id" : null),
+    result: object({ deleted: boolean(), override: optional(triageOverride) }),
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "none (the cloud room's triage store)",
+  }),
+  set_triage_noise: define({
+    description: "Not noise (and its Undo): set whether one chat is noise, this chat only, until its next sorted message. Nothing is handed over. Owner only.",
+    params: object({ chatID, noise: boolean() }),
+    paramDocs: { chatID: "Chat ID", noise: "The chat is noise (false: Not noise)" },
+    defaults: {},
+    result: triageRouteView,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "none (the cloud room's triage store)",
+  }),
+  // HAC-118 phase 2 (chalk 2026-12-03): new people. The chat header's "Auto-delegate?" ✓ is approve_triage_person (its Undo
+  // delete_triage_approval); its ✕ is save_triage_override {chatID, to: {kind: you}, now: true, keep: true} (in a group the
+  // Override is the whole group's).
+  approve_triage_person: define({
+    description:
+      "Automatically delegate in the future (the ✓ on a chat whose newest route says stranger): the person who wrote it counts as known from now on (Auto-sort still picks the helper for each of their messages: not an Override), and this chat is handed to the helper its newest route went to, as Send to… does: checked first (suspicious, too long, not checked whole, the helper unusable, busy: kept with the owner, why), then after SEND_TO_DELAY_MS unless delete_triage_approval comes first; nothing is ever sent without the owner's tap. A chat already with a helper as its page shows it (a draft request or delegation card still shown, failed, expired and Raft tasks included; an agent's request waiting; a hand-off waiting) only gets the person approved: its hand-off is left as it is, nothing is handed again or replaced (handed false, no why), and a helper no longer usable does not refuse it. Who is approved: a one-to-one chat's person (the chat id), a Gmail thread's newest inbound sender (the address, counted only when a message's DMARC passes), in a group only the member who wrote the route's message (the group and their sender id; the other members stay new people; someone else having written since is BAD_PARAMS). A chat with no route is NOT_FOUND. Owner only.",
+    params: triageApprove,
+    paramDocs: {
+      chatID: "The chat whose newest route says stranger",
+      expect: "The {kind, match} the owner was shown (a chat: its id; a Gmail thread: the sender's address); another sender found now is BAD_PARAMS and nothing changes",
+    },
+    defaults: {},
+    result: triageApproved,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "read_chat (the chat's newest inbound sender, and its check)",
+  }),
+  delete_triage_approval: define({
+    description: "Remove an approved person (approve_triage_person's approval.id): they are a new person again. Within SEND_TO_DELAY_MS (+60 s) of the approve it is its Undo (of every chat the person was approved from in that window): the waiting hand-off ends, a hand-off already made ends, and the chat's row is put back as it was (route) while no newer message came. Owner only.",
+    params: object({ id: triagePin.shape.id }),
+    paramDocs: { id: "The approval's id (approve_triage_person's approval.id)" },
+    defaults: {},
+    result: triageApprovalDeleted,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "none (the cloud room's triage store)",
   }),
   get_triage_trigger: define({
     description: "The message that made a chat suspicious (task #94, 2026-11-21: shown in the mark's note by default): who sent it, its words cut short, and when. Null when it is not known (a chat marked before 2026-11-21, or no longer suspicious) or no longer among the chat's latest messages. Reads the chat, so the computer must be online. Owner only.",
@@ -1988,7 +2250,7 @@ export const ACTIONS = {
   }),
   // Custom categories under Work (added 2026-11-19, protocol triage.ts).
   list_triage_categories: define({
-    description: "The owner's categories under Work (at most 6), each with its examples and how many chats it caught in the last 7 days. Owner only.",
+    description: "The owner's categories under Work (at most 12), each with its examples and how many chats it caught in the last 7 days. Owner only.",
     params: object({}),
     paramDocs: {},
     defaults: {},
@@ -2002,7 +2264,7 @@ export const ACTIONS = {
     beeper: "none (the cloud's triage store: sealed categories)",
   }),
   save_triage_category: define({
-    description: "Add a category under Work (no id; at most 6) or change one (its id; its version goes up by one): its name, what it is (the sentence the classifier gets), the criteria for yes and no, the example messages (each one read again and checked for instructions to an AI before its text is kept) and who handles it (an allowed agent, or null: the owner). Owner only.",
+    description: "Add a category under Work (no id; at most 12) or change one (its id; its version goes up by one): its name, what it is (the sentence the classifier gets), the criteria for yes and no, the example messages (each one read again and checked for instructions to an AI before its text is kept) and who handles it (an allowed agent, or null: the owner). Owner only.",
     params: triageCategorySave,
     paramDocs: {
       id: "The category to change (absent: a new one)",
@@ -2015,6 +2277,7 @@ export const ACTIONS = {
       enabled: "It is on (default: true for a new one, unchanged for a change)",
       version: "The version this change was made from (optional; the category at another one now: CONFLICT, nothing saved)",
       written: "Who wrote the sentence and criteria: hachi (Hachi's draft as it came) or you (absent: the same text keeps who wrote it, a changed one is the owner's). Hachi's background rewrite only changes text Hachi wrote",
+      to: "v2: who handles it: {kind: you}, {kind: hachi}, {kind: pup, pup} (both need Hachi in the plan) or {kind: agent, agentID, channel?}; handler is then set from it (absent: the helper follows handler)",
     },
     defaults: {},
     result: triageCategory,
@@ -2212,6 +2475,21 @@ export const ACTIONS = {
     streamed: false,
     timeoutMs: REQUEST_TIMEOUT_MS,
     rateLimitPerMinute: 60,
+    beeper: "none: the room keeps it",
+  }),
+  list_sent_by: define({
+    description:
+      "HAC-109 step 5: who of the workspace sent these messages of one chat through Hachi: for each one the room kept, the person (their id and name) and who wrote the words (person: they did; agent: an agent's draft, or an agent's send the person approved, sent as written). A message sent from the app itself, one from before HAC-109 step 5, or one the room no longer keeps is not in the answer. The room keeps no message id (a keyed hash of it) and no text. Owner only.",
+    params: object({ chatID, messageIDs: array(messageID, { min: 1, max: SENT_BY_ASK_MAX }) }),
+    paramDocs: { chatID: "The chat the messages are in", messageIDs: `The ids of messages the workspace sent there (isSender), at most ${SENT_BY_ASK_MAX}` },
+    defaults: {},
+    result: object({ items: array(sentBy, { max: SENT_BY_ASK_MAX }) }),
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
     beeper: "none: the room keeps it",
   }),
   open_chat: define({
@@ -2642,7 +2920,7 @@ export const ACTIONS = {
     description:
       "Find cards in the owner's Library (their archive: landlords, properties, leases, files and whatever kinds they keep). With no parameters: the map of the Library, {kinds: [{kind, count, fields, types}]}: which kinds of card there are and, where a definition says so, their fields and each field's type (types, in the order of fields); call it first so you never guess a kind, a field name or what a field takes. With query, kind or linkedTo: {results: [{id, kind, title, missing}], more} (more: true when there are more: ask again with offset). query: words that must all be in the card (any field, any case; not a meaning search: try other words if nothing matches). missing: how many of the kind's defined fields the card lacks. A kind's definition card (to change its fields) is found with kind: \"definition\"; no other search lists them. Files are two separate things: a card's attachments (files with links, found with kind: \"file\" and linkedTo, or in the card's linkedFrom) and Files, the owner's library of files kept on their own, at its top level or in a folder, one level deep. Folders are cards of kind folder, listed only with kind: \"folder\" (the answer also has filesIn: [{folder, count}], folder \"\" being the top level); kind: \"file\" with folder lists one folder's files.",
     params: object(vaultSearchParams),
-    paramDocs: { query: "Words that must all be in the card, in any field (at most 8 words count)", kind: "Only cards of this kind (e.g. property)", linkedTo: "Only cards that link to this card id", limit: "How many results, 1-50 (default 10)", offset: "Skip this many results first (the next page, when more was true)", withFields: "true: the answer has rows instead of results: each also with its fields, links ({id, kind, title}), linkedFrom (the cards that link to it, the same way; files left out) and updatedAt", folder: "With kind: \"file\" only: the files of Files in this folder (a folder card's id), or \"\" for those at the top level; a card's attachments are left out" },
+    paramDocs: { query: "Words that must all be in the card, in any field (at most 8 words count)", kind: "Only cards of this kind (e.g. property)", linkedTo: "Only cards that link to this card id", limit: "How many results, 1-50 (default 10)", offset: "Skip this many results first (the next page, when more was true)", withFields: "true: the answer has rows instead of results: each also with its fields, links ({id, kind, title}), linkedFrom (the cards that link to it, the same way; files left out) and updatedAt", withWho: "true, with withFields (HAC-109 step 5): each row says who changed its card last (changedBy: the person's id and name; agent: Hachi's agent wrote it for them), where that was kept", folder: "With kind: \"file\" only: the files of Files in this folder (a folder card's id), or \"\" for those at the top level; a card's attachments are left out" },
     defaults: {},
     result: vaultSearchResult,
     write: false,
@@ -2750,12 +3028,13 @@ export const ACTIONS = {
   // where the cloud's switch is on (dev); elsewhere every one answers as an action that does not exist.
 
   list_hachi_artifacts: define({
-    description: "The artifacts made in one of the owner's chats with Hachi, newest changed first, and which turn of that chat made which version (turns). Without pup and session: Hachi Main's chat. Owner only.",
+    description: "The artifacts made in one of the owner's chats with Hachi, newest changed first, and which turn of that chat made which version (turns). Without pup and session: the caller's own Hachi Main's chat (HAC #363: each person's is their own). Owner only.",
     // Task #223: `generation` asks for each item's `current`; a page that does not ask (an older one) gets the step-1 shape.
     // Task #305: `page` the same way: only a list asked with it may say viewer "html" (a Page), and only while the cloud's
     // HTML_ARTIFACTS_ON is on; an older page, which does not know "html", gets "other" as before.
-    params: object({ generation: optional(literal(true)), page: optional(literal(true)), ...hachiChatAt }),
-    paramDocs: { generation: "true: each item says whether the chat's current generation made it (current)", page: "true: an item whose latest version is a Page (an index.html page) says viewer html", ...HACHI_CHAT_AT_DOCS },
+    // HAC-109 step 5: `who` the same way: each item says who asked for it (for), where the room kept that.
+    params: object({ generation: optional(literal(true)), page: optional(literal(true)), who: optional(literal(true)), ...hachiChatAt }),
+    paramDocs: { generation: "true: each item says whether the chat's current generation made it (current)", page: "true: an item whose latest version is a Page (an index.html page) says viewer html", who: "true (HAC-109 step 5): each item says the person who asked for it (for: their id and name), where that was kept", ...HACHI_CHAT_AT_DOCS },
     defaults: {},
     result: listHachiArtifactsResult,
     write: false,
@@ -2946,7 +3225,7 @@ export const ACTIONS = {
   }),
   // --- Context (task #223, protocol hachi-context.ts) --- what Hachi's own agent read in the owner's chat with it.
   list_hachi_context: define({
-    description: "What Hachi's own agent read in one of the owner's chats with it (task #223): the Library cards and files it opened and the chats it read, newest first, at most 500, each with the turn (requestId) that read it last. A card comes as it is now (card: null when it is no longer in the Library; none without the Library); a chat comes as its id alone. Without pup and session: Hachi Main's chat. Owner only.",
+    description: "What Hachi's own agent read in one of the owner's chats with it (task #223): the Library cards and files it opened and the chats it read, newest first, at most 500, each with the turn (requestId) that read it last. A card comes as it is now (card: null when it is no longer in the Library; none without the Library); a chat comes as its id alone. Without pup and session: the caller's own Hachi Main's chat (HAC #363: each person's is their own). Owner only.",
     params: object({ ...hachiChatAt }),
     paramDocs: { ...HACHI_CHAT_AT_DOCS },
     defaults: {},
@@ -2959,6 +3238,36 @@ export const ACTIONS = {
     timeoutMs: REQUEST_TIMEOUT_MS,
     rateLimitPerMinute: 60,
     beeper: "none (the cloud's Context list)",
+  }),
+  // Task #344 (Apple 5.1.2(i)): the workspace Owner's answer to "Allow Hachi to use AI?" (ai-consent.ts).
+  get_ai_consent: define({
+    description: "Whether Hachi may send this workspace's data to AI services (task #344): the Owner's answer (consent: allowed, version, at, by; null: not asked yet), the version asked about now, and whether the caller is the Owner (only the Owner is asked). Until it is allowed, sorting, Hachi's own agent, the titles Hachi writes and voice typing are refused. Owner and Members.",
+    params: object({}),
+    paramDocs: {},
+    defaults: {},
+    result: aiConsentView,
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "none: the room keeps it",
+  }),
+  set_ai_consent: define({
+    description: "The Owner allows Hachi to use AI services, or not (task #344). Not allowed: sorting and Hachi's own agent are turned off (nothing is deleted); allowed again, they stay off until turned on. Owner only.",
+    params: aiConsentSet,
+    paramDocs: { allowed: "true: Hachi may send this workspace's data to the AI services named; false: it may not" },
+    defaults: {},
+    result: aiConsentView,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitPerMinute: 20,
+    beeper: "none: the room keeps it (not allowed: set_triage_settings and set_hachi_agent off)",
   }),
   get_media: define({
     description: "Download an image or file from a message (attachment url or chat avatarURL; email attachments too).",

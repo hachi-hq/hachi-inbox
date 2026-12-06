@@ -8,6 +8,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var statusItem: NSStatusItem!
   private var window: StatusWindowController!
   private var updater: SPUStandardUpdaterController?
+  private let updaterDelegate = QuietUpdates()
   private var stopped = false
   private var lastShownStatus: InboxStatus?
   /// Test aid: `open <app> --args --snapshot-dir <dir>` writes the window to <dir> at each new state (README.md).
@@ -66,8 +67,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     statusItem.menu = menu
 
     // Sparkle: SUFeedURL and SUPublicEDKey are in Info.plist (build.sh). No feed set (a local test build): no updater.
+    // Updates download and install by themselves (SUAutomaticallyUpdate, task #352): see QuietUpdates.
     if let feed = Bundle.main.object(forInfoDictionaryKey: "SUFeedURL") as? String, !feed.isEmpty {
-      updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: nil, userDriverDelegate: nil)
+      updater = SPUStandardUpdaterController(startingUpdater: true, updaterDelegate: updaterDelegate, userDriverDelegate: nil)
     }
 
     signal(SIGTERM, SIG_IGN)
@@ -184,19 +186,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
   // MARK: menu bar
 
+  /// Resources/MenuBarIcon.png (and @2x): Hachi's face as 18 by 18 points, the size of a menu bar icon.
+  private static let face: NSImage? = {
+    guard let image = NSImage(named: "MenuBarIcon") else { return nil }
+    image.size = NSSize(width: 18, height: 18)
+    image.accessibilityDescription = L.appName
+    return image
+  }()
+
   private func statusChanged() {
     guard let button = statusItem?.button else { return }
-    let symbol: String
-    switch model.status {
-    case .starting, .waitingForCode: symbol = "tray"
-    case .waitingToLink: symbol = "tray.and.arrow.down"
-    case let .linked(connected): symbol = connected ? "tray.full" : "tray"
-    case .failed: symbol = "exclamationmark.triangle"
-    }
     let name = L.appName
-    let image = NSImage(systemSymbolName: symbol, accessibilityDescription: name)
+    // Hachi's face (Resources/MenuBarIcon.png, a template image: macOS colours it for the menu bar), dimmed until the
+    // inbox is linked and connected; a warning sign while it keeps stopping. Without the picture (swift run): a tray.
+    let image: NSImage?
+    let dimmed: Bool
+    switch model.status {
+    case .failed:
+      image = NSImage(systemSymbolName: "exclamationmark.triangle", accessibilityDescription: name)
+      dimmed = false
+    case let .linked(connected):
+      image = Self.face ?? NSImage(systemSymbolName: "tray.full", accessibilityDescription: name)
+      dimmed = !connected
+    case .starting, .waitingForCode, .waitingToLink:
+      image = Self.face ?? NSImage(systemSymbolName: "tray", accessibilityDescription: name)
+      dimmed = true
+    }
     image?.isTemplate = true
     button.image = image
+    button.appearsDisabled = dimmed
     button.toolTip = "\(name): \(StatusView.statusLine(model.status, host: model.settings.cloudHost))"
     // A new code, or a new error: show the window so that it is seen.
     if model.status != lastShownStatus {
@@ -279,4 +297,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @objc private func showLogs() { model.showLogs() }
   @objc private func toggleLogin() { model.setStartsAtLogin(!model.startsAtLogin) }
   @objc private func quit() { NSApp.terminate(nil) }
+}
+
+
+/// Sparkle installs a quietly downloaded update when the app quits. This one lives in the menu bar and rarely quits, so
+/// it installs it at once instead: the app quits (stopping the inbox as Quit does), the update goes in and the app opens
+/// again, so the inbox is away for a few seconds.
+final class QuietUpdates: NSObject, SPUUpdaterDelegate {
+  func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+    immediateInstallHandler()
+    return true
+  }
 }
