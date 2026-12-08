@@ -135,7 +135,11 @@ var clientHTTPCloudflareCookieNames = []string{"__cf_bm", "cf_clearance", "_cfuv
 // hands back Set-Cookie only for cookies that request changed (BrowserRequest.swift XCookies.changed). Without them
 // LoadMessagesPage fails ("failed to retrieve and set 'guest_id' cookie"): every X sign-in through the iPhone, 2026-12-07.
 // They are X's, not Cloudflare's, and not bound to the phone: they stay in the session as a desktop login's would.
-var clientHTTPSessionCookieNames = []string{"guest_id", "guest_id_ads", "guest_id_marketing", "personalization_id"}
+// Task:401 (2026-12-08, a team member's prod re-test on Mac 0.3.3): and `twid`, X's own cookie that names the
+// signed-in account (u%3D<id>). The client reads the account's ID from it alone (twittermeow GetCurrentUserID); without it
+// the login loaded the messages page, found no user ID ("current user ID is empty") and asked the phone for fresh cookies,
+// which never came. Kept in the session like the rest.
+var clientHTTPSessionCookieNames = []string{"guest_id", "guest_id_ads", "guest_id_marketing", "personalization_id", "twid"}
 
 type browserHeaderField struct {
 	ID         string

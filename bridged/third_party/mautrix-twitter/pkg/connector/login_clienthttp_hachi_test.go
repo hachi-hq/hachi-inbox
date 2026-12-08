@@ -61,7 +61,7 @@ func TestHachiCookieStepAsksForTheSheetsBrowser(t *testing.T) {
 			t.Fatalf("field %+v", f)
 		}
 	}
-	if strings.Join(ids, ",") != "ct0,auth_token,__cf_bm,cf_clearance,_cfuvid,guest_id,guest_id_ads,guest_id_marketing,personalization_id" {
+	if strings.Join(ids, ",") != "ct0,auth_token,__cf_bm,cf_clearance,_cfuvid,guest_id,guest_id_ads,guest_id_marketing,personalization_id,twid" {
 		t.Fatalf("fields: %v", ids)
 	}
 }

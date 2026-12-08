@@ -104,6 +104,8 @@ export const answerText = text({ min: 1, max: ANSWER_MAX_LENGTH });
  * part; a part as kept says it (true), for a page to read.
  */
 export const QUESTION_PARTS_MAX = 6;
+/** A step's detail, at most (agent/src/steps.ts STEP_DETAIL_MAX says the same). */
+export const STEP_DETAIL_MAX = 120;
 export const QUESTION_PART_MAX_LENGTH = 200;
 /** The most the owner's answer to one part says: QUESTION_PARTS_MAX of them, as numbered lines, fit in one answer (ANSWER_MAX_LENGTH). */
 export const ANSWER_PART_MAX_LENGTH = 300;
@@ -134,8 +136,22 @@ export const storyEvent = object({
   open: optional(boolean()),
   parts: optional(array(questionPart, { min: 2, max: QUESTION_PARTS_MAX })),
   answers: optional(array(answerPartText, { min: 2, max: QUESTION_PARTS_MAX })),
+  /**
+   * Task:#11 (2026-12-07: "show more of the tool calls, live"): a step of Hachi's own agent, what it
+   * was about in a few words (the site of a page it read, the words it searched, the file it read). Only on a step's line
+   * (a note the cloud wrote), and only for a page that asks (list_request_stories {details: true}).
+   */
+  detail: optional(text({ min: 1, max: STEP_DETAIL_MAX })),
 });
 export type StoryEvent = Infer<typeof storyEvent>;
+/** The events as a page from before the details reads them: no `detail`. */
+export function plainDetails(events: readonly StoryEvent[]): StoryEvent[] {
+  return events.map((e) => {
+    if (e.detail === undefined) return e;
+    const { detail: _detail, ...rest } = e;
+    return rest;
+  });
+}
 
 /** A request's story as the owner's page reads it: its key, the chat, and its events, oldest first. */
 /**

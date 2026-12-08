@@ -2,7 +2,7 @@
 // (Browser Use Cloud shared owner profile) so Hachi Main and every Pup stay signed in across runs.
 // Generic `web_apps` schema underneath so adding more presets or custom URLs later is a config entry;
 // v1 exposes preset IDs only (starting with SingleKey) and the server resolves loginUrl/host from this list.
-import { array, boolean, enumOf, isoDateTime, nullable, object, optional, refine, string, text, type Infer } from "./schema.ts";
+import { array, boolean, enumOf, integer, isoDateTime, nullable, number, object, optional, refine, string, text, type Infer } from "./schema.ts";
 import { hachiBrowserLiveURL } from "./textutil.ts";
 
 /** Stable preset IDs (additive only). */
@@ -74,8 +74,12 @@ export type WebAppFinishResult = Infer<typeof webAppFinishResult>;
 // (the agent Worker's own list, never the agent's), the window also closes by itself on a definite result. Done never
 // stops the browser: Hachi reads the page and decides whether it worked.
 
-/** card ops: read it (and, on a tested page, check whether the step is done), the owner is done, or skips it. */
-export const HACHI_HANDOFF_OPS = ["status", "done", "skip"] as const;
+/**
+ * card ops: read it (and, on a tested page, check whether the step is done), the owner is done, or skips it. `preview`
+ * (the product owner's feedback on task #368, 2026-12-07): read it with a small picture of the page as it is now
+ * (hachiHandoffPreview), for the card while it waits; it changes nothing.
+ */
+export const HACHI_HANDOFF_OPS = ["status", "done", "skip", "preview"] as const;
 export type HachiHandoffOp = (typeof HACHI_HANDOFF_OPS)[number];
 /** The agent Worker's own op too: the cloud says the question is over (answered from an old app, replaced, request ended). */
 export const HACHI_HANDOFF_WORKER_OPS = [...HACHI_HANDOFF_OPS, "release"] as const;
@@ -93,6 +97,33 @@ export const HACHI_HANDOFF_ANSWERS = { done: "Done", skipped: "Skipped", timeout
 /** An app from before the card: its two choices (the first is Done). */
 export const HANDOFF_CHOICES = ["Done", "Skip"] as const;
 
+/** The preview's picture at most (its JPEG's bytes): a bigger one is left out (image null), never cut. */
+export const HACHI_HANDOFF_PREVIEW_MAX_BYTES = 200_000;
+export const HACHI_HANDOFF_PREVIEW_PREFIX = "data:image/jpeg;base64,";
+/** The preview's picture as a data: URL at most: HACHI_HANDOFF_PREVIEW_MAX_BYTES in base64, with its prefix. */
+export const HACHI_HANDOFF_PREVIEW_MAX = HACHI_HANDOFF_PREVIEW_PREFIX.length + Math.ceil(HACHI_HANDOFF_PREVIEW_MAX_BYTES / 3) * 4;
+/** A place on the page in its CSS pixels (a field scrolled above the window is above 0). */
+const pagePx = number({ min: -1_000_000, max: 1_000_000 });
+
+/**
+ * The product owner's feedback on task #368 (2026-12-07): the card showed nothing of the page, and the window was black
+ * for a few seconds while the live view connected. This is what Hachi's browser shows now: on the card (op preview, about
+ * every 3 seconds while it waits and the page is in sight), and in the window until its live view is drawn. Taken over
+ * the browser's own connection when asked, only while the hand-off waits, for the owner of its request only (as status);
+ * never kept and never written to a log: it may show personal details.
+ */
+export const hachiHandoffPreview = object({
+  /** The page's visible part, a small JPEG (about 640 pixels wide); null when it could not be taken or was too big. */
+  image: nullable(string({ min: HACHI_HANDOFF_PREVIEW_PREFIX.length + 4, max: HACHI_HANDOFF_PREVIEW_MAX, pattern: /^data:image\/jpeg;base64,[A-Za-z0-9+/]+={0,2}$/ })),
+  /** When it was taken. */
+  at: isoDateTime(),
+  /** The picture code's field on the page (else its picture), in CSS pixels from the window's top left; null: none. */
+  box: nullable(object({ x: pagePx, y: pagePx, w: number({ min: 0, max: 1_000_000 }), h: number({ min: 0, max: 1_000_000 }) })),
+  /** The window's size in CSS pixels; the picture is all of it, so the box is drawn at box / viewport of the picture. */
+  viewport: nullable(object({ w: integer({ min: 1, max: 100_000 }), h: integer({ min: 1, max: 100_000 }) })),
+});
+export type HachiHandoffPreview = Infer<typeof hachiHandoffPreview>;
+
 export const hachiHandoffView = object({
   requestId: string({ min: 8, max: 64, pattern: /^(?:drq|dlg|hch)_[A-Za-z0-9_-]+$/ }),
   questionId: string({ min: 12, max: 40, pattern: /^qst_hb_[A-Za-z0-9_-]+$/ }),
@@ -104,5 +135,7 @@ export const hachiHandoffView = object({
   deadline: isoDateTime(),
   /** A page we tested: the window closes by itself when the step is done (Done still works). */
   auto: boolean(),
+  /** op preview only, while it waits: what the browser shows now. */
+  preview: optional(hachiHandoffPreview),
 });
 export type HachiHandoffView = Infer<typeof hachiHandoffView>;

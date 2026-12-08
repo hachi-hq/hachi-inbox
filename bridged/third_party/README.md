@@ -34,6 +34,9 @@ of the version named below (tests and testdata dropped) plus the patch listed, s
   (`BrowserRequest.swift` `XCookies.changed`) hands back Set-Cookie only for cookies that request changed: without
   them `LoadMessagesPage` failed with "failed to retrieve and set 'guest_id' cookie" on every iPhone X sign-in. They are
   X's own and kept in the session like a desktop login's. Test: `TestHachiClientHTTPGuestIDFromTheSheet`.
+  Patch (task:401, 2026-12-08): `twid` too (X's cookie naming the signed-in account, from which the
+  client reads its user ID); without it the login loaded the messages page, found no user ID and asked the phone for
+  fresh cookies that never came. Test: the field list in `TestHachiCookieStepAsksForTheSheetsBrowser`.
 - `mautrix-linkedin`: go.mau.fi/mautrix-linkedin v0.2609.1-0.20261112022632-5d70ff4e47b2. Patches:
   `pkg/linkedingo/login_hydration_quotes.go` (new) + `login_sdui.go` read LinkedIn's login page rehydration chunks
   written as single-quoted JavaScript strings as well as JSON strings. On 2026-11-21 about 7 of 10 loads of
