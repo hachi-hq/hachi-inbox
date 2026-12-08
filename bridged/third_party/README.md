@@ -28,6 +28,12 @@ of the version named below (tests and testdata dropped) plus the patch listed, s
   metadata are as before. A password sign-in (its own captured webview headers) and a web sign-in are unchanged.
   Helpers: `twittermeow` `Client.ClearBrowserHeaders` (`headers.go`), `Client.DeleteCookies` (`client.go`),
   `cookies.Cookies.Delete`. Test: `pkg/connector/login_clienthttp_hachi_test.go`. Keep this on an upgrade.
+  Patch (task:17, 2026-12-07): that cookies step also asks for X's guest cookies (`guest_id`,
+  `guest_id_ads`, `guest_id_marketing`, `personalization_id`, optional; `clientHTTPSessionCookieNames`). The sheet set
+  them when it opened X's login page, so the phone's GET /messages does not set them again, and the app's browser path
+  (`BrowserRequest.swift` `XCookies.changed`) hands back Set-Cookie only for cookies that request changed: without
+  them `LoadMessagesPage` failed with "failed to retrieve and set 'guest_id' cookie" on every iPhone X sign-in. They are
+  X's own and kept in the session like a desktop login's. Test: `TestHachiClientHTTPGuestIDFromTheSheet`.
 - `mautrix-linkedin`: go.mau.fi/mautrix-linkedin v0.2609.1-0.20261112022632-5d70ff4e47b2. Patches:
   `pkg/linkedingo/login_hydration_quotes.go` (new) + `login_sdui.go` read LinkedIn's login page rehydration chunks
   written as single-quoted JavaScript strings as well as JSON strings. On 2026-11-21 about 7 of 10 loads of

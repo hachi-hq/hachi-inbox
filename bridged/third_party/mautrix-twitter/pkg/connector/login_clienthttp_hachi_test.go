@@ -56,12 +56,12 @@ func TestHachiCookieStepAsksForTheSheetsBrowser(t *testing.T) {
 	var ids []string
 	for _, f := range p.Fields {
 		ids = append(ids, f.ID)
-		cf := slices.Contains(clientHTTPCloudflareCookieNames, f.ID)
-		if f.Required == cf || len(f.Sources) != 1 || f.Sources[0].Type != bridgev2.LoginCookieTypeCookie || f.Sources[0].Name != f.ID {
+		required := f.ID == "ct0" || f.ID == "auth_token"
+		if f.Required != required || len(f.Sources) != 1 || f.Sources[0].Type != bridgev2.LoginCookieTypeCookie || f.Sources[0].Name != f.ID {
 			t.Fatalf("field %+v", f)
 		}
 	}
-	if strings.Join(ids, ",") != "ct0,auth_token,__cf_bm,cf_clearance,_cfuvid" {
+	if strings.Join(ids, ",") != "ct0,auth_token,__cf_bm,cf_clearance,_cfuvid,guest_id,guest_id_ads,guest_id_marketing,personalization_id" {
 		t.Fatalf("fields: %v", ids)
 	}
 }
@@ -177,5 +177,33 @@ func TestHachiWithoutCookies(t *testing.T) {
 		if got := withoutCookies(in, clientHTTPCloudflareCookieNames); got != want {
 			t.Errorf("withoutCookies(%q) = %q, want %q", in, got, want)
 		}
+	}
+}
+
+// Task:17 (2026-12-07): the phone's GET /messages answers without Set-Cookie: guest_id (the sheet had
+// it already, and the app's browser path hands back only cookies that request changed). The guest_id the sheet gave
+// with the login is enough; without it the login fails at the messages page, as it did for every iPhone X sign-in.
+func TestHachiClientHTTPGuestIDFromTheSheet(t *testing.T) {
+	submit := func(cookies map[string]string) error {
+		transport := hachiRoundTripper(func(r *http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: http.StatusOK, Header: http.Header{"Content-Type": {"text/html"}}, Body: io.NopCloser(strings.NewReader("<html></html>")), Request: r}, nil
+		})
+		login := &TwitterLogin{User: &bridgev2.User{Log: zerolog.Nop()}, useCookieLogin: true}
+		if _, err := login.StartWithParams(context.Background(), bridgev2.LoginStartParams{HTTP: transport}); err != nil {
+			t.Fatal(err)
+		}
+		_, err := login.SubmitCookies(context.Background(), cookies)
+		return err
+	}
+	base := map[string]string{"ct0": "csrf1", "auth_token": "tok2", "__cf_bm": "bm3", "cf_clearance": "cl4"}
+	if err := submit(base); err == nil || !strings.Contains(err.Error(), "guest_id") {
+		t.Fatalf("without the sheet's guest_id: want the guest_id error, got %v", err)
+	}
+	with := map[string]string{"guest_id": "v1%3A1", "guest_id_ads": "v1%3A1", "guest_id_marketing": "v1%3A1", "personalization_id": "\"v1_x\""}
+	for k, v := range base {
+		with[k] = v
+	}
+	if err := submit(with); err != nil && strings.Contains(err.Error(), "guest_id") {
+		t.Fatalf("with the sheet's guest_id: still %v", err)
 	}
 }

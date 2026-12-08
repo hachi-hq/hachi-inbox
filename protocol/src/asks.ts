@@ -28,7 +28,13 @@
 // Ask agent again (2026-11-20): after the owner replied and the chat moved on, the header's Ask agent again brings
 // an agent back to it, any time, with an optional note. It is an ask like any other (ask_agent); the form starts on the
 // agent that last worked on the chat (chat_last_agent), and a Raft agent is told its earlier task there (askNext
-// `earlier`) so that it goes on in that task rather than create a new one. Dynamic delegation is not changed by it.
+// `earlier`), as a fact: report_delegation with that task links the ask to it. Dynamic delegation is not changed by it.
+//
+// Tools, not instructions (2026-12-07, task #382): what an agent is told about an ask (askEventSummary, askNext)
+// says what each tool does and what the owner sees, never rules ("never send": sending waits for the owner's approval
+// anyway), coaching ("when in doubt, draft") or how to open a Raft task (raft task create). The agent picks: a draft,
+// an answer, a task, several, or "handled" (submit_draft / submit_result with only a note: nothing more is needed, the
+// chat leaves Needs you).
 import { isoDateTime, nullable, object, optional, parse, string, type Infer } from "./schema.ts";
 import { MAX_DRAFT_INSTRUCTION_LENGTH, RAFT_EVENT_SUMMARY_MAX, draftRequestID, openRequestCommand, ownerLabelForEvent, raftAgentID, type DraftMeta } from "./drafts.ts";
 import { delegationRequestID, delegationTask, type DelegationMeta } from "./delegations.ts";
@@ -115,55 +121,60 @@ export function shownAskDraft<D extends Pick<DraftMeta, "requestId" | "status">>
 export const taskReportID = string({ min: 8, max: 64, pattern: /^(?:dlg|drq)_[A-Za-z0-9_-]+$/, format: "task-report-id" });
 
 /**
- * The Raft agent event's summary for an ask: who asked, the request id and how to go on (the agent
- * sees this line), never the chat, the instruction or any chat text.
+ * The Raft agent event's summary for an ask: who asked, the request id and the command that opens it
+ * (the agent sees this line), never the chat, the instruction or any chat text.
  */
-export function askEventSummary(ownerName: string | null, requestId: string, service?: string): string {
+export function askEventSummary(ownerName: string | null, requestId: string, service?: string, auto?: boolean): string {
   if (!parse(draftRequestID, requestId).ok) throw new Error("invalid draft request id");
   const who = ownerLabelForEvent(ownerName);
+  // Task #382 review (2026-12-07): an automatic one is Hachi's hand-off (dynamic delegation), not the owner's ask.
+  const what = auto ? `${who}'s Hachi handed you a chat` : `${who} asks you something about a chat`;
   // Task #295 (HAC-91): the request id first (Raft's inbox list shows about 80 characters).
-  const s = `HACHI ${requestId}: ${who} asks you something about a chat. Open it now: \`${openRequestCommand(service, "get_draft_request", requestId)}\`. It carries the chat and says what to do: submit_draft a reply, or take it on as a Raft task and report_delegation, or both. Never send.`;
+  const s = `HACHI ${requestId}: ${what}. Open it now: \`${openRequestCommand(service, "get_draft_request", requestId)}\`. It carries the chat, the owner's words and what each tool does.`;
   return s.slice(0, RAFT_EVENT_SUMMARY_MAX);
 }
 
 /**
- * What an agent that reads an ask is told (get_request's `next`, get_draft_request's `next`): what the
- * owner left to it, what a draft is for, what a task is for, and how to hand each back. `own`: an
- * agent connected over MCP (it works in its own app); otherwise one of the Raft server's (a Raft
- * task, in `channel` when the owner's last task had one).
+ * What an agent that reads an ask is told (get_request's `next`, get_draft_request's `next`): that the
+ * instruction is the owner's, where the chat is, then what each tool does and what the owner sees of it
+ * (2026-12-07, task #382: tools, not rules or coaching; the agent decides). `own`: an agent
+ * connected over MCP (it works in its own app); otherwise one of the Raft server's (a Raft task, in
+ * `channel` when the owner's last task had one; how to open one is the agent's own business).
  */
-export function askNext(o: { own: boolean; channel?: string | null; lines?: boolean; earlier?: { number: number; channel: string } | null }): string {
-  const lead = "The owner asks you this about the chat and leaves the how to you.";
+export function askNext(o: { own: boolean; channel?: string | null; channelFrom?: "helper" | "last"; auto?: boolean; lines?: boolean; earlier?: { number: number; channel: string } | null }): string {
+  // Task #382 review (2026-12-07): an automatic ask is Hachi's hand-off; the owner has not seen the chat for it.
+  const lead = o.auto ? "Hachi handed you this chat on its own (dynamic delegation): the owner has not seen the new message yet, and Hachi shows them that you have it. instruction is Hachi's note, not the owner's words." : "The owner asks you this (instruction) about the chat.";
   // Task #45: the request carries the chat's latest messages (conversation), so the agent decides from this one answer.
   const read = o.lines
-    ? `The chat's latest messages are in conversation (oldest first; read_chat ${o.own ? "(chatID)" : "{chatID}"} only for older ones; open a picture only when the answer depends on it). Decide from them.`
-    : null;
-  const doubt = "When in doubt, draft.";
+    ? `The chat's latest messages are in conversation (oldest first); read_chat ${o.own ? "(chatID)" : "{chatID}"} has older ones.`
+    : `read_chat ${o.own ? "(chatID)" : "{chatID}"} has the conversation.`;
+  const voice = "in the owner's voice (voice: how they write, with their own messages) and the chat's language";
   if (o.own)
     return [
       lead,
-      read ?? "Read the conversation with read_chat (chatID), then decide.",
-      "If a message the owner could send answers it (a reply, an answer, a follow-up, a rewording), draft it: call submit_result with this requestId and the text, the way voice says (how the owner writes, with their own messages), in the chat's language.",
-      "When the owner asked you something (a question, a check), give your answer for them in submit_result's answer: it shows at the top of the chat's card, for them only, never sent. Add text only when a message should go to the other side.",
-      "If it needs work outside the chat (research, a booking, a document, a fix: anything that takes time or other tools), take it on as a task in your own workspace: call report_task with this requestId and status working now (a short note on your plan), then done with a short note on the outcome, or failed and why.",
-      "Do both when both help, the draft before your last report_task: a reply that holds the other side while you work, or the reply that carries what you found.",
-      doubt,
-      "Never send anything yourself: the owner sees your draft and your task's status in Hachi and decides.",
+      read,
+      "The tools:",
+      `submit_result {requestId, text}: a reply ${voice}; the owner sees it and decides whether to send it.`,
+      "submit_result {requestId, answer}: for the owner only, shown at the top of the chat's card, never sent (text and answer may go together).",
+      "report_task {requestId, status: working, done or failed, note}: work in your own workspace; Hachi shows its status and note on the chat.",
+      "submit_result {requestId, note} with no text and no answer: handled, nothing more is needed; the note shows on the chat.",
+      "ask_owner: a question the owner answers in Hachi.",
     ].join(" ");
-  const where = o.channel ? `in ${o.channel} (where the owner's last task went) unless another channel of yours fits better` : "in a channel of yours that fits";
-  // Ask agent again: the chat's earlier task of this agent goes on, as dynamic delegation's does (delegations.ts delegationNext).
+  // Ask agent again: the chat's earlier task of this agent, as a fact (as dynamic delegation's, delegations.ts delegationNext).
   const earlier = o.earlier
-    ? `This chat already has your task #${o.earlier.number} in ${o.earlier.channel}. If this carries on with it, do not create a new task: report_delegation {requestId, task: {number: ${o.earlier.number}, channel: "${o.earlier.channel}"}} and go on in that task.`
+    ? `This chat already has your task #${o.earlier.number} in ${o.earlier.channel} from an earlier message: report_delegation {requestId, task: {number: ${o.earlier.number}, channel: "${o.earlier.channel}"}} links this ask to it.`
     : null;
+  // Task #382 review: the channel's source said as it is (the helper's setting, or where the owner's last task went).
+  const last = !o.channel ? "" : o.channelFrom === "helper" ? ` Hachi's routing for this chat names ${o.channel}.` : ` The owner's last task went to ${o.channel}.`;
   return [
     lead,
-    read ?? "Read the conversation with read_chat {chatID}, then decide.",
+    read,
     ...(earlier ? [earlier] : []),
-    "If a message the owner could send answers it (a reply, an answer, a follow-up, a rewording), draft it: submit_draft {requestId, text}, the way voice says (how the owner writes, with their own messages), in the chat's language.",
-    "When the owner asked you something (a question, a check), give your answer for them in submit_draft's answer: it shows at the top of the chat's card, for them only, never sent. Add text only when a message should go to the other side.",
-    `If it needs work outside the chat, take it on as a Raft task: create and claim it ${where} (raft task create --target "#channel" --title "..." --description "..." --assignee @you), then report_delegation {requestId: this request's id, task: {number, channel}}; if you cannot create it, report_delegation {requestId, error} with a short reason.`,
-    "Do both when both help, the draft first.",
-    doubt,
-    "Never send anything in the chat yourself.",
+    "The tools:",
+    `submit_draft {requestId, text}: a reply ${voice}; the owner sees it and decides whether to send it.`,
+    "submit_draft {requestId, answer}: for the owner only, shown at the top of the chat's card, never sent (text and answer may go together).",
+    `report_delegation {requestId, task: {number, channel}}: a Raft task you opened for it; Hachi shows it on the chat.${last} report_delegation {requestId, error}: you could not open the Raft task; the owner sees it as failed with your reason.`,
+    "submit_draft {requestId, note} with no text and no answer: handled, nothing more is needed; the note shows on the chat.",
+    "report_progress {requestId, note}: what you are doing, shown on the chat (each note restarts the ask's 30 minutes; done: true with no task: handled). ask_owner: a question the owner answers in Hachi.",
   ].join(" ");
 }

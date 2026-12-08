@@ -130,6 +130,13 @@ const clientHTTPLoginUserAgent = "Mozilla/5.0 (iPhone; CPU iPhone OS 18_6 like M
 
 var clientHTTPCloudflareCookieNames = []string{"__cf_bm", "cf_clearance", "_cfuvid"}
 
+// Hachi patch (task:17): x.com's own guest cookies, asked of the sheet too (optional). The sheet set
+// them when it opened X's login page, so the phone's GET /messages does not set them again, and the app's browser path
+// hands back Set-Cookie only for cookies that request changed (BrowserRequest.swift XCookies.changed). Without them
+// LoadMessagesPage fails ("failed to retrieve and set 'guest_id' cookie"): every X sign-in through the iPhone, 2026-12-07.
+// They are X's, not Cloudflare's, and not bound to the phone: they stay in the session as a desktop login's would.
+var clientHTTPSessionCookieNames = []string{"guest_id", "guest_id_ads", "guest_id_marketing", "personalization_id"}
+
 type browserHeaderField struct {
 	ID         string
 	HeaderName string
@@ -518,7 +525,7 @@ func (t *TwitterLogin) start(_ context.Context) (*bridgev2.LoginStep, error) {
 	}
 	if t.loginHTTPTransport != nil {
 		step.CookiesParams.UserAgent = clientHTTPLoginUserAgent
-		for _, name := range clientHTTPCloudflareCookieNames {
+		for _, name := range append(slices.Clone(clientHTTPCloudflareCookieNames), clientHTTPSessionCookieNames...) {
 			step.CookiesParams.Fields = append(step.CookiesParams.Fields, bridgev2.LoginCookieField{
 				ID:      name,
 				Sources: []bridgev2.LoginCookieFieldSource{{Type: bridgev2.LoginCookieTypeCookie, Name: name}},

@@ -55,7 +55,7 @@ import {
 } from "./model.ts";
 import { errorBody } from "./error-schema.ts";
 import { planKeepParams, planLimitsView } from "./plans.ts";
-import { HACHI_CHAT_AT_DOCS, HACHI_CHAT_FILES_MAX, HACHI_CHAT_WITH_WHO_DOC, HACHI_CHAT_FILE_MAX_BYTES, HACHI_CHAT_IMAGE_SIDE_MAX, HACHI_CHAT_SENDS_PER_MINUTE, HACHI_CHAT_WITH_BIG_FILES_DOC, HACHI_CHAT_WITH_DIMS_DOC, HACHI_CHAT_WITH_PEOPLE_DOC, HACHI_CHAT_WITH_FILES_DOC, HACHI_CHAT_WITH_LONG_DOC, HACHI_SESSIONS_ALL_DOC, MAX_HACHI_SESSIONS_PER_PUP, MAX_PUPS, hachiChatAt, hachiChatPerson, hachiChatRequestID, hachiChatFileDims, hachiChatTextOrNone, hachiChatView, hachiPupView, hachiSessionID, hachiSessionTitle, hachiSessionView, pupFilePath, pupFilesList, pupID, pupInstructions, pupName, avatarCode, avatarCodeOrNone } from "./hachi-chat.ts";
+import { HACHI_CHAT_AT_DOCS, HACHI_CHAT_FILES_MAX, HACHI_CHAT_WITH_WHO_DOC, HACHI_CHAT_FILE_MAX_BYTES, HACHI_CHAT_IMAGE_SIDE_MAX, HACHI_CHAT_SENDS_PER_MINUTE, HACHI_CHAT_WITH_BIG_FILES_DOC, HACHI_CHAT_WITH_DIMS_DOC, HACHI_CHAT_WITH_PEOPLE_DOC, HACHI_CHAT_WITH_FILES_DOC, HACHI_CHAT_WITH_LONG_DOC, HACHI_SESSIONS_ALL_DOC, MAX_HACHI_SESSIONS_PER_PUP, MAX_PUPS, hachiChatAt, hachiChatPerson, hachiChatRequestID, hachiChatFileDims, hachiChatTextOrNone, hachiChatView, hachiPupView, hachiSessionID, hachiSessionTitle, hachiSessionView, pupFilePath, pupFilesList, pupConfig, pupID, pupInstructions, pupName, avatarCode, avatarCodeOrNone } from "./hachi-chat.ts";
 import { oauthToken } from "./gmail.ts";
 import { MAX_SNOOZES, snoozeItem } from "./snooze.ts";
 import {
@@ -1334,6 +1334,22 @@ export const ACTIONS = {
     streamed: false,
     timeoutMs: REQUEST_TIMEOUT_MS,
     rateLimitPerMinute: 60,
+    beeper: "none: Hachi's agent",
+  }),
+
+  get_pup_config: define({
+    description: "What a chat turn of one pup really gets (Pup Tests), read only, made by the same code a run uses: its whole system prompt (with its Memory as a turn starting now reads it, and the instructions the owner wrote for it), the built-in skills (each with its files, and whether it is on), Hachi's agent's own tools it is offered (name and description), and the names of Hachi's tools it sees over MCP. Nothing is run or woken. Owner only.",
+    params: object({ pup: pupID }),
+    paramDocs: { pup: "The pup's id (list_pups)." },
+    defaults: {},
+    result: pupConfig,
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitPerMinute: 20,
     beeper: "none: Hachi's agent",
   }),
 

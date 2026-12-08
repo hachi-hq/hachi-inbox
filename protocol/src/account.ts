@@ -25,6 +25,8 @@ export const ACCOUNT_AUTH_ROUTES = {
   googleCallback: { method: "GET", path: "/api/auth/callback/google" },
   /** HAC-109 step 3: `?t=<an invitation link's token>`, no session needed. Response: apiResponse(joinView) (team.ts): what the invitation says, for the sign-in page. */
   join: { method: "GET", path: "/api/auth/join" },
+  /** HACHI-USER-OPS #10: no live session needed (the cookie's, if any). Response: apiResponse(guestEndedView) (team.ts): whether this is a Guest whose access ended, for the sign-in page. */
+  guestEnded: { method: "GET", path: "/api/auth/guest-ended" },
 } as const;
 
 export const EMAIL_CODE_LENGTH = 6;

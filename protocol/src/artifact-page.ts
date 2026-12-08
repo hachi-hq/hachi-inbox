@@ -99,14 +99,24 @@ export function artifactIdOfSandboxLabel(label: string): string | null {
 }
 
 /**
+ * Task:#11 (Pup Tests, 2026-12-07): the one other page that may frame the app, set only on dev
+ * (the Worker var FRAME_ANCESTORS, "https://ops.hachi.im"): the team's ops page shows the real dev app beside a Pup's test
+ * panel. One https origin, nothing else (a space or ";" would add to the policy). Unset (production): never framed.
+ */
+const FRAME_ANCESTOR_RE = /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+export const isFrameAncestor = (v: unknown): v is string => typeof v === "string" && FRAME_ANCESTOR_RE.test(v);
+
+/**
  * The page's CSP: the spec's word for word, plus `webrtc 'block'` (CSP Level 3; the security review of task #305: a
  * browser that knows it closes WebRTC, the others ignore it); frame-ancestors is the app's origin alone.
  */
-export function artifactPageCsp(appOrigin: string): string {
+export function artifactPageCsp(appOrigin: string, frameAncestor?: string): string {
+  // Pup Tests (dev only): the app itself may sit in the ops page (isFrameAncestor), so a Page in the app has it as an ancestor too.
+  const also = frameAncestor && isFrameAncestor(frameAncestor) ? ` ${frameAncestor}` : "";
   return (
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
     "font-src 'self' data:; media-src 'self' data: blob:; connect-src 'self'; frame-src 'none'; child-src 'none'; " +
-    `worker-src 'none'; object-src 'none'; form-action 'none'; base-uri 'self'; webrtc 'block'; frame-ancestors ${originOf(appOrigin)}`
+    `worker-src 'none'; object-src 'none'; form-action 'none'; base-uri 'self'; webrtc 'block'; frame-ancestors ${originOf(appOrigin)}${also}`
   );
 }
 
@@ -121,10 +131,10 @@ export const PAGE_PERMISSIONS_POLICY =
  * the browser's cache for that ticket's address (review of task #305). X-DNS-Prefetch-Control: off, which a page cannot
  * turn back on, keeps the browser from looking up the hosts of the page's links (see the top of this file for its limit).
  */
-export function artifactPageHeaders(appOrigin: string, contentType: string, cache: "file" | "static" | "error"): Record<string, string> {
+export function artifactPageHeaders(appOrigin: string, contentType: string, cache: "file" | "static" | "error", frameAncestor?: string): Record<string, string> {
   return {
     "Content-Type": contentType,
-    "Content-Security-Policy": artifactPageCsp(appOrigin),
+    "Content-Security-Policy": artifactPageCsp(appOrigin, frameAncestor),
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cross-Origin-Resource-Policy": "same-site",

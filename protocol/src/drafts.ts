@@ -199,7 +199,8 @@ export function draftEventSummary(ownerName: string | null, requestId: string, s
   if (!parse(draftRequestID, requestId).ok) throw new Error("invalid draft request id");
   const who = ownerLabelForEvent(ownerName);
   // Task #295 (HAC-91): the request id first, so it survives Raft's inbox list cutting the summary at about 80 characters.
-  const s = `HACHI ${requestId}: ${who} asked you to draft a reply. Open it now: \`${openRequestCommand(service, "get_draft_request", requestId)}\`. It carries the chat's latest messages; then submit_draft. Draft only; never send.`;
+  // 2026-12-07 (task #382): what submit_draft does, not a rule ("never send": sending waits for the owner anyway).
+  const s = `HACHI ${requestId}: ${who} asked you to draft a reply. Open it now: \`${openRequestCommand(service, "get_draft_request", requestId)}\`. It carries the chat's latest messages; submit_draft hands a reply to the owner, who decides whether to send it.`;
   return s.slice(0, RAFT_EVENT_SUMMARY_MAX);
 }
 

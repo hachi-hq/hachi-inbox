@@ -175,14 +175,15 @@ export const delegationEventPayload = object({ type: literal(DELEGATION_EVENT_TY
 export type DelegationEventPayload = Infer<typeof delegationEventPayload>;
 
 /**
- * The Raft agent event's summary: who asked, the request id and what to do (the agent sees this
- * line), never the chat, the channel, the instruction or any chat text.
+ * The Raft agent event's summary: who asked, the request id and the command that opens it (the agent
+ * sees this line), never the chat, the channel, the instruction or any chat text. 2026-12-07 (task #382):
+ * tools, not instructions: what report_delegation takes, no Raft CLI and no rule sentences.
  */
 export function delegationEventSummary(ownerName: string | null, requestId: string, service?: string): string {
   if (!parse(delegationRequestID, requestId).ok) throw new Error("invalid delegation request id");
   const who = ownerLabelForEvent(ownerName);
   // Task #295 (HAC-91): the request id first (Raft's inbox list shows about 80 characters).
-  const s = `HACHI ${requestId}: ${who} delegated a task to you. Open it now: \`${openRequestCommand(service, "get_delegation_request", requestId)}\`. Then create the task in the channel it names (one of yours when it names none) with \`raft task create\`, claim it, and report_delegation with the task number. Do not reply in the chat.`;
+  const s = `HACHI ${requestId}: ${who} delegated a task to you. Open it now: \`${openRequestCommand(service, "get_delegation_request", requestId)}\`. It carries the chat and the owner's words; report_delegation takes the Raft task you opened for it, or why there is none.`;
   return s.slice(0, RAFT_EVENT_SUMMARY_MAX);
 }
 
@@ -191,25 +192,27 @@ export function delegationEventSummary(ownerName: string | null, requestId: stri
  * get_delegation_request's `next`. Where the task goes: the channel the request names, or, when it names
  * none, a channel the agent picks (the owner's setting has no channel and they have no earlier task to
  * take one from; as an ask's task, asks.ts askNext: its report names the channel it used); the chat's task of the
- * same agent from an earlier message, when it has one (`earlier`), to go on with. And how a reply comes back:
- * draft_reply, never a message in the chat. Absent from the owner's own delegation.
+ * same agent from an earlier message, when it has one (`earlier`). And what draft_reply does. Absent from the owner's
+ * own delegation. 2026-12-07 (task #382): facts about the tools only (no Raft CLI, no rules, no coaching); new
+ * hand-offs Hachi makes on its own go out as asks (asks.ts askNext), this stays for requests still in flight.
  */
 export function delegationNext(o: { channel?: string | null; auto: boolean; earlier?: { number: number; channel: string } | null }): string | null {
   if (!o.auto) return null;
-  const where = o.channel ? `in ${o.channel}` : "in a channel of yours that fits (the owner named none)";
+  const where = o.channel ? `The owner named ${o.channel} for it.` : "The owner named no channel for it.";
   // 2026-11-17: a chat whose sender writes again after the owner sent the draft is handed over again (the
-  // last hand-off ended with the draft); its earlier task is named, so a follow-up goes on in the same task.
+  // last hand-off ended with the draft); its earlier task is named, as a fact.
   const earlier = o.earlier
-    ? `This chat already has your task #${o.earlier.number} in ${o.earlier.channel}, from an earlier message. If this message carries on with it, do not create a new task: report_delegation {requestId, task: {number: ${o.earlier.number}, channel: "${o.earlier.channel}"}} and go on in that task. Only for something new, create a task as below.`
+    ? `This chat already has your task #${o.earlier.number} in ${o.earlier.channel} from an earlier message: report_delegation {requestId, task: {number: ${o.earlier.number}, channel: "${o.earlier.channel}"}} links this request to it.`
     : null;
-  // Task #45 (2026-11-18, faster hand-offs): the chat comes with the request (conversation), Hachi shows the owner
-  // that the agent picked it up, so a reply goes to the owner first and the task's bookkeeping after.
+  // Task #45 (2026-11-18, faster hand-offs): the chat comes with the request (conversation), and Hachi shows the
+  // owner that the agent picked it up.
   return [
     "Hachi handed you this chat on its own (dynamic delegation): the owner has not seen the message yet. Hachi has shown the owner that you picked it up.",
-    "The chat's latest messages are in conversation (oldest first; read_chat {chatID} only for older ones, or when conversation is absent; open a picture only when the reply depends on it). When a reply is what it needs, hand it to the owner first with draft_reply {chatID, text}, in the owner's voice and the chat's language: they see it in the chat and decide whether to send.",
+    "The chat's latest messages are in conversation (oldest first); read_chat {chatID} has older ones, or the chat when conversation is absent.",
     ...(earlier ? [earlier] : []),
-    `Then create and claim the Raft task ${where} (raft task create --target "#channel" --title "..." --description "..." --assignee @you) and report_delegation {requestId, task: {number, channel}} with the channel you used; if you cannot create it, report_delegation {requestId, error} with a short reason.`,
-    "Never send anything in the chat yourself.",
+    "The tools:",
+    "draft_reply {chatID, text}: a reply in the owner's voice and the chat's language; the owner sees it in the chat and decides whether to send it.",
+    `report_delegation {requestId, task: {number, channel}}: the Raft task you opened for it; Hachi shows it on the chat. ${where} report_delegation {requestId, error}: why there is none.`,
   ].join(" ");
 }
 

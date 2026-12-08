@@ -207,7 +207,7 @@ func TestClientHTTPSignIn(t *testing.T) {
 	for _, f := range asked.CurrentStep.Fields {
 		fields = append(fields, fmt.Sprintf("%s:%s:%s:%v", f.ID, f.Type, f.Name, f.Optional))
 	}
-	if strings.Join(fields, ",") != "ct0:cookie:ct0:false,auth_token:cookie:auth_token:false,__cf_bm:cookie:__cf_bm:true,cf_clearance:cookie:cf_clearance:true,_cfuvid:cookie:_cfuvid:true" {
+	if strings.Join(fields, ",") != "ct0:cookie:ct0:false,auth_token:cookie:auth_token:false,__cf_bm:cookie:__cf_bm:true,cf_clearance:cookie:cf_clearance:true,_cfuvid:cookie:_cfuvid:true,guest_id:cookie:guest_id:true,guest_id_ads:cookie:guest_id_ads:true,guest_id_marketing:cookie:guest_id_marketing:true,personalization_id:cookie:personalization_id:true" {
 		t.Fatalf("cookies step fields: %v", fields)
 	}
 	if st := call(t, "POST", base+"/"+id+"/steps/fi.mau.twitter.login.enter_cookies",

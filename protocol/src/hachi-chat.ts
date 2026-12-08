@@ -447,6 +447,39 @@ export const pupFilesList = object({
 });
 export type PupFilesList = Infer<typeof pupFilesList>;
 
+// Pup Tests, task #11: what a pup really gets on a run, for the owner's read-only look (get_pup_config,
+// ops.hachi.im's Pup Tests tab). Made by the agent Worker from the run's own code (agent/src/pup-config.ts, whose limits
+// are these: a test there reads them here).
+
+/** The longest system prompt answered (a pup's prompt with a full Memory and the longest instructions is far less). */
+export const PUP_CONFIG_PROMPT_MAX = 100_000;
+/** A tool's description, cut to this. */
+export const PUP_CONFIG_TOOL_TEXT_MAX = 8_000;
+/** A skill file's text, cut to this (a built-in skill's files are at most 64 KiB). */
+export const PUP_CONFIG_FILE_TEXT_MAX = 65_536;
+/** At most this many tools (the Worker's, and the inbox's), skills, and files of one skill. */
+export const PUP_CONFIG_TOOLS_MAX = 64;
+export const PUP_CONFIG_CLOUD_TOOLS_MAX = 256;
+export const PUP_CONFIG_SKILLS_MAX = 64;
+export const PUP_CONFIG_SKILL_FILES_MAX = 64;
+/** A tool's name (the Worker's and the inbox's are snake_case). */
+const pupConfigToolName = string({ min: 1, max: 64, pattern: /^[a-z][a-z0-9_]*$/, format: "tool-name" });
+/**
+ * get_pup_config's answer. `systemPrompt`: the whole system prompt of a chat turn of that pup, with its Memory as a turn
+ * starting now reads it. `instructions`: what the owner wrote for the pup (also inside the prompt), when there is some.
+ * `skills`: the built-in skills (`on`: not turned off or deleted by the owner; a run lists those on and installed on its
+ * computer), each file with its text. `tools`: the agent Worker's own tools that turn is offered, by name and description.
+ * `cloudTools`: the names of the inbox's tools that turn sees over MCP.
+ */
+export const pupConfig = object({
+  systemPrompt: text({ min: 1, max: PUP_CONFIG_PROMPT_MAX }),
+  instructions: optional(pupInstructions),
+  skills: array(object({ id: skillIDShape, name: string({ min: 1, max: 120 }), description: text({ max: 1024 }), on: boolean(), files: array(object({ path: string({ min: 1, max: 200 }), text: text({ max: PUP_CONFIG_FILE_TEXT_MAX }) }), { max: PUP_CONFIG_SKILL_FILES_MAX }) }), { max: PUP_CONFIG_SKILLS_MAX }),
+  tools: array(object({ name: pupConfigToolName, description: text({ max: PUP_CONFIG_TOOL_TEXT_MAX }) }), { max: PUP_CONFIG_TOOLS_MAX }),
+  cloudTools: array(pupConfigToolName, { max: PUP_CONFIG_CLOUD_TOOLS_MAX }),
+});
+export type PupConfig = Infer<typeof pupConfig>;
+
 /** Spread into the params of the chat's actions: which chat. Both absent: Main. */
 export const hachiChatAt = { pup: optional(pupID), session: optional(hachiSessionID) };
 export const HACHI_CHAT_AT_DOCS = {

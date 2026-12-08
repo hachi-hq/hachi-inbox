@@ -6,6 +6,7 @@
 // with value "1". Every /api response carries API_NO_STORE_HEADERS; every HTML page WEB_HTML_HEADERS.
 // Request lines (path + query) never carry content: no chat ids, asset URLs, file names or text,
 // because URLs end up in Worker logs, browser history and proxies. Such values go in POST bodies.
+import { isFrameAncestor } from "./artifact-page.ts";
 import {
   array,
   assetUrl,
@@ -248,9 +249,11 @@ export const API_ROUTES = {
   teamInviteAgain: { method: "POST", path: "/api/team/invites/{id}/send" },
   /** The Owner takes an open invitation back. Response: apiResponse(teamView). */
   teamInviteEnd: { method: "POST", path: "/api/team/invites/{id}/end" },
-  /** The Owner removes a Member: their account is closed, what they did stays in the workspace. Response: apiResponse(teamView). */
+  /** The Owner removes a Member or a Guest: their account is closed, what they did stays in the workspace. Response: apiResponse(teamView). */
   teamRemove: { method: "POST", path: "/api/team/people/{id}/remove" },
-  /** A Member leaves: their own account is closed and they are signed out. Response: `{left: true}`. */
+  /** HACHI-USER-OPS #10: the Owner extends a Guest's access (ended or not): it ends `days` from now. Body: teamExtendBody. Response: apiResponse(teamView). */
+  teamExtend: { method: "POST", path: "/api/team/people/{id}/extend" },
+  /** A Member or a Guest leaves: their own account is closed and they are signed out. Response: `{left: true}`. */
   teamLeave: { method: "POST", path: "/api/team/leave" },
   /**
    * Task #343: the signed-in person deletes their own account (Settings, under Sign out). Body: deleteAccountBody.
@@ -676,12 +679,16 @@ const PAGE_FRAME_SRC_RE = /^https?:\/\/\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d{1,5
  * last. The frame's own navigations are held to frame-src too, so a page cannot take its frame to any other site.
  * Without it the policy is exactly what it was.
  */
-export function appHtmlHeaders(o: { pageFrameSrc?: string } = {}): Record<string, string> {
+export function appHtmlHeaders(o: { pageFrameSrc?: string; frameAncestor?: string } = {}): Record<string, string> {
   // One wildcard host source and nothing else: a ";" or a space would add to the policy, not to frame-src.
   if (o.pageFrameSrc !== undefined && !PAGE_FRAME_SRC_RE.test(o.pageFrameSrc)) throw new Error("bad page frame-src");
+  if (o.frameAncestor !== undefined && !isFrameAncestor(o.frameAncestor)) throw new Error("bad frame ancestor");
   const page = o.pageFrameSrc ? ` ${o.pageFrameSrc}` : "";
-  return { ...WEB_HTML_HEADERS, "Content-Security-Policy": `${WEB_HTML_HEADERS["Content-Security-Policy"]}; frame-src ${INSTAGRAM_EMBED_ORIGIN}/ ${X_EMBED_ORIGIN}/embed/ ${HACHI_BROWSER_LIVE_ORIGIN}/${page}; connect-src 'self' ${VOICE_ORIGIN} ${HACHI_SCREEN_STREAM_ORIGIN}/v1/machines/` };
+  const base = o.frameAncestor ? WEB_HTML_HEADERS["Content-Security-Policy"].replace("frame-ancestors 'none'", `frame-ancestors ${o.frameAncestor}`) : WEB_HTML_HEADERS["Content-Security-Policy"];
+  const { "X-Frame-Options": xfo, ...rest } = WEB_HTML_HEADERS;
+  return { ...rest, ...(o.frameAncestor ? {} : { "X-Frame-Options": xfo }), "Content-Security-Policy": `${base}; frame-src ${INSTAGRAM_EMBED_ORIGIN}/ ${X_EMBED_ORIGIN}/embed/ ${HACHI_BROWSER_LIVE_ORIGIN}/${page}; connect-src 'self' ${VOICE_ORIGIN} ${HACHI_SCREEN_STREAM_ORIGIN}/v1/machines/` };
 }
+
 
 /**
  * On the file preview's own files (/preview.js, /pdfjs/*). The page's CSP is not changed for them: a worker from
