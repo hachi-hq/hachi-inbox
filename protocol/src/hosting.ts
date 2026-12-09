@@ -77,7 +77,7 @@ export function deviceKindOf(d: { name: string; kind?: DeviceKind } | null | und
 
 // ---------- self-hosted (task #293): the same image on the owner's own machine ----------
 
-/** The name a self-hosted inbox pairs with (the owner sees it where a paired computer's name shows). */
+/** The name a self-hosted inbox pairs with when it is not told its computer's (connector hosted/self-hosted.ts selfHostedDeviceName); the owner sees it where a paired computer's name shows. Nothing tells a self-hosted inbox by this name: its kind does. */
 export const SELF_HOSTED_DEVICE_NAME = "Self-hosted inbox";
 /** The cloud a self-hosted inbox pairs with and connects to (absent: production's, https://app.hachi.im). */
 export const CLOUD_URL_ENV = "HACHI_CLOUD_URL";

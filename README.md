@@ -2,7 +2,7 @@
 
 Hachi brings your email and chat apps into one inbox. The inbox itself, the part that signs in to your chat apps and
 Gmail and keeps your messages, is one container. Hachi runs one for each cloud account; you can also run it on your
-own machine and link it to your Hachi account. This repository is the source of that container, version 0.3.4.
+own machine and link it to your Hachi account. This repository is the source of that container, version 0.3.5.
 
 | Path | What it is |
 |---|---|
@@ -10,7 +10,7 @@ own machine and link it to your Hachi account. This repository is the source of 
 | `protocol/` | the shapes the connector and Hachi exchange, with their validators |
 | `bridged/` | hachi-bridged (Go): the mautrix bridges (WhatsApp, Instagram, Messenger, LinkedIn, X; Telegram only with an app key this repository does not have) in one process, with local storage and an HTTP API for the connector |
 | `hosting/image/` | the container image's `Dockerfile`, and `SELF-HOST.md`: how to run it yourself |
-| `hosting/install/` | the Linux installer (`curl -fsSL https://hachi.im/install.sh \| sh`) |
+| `hosting/install/` | the installer for Linux and for a Mac (`curl -fsSL https://hachi.im/install.sh \| sh`) |
 | `hosting/mac/` | the Mac app (menu bar) that runs the inbox on a Mac with Apple silicon |
 
 ## Build and run
@@ -18,7 +18,7 @@ own machine and link it to your Hachi account. This repository is the source of 
 Docker with BuildKit, from this folder:
 
 ```sh
-docker build -f hosting/image/Dockerfile -t ghcr.io/hachi-hq/hachi-inbox:latest --build-arg CONNECTOR_VERSION=0.3.4 .
+docker build -f hosting/image/Dockerfile -t ghcr.io/hachi-hq/hachi-inbox:latest --build-arg CONNECTOR_VERSION=0.3.5 .
 docker run -d --name hachi-inbox --restart unless-stopped -v hachi-inbox:/data ghcr.io/hachi-hq/hachi-inbox:latest
 docker logs -f hachi-inbox    # shows the page and the code that link it to your Hachi account
 ```

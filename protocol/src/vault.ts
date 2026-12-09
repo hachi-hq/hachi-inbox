@@ -105,6 +105,15 @@ export const VAULT_TRANSFER_TTL_MS = 5 * 60_000;
 /** One-time addresses an account may have open at once (made and not used yet). */
 export const MAX_VAULT_OPEN_TRANSFERS = 20;
 /**
+ * vault_import (#402): many cards in one file of JSON Lines, one vault_put's parameters a line, sent to a one-time upload
+ * address. A user's table of 378 rows took one model step a card; the rows now move as a file and the model writes only
+ * the script that maps them. At most this many bytes and lines in one file.
+ */
+export const MAX_VAULT_IMPORT_BYTES = 8 * 1024 * 1024;
+export const MAX_VAULT_IMPORT_ROWS = 5000;
+/** The bad lines an import's refusal lists, at most (then "and N more"). */
+export const MAX_VAULT_IMPORT_PROBLEMS = 10;
+/**
  * The one-time addresses: `${VAULT_TRANSFER_PATH}/<account id>/<token>`, PUT (upload) or GET (download), each for one
  * declared file and once. The token is the only credential; the cloud keeps its hash alone.
  */
@@ -311,6 +320,23 @@ export const vaultPushResult = object({
   method: optional(literal("PUT")),
   next: optional(text({ max: 1000 })),
 });
+/** vault_import (#402): the file's exact size; the answer is where to send it (vault_push's address answer). */
+export const vaultImportParams = { size: integer({ min: 1, max: MAX_VAULT_IMPORT_BYTES }) };
+export const vaultImportResult = object({ uploadUrl: string({ min: 1, max: 2048 }), expiresAt: isoDateTime(), method: literal("PUT"), next: text({ max: 1000 }) });
+/**
+ * What an import's upload answers once every line passed the check: `checked` (the owner now sees the turn's Library
+ * card; the cards are written after their yes) or, in a turn they said yes to already, `saved` with how many were
+ * created and changed. `kinds`: the lines by kind.
+ */
+export const vaultImportStored = object({
+  checked: optional(integer({ min: 0, max: MAX_VAULT_IMPORT_ROWS })),
+  saved: optional(integer({ min: 0, max: MAX_VAULT_IMPORT_ROWS })),
+  created: optional(integer({ min: 0, max: MAX_VAULT_IMPORT_ROWS })),
+  changed: optional(integer({ min: 0, max: MAX_VAULT_IMPORT_ROWS })),
+  kinds: jsonObject({ maxDepth: 1, maxKeys: MAX_VAULT_IMPORT_ROWS }),
+  next: optional(text({ max: 1000 })),
+});
+export type VaultImportStored = Infer<typeof vaultImportStored>;
 /** What a one-time upload answers once the file's card is written. */
 export const vaultFileStored = object({ id: vaultID, name: fileName, size: integer({ min: 1, max: MAX_VAULT_FILE_BYTES }) });
 export type VaultFileStored = Infer<typeof vaultFileStored>;

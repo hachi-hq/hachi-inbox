@@ -19,6 +19,11 @@ The app gives `hosted run` the container's environment (its `ENV` lines), with f
 | hachi-bridged on `127.0.0.1:23375` | the same (dev: 23385); another free port when it is taken (`J_INBOX_BRIDGED_URL`) |
 | `HACHI_BRIDGED_NETWORKS` | without `telegram`: Hachi's Telegram app hash is never shipped in the app |
 
+The same inbox also installs on a Mac with no app, as a background service, by the installer's one command
+(`hosting/install/install.sh`, `hosting/image/SELF-HOST.md` "On a Mac"): for a Mac that is always on and has no
+screen. That install has its own data (`~/.local/share/hachi-inbox`) and never touches the app's; what happens with
+both on one Mac is in `hosting/install/README.md`.
+
 There is no `/run/hachi` on a Mac, so `hosted run` knows it is self-hosted: it makes its own data key and asks to be
 linked with a code, exactly as the container does (`hosting/image/SELF-HOST.md`).
 

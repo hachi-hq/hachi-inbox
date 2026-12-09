@@ -55,7 +55,13 @@ export function serviceProgram(deps: CliDeps): string[] {
   return deps.mainPath.startsWith("/$bunfs/") || deps.mainPath === deps.execPath ? [deps.execPath, "run"] : [deps.execPath, deps.mainPath, "run"];
 }
 
+/** A computer's name as a device name (protocol pairing.ts: 1 to 64): letters, digits and a few signs, no ".local". "" when nothing is left. */
+export function cleanDeviceName(name: string): string {
+  const base = name.replace(/\.local\.?$/i, "").replace(/[^\p{L}\p{N} ._'-]/gu, " ").replace(/\s+/g, " ").trim();
+  // Never half of a character that takes two places (the cut at 64 can fall inside one).
+  return base.slice(0, 64).replace(/[\uD800-\uDBFF]$/, "").trim();
+}
+
 export function defaultDeviceName(hostname: string): string {
-  const base = hostname.replace(/\.local\.?$/i, "").replace(/[^\p{L}\p{N} ._'-]/gu, " ").replace(/\s+/g, " ").trim();
-  return (base || "Mac").slice(0, 64);
+  return cleanDeviceName(hostname) || "Mac";
 }

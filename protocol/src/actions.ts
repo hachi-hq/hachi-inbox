@@ -76,7 +76,7 @@ import { MAX_RECENT_CHANNELS, MAX_SHOWN_DELEGATIONS, delegationInstruction, dele
 import { MAX_TRIAGE_BACKFILL, MAX_TRIAGE_CATEGORIES, MAX_TRIAGE_ITEMS, MAX_TRIAGE_PINS, TRIAGE_CATEGORY_TIMEOUT_MS, triageKeyState, triageOwnKey, triageBackfill, triageCategory, triageCategoryChoice, triageCategoryDraft, triageCategoryDraftParams, triageCategoryID, triageCategoryItem, triageCategorySave, triageLabel, triagePin, triagePinBefore, triagePinTarget, triageRules, triageSettings, triageUsage, triageView, triageRouting, triageRoutingView, triageRouteView, triageOverride, triageOverrideSave, triageOverrideSaveProblem, triageOverrideSaved, triageApprove, triageApproved, triageApprovalDeleted } from "./triage.ts";
 import { MAX_LIST_READ_MARKS, MAX_READ_MARKS, MAX_READ_MARKS_PER_SET, listReadMark, readMark } from "./read-marks.ts";
 import { MAX_PUP_TEMPLATES, pupTemplateID, pupTemplateLang, pupTemplateView } from "./pup-templates.ts";
-import { MAX_VAULT_FILE_BYTES, MAX_VAULT_INLINE_PULL_BYTES, MAX_VAULT_TEXT_PUSH_BYTES, VAULT_FILE_KIND, vaultCard, vaultDeleteResult, vaultID, vaultPullResult, vaultPushParams, vaultPushResult, vaultPutParams, vaultPutResult, vaultSearchParams, vaultSearchResult } from "./vault.ts";
+import { MAX_VAULT_FILE_BYTES, MAX_VAULT_IMPORT_BYTES, MAX_VAULT_IMPORT_ROWS, MAX_VAULT_INLINE_PULL_BYTES, MAX_VAULT_TEXT_PUSH_BYTES, VAULT_FILE_KIND, vaultCard, vaultDeleteResult, vaultID, vaultImportParams, vaultImportResult, vaultPullResult, vaultPushParams, vaultPushResult, vaultPutParams, vaultPutResult, vaultSearchParams, vaultSearchResult } from "./vault.ts";
 import { ARTIFACT_BASE_DOCS, ARTIFACT_FORMS_GET_DOCS, ARTIFACT_FORM_DOCS, ARTIFACT_FORM_UPDATE_DOCS, ARTIFACT_PAGE_DOCS, MAX_ARTIFACT_FILE_BYTES, MAX_ARTIFACT_FORM_FIELDS, MAX_ARTIFACT_NOTE, artifactCreateParams, artifactFileIndex, artifactFilesCheck, artifactFormChange, artifactFormSaveCheck, artifactGetParams, artifactGetResult, artifactID, artifactListParams, artifactListResult, artifactRequestCheck, artifactUpdateParams, artifactVersionNumber, artifactWriteResult, deleteHachiArtifactResult, getHachiArtifactFormResult, hachiArtifactView, listHachiArtifactsResult, saveHachiArtifactFormResult } from "./artifacts.ts";
 import { listHachiContextResult } from "./hachi-context.ts";
 import { aiConsentSet, aiConsentView } from "./ai-consent.ts";
@@ -2224,9 +2224,12 @@ export const ACTIONS = {
     beeper: "none (the cloud's triage store)",
   }),
   start_triage_backfill: define({
-    description: "Sort the chats already unread in the main inbox once (the newest first, at most 400): each gets a label, behind new messages. Labels only: none of them is handed to an agent. Dynamic delegation must be on and the computer online. While one runs, its progress is returned. Owner only.",
-    params: object({ chatIDs: optional(array(chatID, { min: 1, max: MAX_TRIAGE_BACKFILL })) }),
-    paramDocs: { chatIDs: "The chats to sort, newest first (the owner's page's Unread, as it shows it); without it, the computer's unread chats in the main inbox" },
+    description: "Sort the chats already unread in the main inbox once (the newest first, at most 400): each gets a label, behind new messages. Labels only: none of them is handed to an agent. Dynamic delegation must be on and the computer online. While one runs, its progress is returned. With again, the chats are sorted again even when their newest message was sorted already (after a change to sorting); a chat the owner sorted by hand keeps its place. Owner only.",
+    params: object({ chatIDs: optional(array(chatID, { min: 1, max: MAX_TRIAGE_BACKFILL })), again: optional(literal(true)) }),
+    paramDocs: {
+      chatIDs: "The chats to sort, newest first (the owner's page's Unread, as it shows it); without it, the computer's unread chats in the main inbox",
+      again: "Task #395: sort them again even when their newest message was sorted already (a chat the owner sorted by hand is left as it is)",
+    },
     defaults: {},
     result: triageBackfill,
     write: true,
@@ -2964,7 +2967,7 @@ export const ACTIONS = {
   }),
   vault_put: define({
     description:
-      "Create or change one Library card. New card: {kind, fields, links}. Every card also takes the field notes: free text (Markdown) about it, whatever its kind's fields are. Change: {id, fields} writes only the fields given (null removes one); links, when given, replaces the card's links. Field names are lower-case words joined by underscores; a value is text, a number, true or false, or a list of texts. A kind with a definition takes only its defined fields (the error lists them). Where the kind has types, send each field as its type: checkbox true or false; number and money a plain number (2400, no currency sign); date text YYYY-MM-DD; email, url (http:// or https://), phone and text as text. The answer: {id, created, saved, replaced, missing}; replaced: the fields that had another value, what it was and who had written it (the card keeps it, so the owner can put it back). To make a new kind, or to say which fields a kind has, put a card of kind definition with fields {kind, fields: [names], types: [a type for each name: text, number, money, date, checkbox, phone, email or url], label, icon}: the first name is the kind's title, types may be left out (then any value goes), required may list the fields a card is missing without (left out: all of them), labels may give each field's name as people read it (in the order of fields; cards still use the field names), label is the name people see, icon is one of the Library's icon names. Files are kept with vault_push, never made here: a card of kind file takes only note, and either links (it is with those cards) or folder (it is in that folder of Files: a folder card's id, null for the top level), never both: take the one off before giving the other. A folder of Files is a card of kind folder with the one field name ({kind: \"folder\", fields: {name}} makes one, {id, fields: {name}} renames it); it has no links and is in no folder.",
+      "Create or change one Library card. New card: {kind, fields, links}. Every card also takes the field notes: free text (Markdown) about it, whatever its kind's fields are. Change: {id, fields} writes only the fields given (null removes one); links, when given, replaces the card's links. Field names are lower-case words joined by underscores; a value is text, a number, true or false, or a list of texts. A kind with a definition takes only its defined fields (the error lists them). Where the kind has types, send each field as its type: checkbox true or false; number and money a plain number (2400, no currency sign); date text YYYY-MM-DD; email, url (http:// or https://), phone and text as text. The answer: {id, created, saved, replaced, missing}; replaced: the fields that had another value, what it was and who had written it (the card keeps it, so the owner can put it back). To make a new kind, or to say which fields a kind has, put a card of kind definition with fields {kind, fields: [names], types: [a type for each name: text, number, money, date, checkbox, phone, email or url], label, icon}: the first name is the kind's title, types may be left out (then any value goes), required may list the fields a card is missing without (left out: all of them), labels may give each field's name as people read it (in the order of fields; cards still use the field names), label is the name people see, icon is one of the Library's icon names. Files are kept with vault_push, never made here: a card of kind file takes only note, and either links (it is with those cards) or folder (it is in that folder of Files: a folder card's id, null for the top level), never both: take the one off before giving the other. A folder of Files is a card of kind folder with the one field name ({kind: \"folder\", fields: {name}} makes one, {id, fields: {name}} renames it); it has no links and is in no folder. More than about 10 cards at once (a table, a spreadsheet, a list): use vault_import, not one vault_put a card.",
     params: object(vaultPutParams),
     paramDocs: { id: "The card to change (leave out to create one)", kind: "The new card's kind (required to create; a card's kind never changes)", fields: "The fields to write: {name: value}; null as a value removes that field", links: "Ids of the cards this card links to, at most 50 (replaces the card's links)" },
     defaults: {},
@@ -3022,6 +3025,22 @@ export const ACTIONS = {
     streamed: false,
     timeoutMs: REQUEST_TIMEOUT_MS,
     rateLimitPerMinute: 10,
+    beeper: "none (the cloud's Library)",
+  }),
+  // #402: many cards in one step. The rows move as a file through a one-time address (as vault_push's), never through
+  // the model's output; the cloud checks every line as vault_put would and writes them all after the owner's yes.
+  vault_import: define({
+    description: `Save many Library cards at once: more than about 10 (a table, a spreadsheet, a list of rows) go through vault_import, never a loop of vault_put. Three steps. 1) In your shell, write a script that makes a JSON Lines file: one line a card, each line exactly vault_put's parameters: {"kind": "property", "fields": {...}, "links": [...]} creates a card, {"id": "vr_...", "fields": {...}} changes one (blank lines are skipped). A line of kind definition may come first, so the cards after it have their kind's fields; lines apply in order. Check the kinds and field names with vault_search first. 2) Call vault_import {size} (size: the file's exact bytes, e.g. from stat -c %s): the answer is {uploadUrl, expiresAt, method: "PUT", next}. 3) Run curl -sS --fail-with-body -T "<the file's path>" "<uploadUrl>": the cloud checks every line as vault_put would. All lines are saved or none: a bad line is named in the answer ("Line 12: ..."), nothing is kept, and you fix the script and start again at step 2. All good: the owner sees a card that lists them; stop there, the Library writes them itself after their yes and Hachi wakes you with the result (never send the file again). At most ${MAX_VAULT_IMPORT_ROWS} lines and ${MAX_VAULT_IMPORT_BYTES / (1024 * 1024)} MiB a file. Importing a table again: find the cards there already (vault_search) and write their lines with id, so they are changed, not made twice.`,
+    params: object(vaultImportParams),
+    paramDocs: { size: "The JSON Lines file's exact size in bytes" },
+    defaults: {},
+    result: vaultImportResult,
+    write: true,
+    needsApprovalForAgents: false,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitPerMinute: 30,
     beeper: "none (the cloud's Library)",
   }),
   vault_delete: define({

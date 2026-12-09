@@ -464,10 +464,39 @@ export type TriageSensitivity = (typeof TRIAGE_SENSITIVITIES)[number];
 export const triageSensitivity = enumOf(TRIAGE_SENSITIVITIES);
 /** Noise when Jev's noise answer >= the bar (higher sensitivity = lower bar = more noise). Normal = 0.5, the default. */
 export const TRIAGE_NOISE_BAR: Record<TriageSensitivity, number> = { low: 0.8, normal: 0.5, high: 0.3 };
+/**
+ * Task #395 (chalk 2026-12-09: "if it shows as like ads in google it should be noise", other newsletters Info): a Gmail
+ * message's noise bar follows the tab Gmail put it in (its thread's mailCategory). Promotions, Gmail's ads tab: always Noise
+ * (0 at every setting; chalk 2026-12-09, card cddc3040: "Always Noise", welcomes and product updates from the owner's tools
+ * too), unless the sender is someone the owner knows (the gate) or an Override says otherwise. Any other tab: higher, so only
+ * a clear ad or sale is Noise there, and a newsletter or announcement stays in Info. No tab (a chat app, a connector from
+ * before gmail-folders.v1): TRIAGE_NOISE_BAR. The owner's 773 chats (sort-bench-395, Normal, with the v13 noise text): junk
+ * caught 186 of 198 (was 191; out: newsletters outside Promotions), messages wrongly in Noise 19 of 520 (was 22; 7 of them
+ * Promotions welcomes and product news, Noise by the owner's choice).
+ */
+export const TRIAGE_NOISE_BAR_PROMOTIONS: Record<TriageSensitivity, number> = { low: 0, normal: 0, high: 0 };
+/** Task #395: the noise bar of a Gmail message in any tab but Promotions (TRIAGE_NOISE_BAR_PROMOTIONS). */
+export const TRIAGE_NOISE_BAR_OTHER_TABS: Record<TriageSensitivity, number> = { low: 0.85, normal: 0.7, high: 0.5 };
+/**
+ * The noise bar for a message: by its Gmail tab when it has one (a Gmail thread's mailCategory: "promotions" or any other
+ * tab), else TRIAGE_NOISE_BAR (task #395). A plain string, so main (no mail.ts yet) and dev share it.
+ */
+export function triageNoiseBar(sensitivity: TriageSensitivity, mailCategory?: string | null): number {
+  if (!mailCategory) return TRIAGE_NOISE_BAR[sensitivity];
+  return (mailCategory === "promotions" ? TRIAGE_NOISE_BAR_PROMOTIONS : TRIAGE_NOISE_BAR_OTHER_TABS)[sensitivity];
+}
 /** You wins when p(You) - p(best helper) >= the margin. Normal 0 = the top pick (bench). */
 export const TRIAGE_PERSONAL_MARGIN: Record<TriageSensitivity, number> = { low: 0.2, normal: 0, high: -0.2 };
 /** Needs a reply when Jev's reply answer >= this (no setting). */
 export const TRIAGE_REPLY_BAR = 0.5;
+/**
+ * Task #395: a row besides You (Hachi, a pup, a category) is picked only from this probability on (by the Personal setting:
+ * higher keeps more with You); below it the message stays with You. v1 asked each category alone and caught it from 0.7
+ * (TRIAGE_CATEGORY_THRESHOLD); v2's one choice with no bar handed the owner's friends' "sounds good!" and GitHub bots' notices
+ * to a category's agent (the #395 bench of the owner's 773 chats: 22 notices handed over and 20 of the 55 messages that
+ * needed the owner gone from For You; with the bar at Normal, 0 and 0).
+ */
+export const TRIAGE_ROW_BAR: Record<TriageSensitivity, number> = { low: 0.5, normal: 0.7, high: 0.85 };
 
 /**
  * Legacy (HAC-118 rework, 2026-12-03): external agent rows at most, and the most a row's "what it does" line may be. Agents are

@@ -326,7 +326,7 @@ export type AgentActionName = ActionName | AgentMetaAction;
  * Task #173 (Vault): catalogue actions that only Hachi's own agent gets, never an agent the owner connected (a Raft
  * agent, an MCP agent): they are in no manifest and no other agent's tool list, and the room refuses them for any other caller.
  */
-export const HACHI_ONLY_ACTIONS = Object.freeze(["vault_search", "vault_get", "vault_put", "vault_push", "vault_pull", "vault_import_pack"] as const satisfies readonly ActionName[]);
+export const HACHI_ONLY_ACTIONS = Object.freeze(["vault_search", "vault_get", "vault_put", "vault_push", "vault_pull", "vault_import_pack", "vault_import"] as const satisfies readonly ActionName[]);
 export type HachiOnlyAction = (typeof HACHI_ONLY_ACTIONS)[number];
 export function isHachiOnlyAction(v: unknown): v is HachiOnlyAction {
   return typeof v === "string" && (HACHI_ONLY_ACTIONS as readonly string[]).includes(v);
