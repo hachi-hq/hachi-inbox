@@ -15,6 +15,7 @@ import { waitUntilBridgedReady } from "./bridged.ts";
 import { bridgedToken, bridgedURL, gmailPollOverride, googleEndpoints, hostedEngine, loadConfig, signinHelperExecutable, writeAtomic, type Paths } from "./config.ts";
 import { createChatLogin } from "./chat-login.ts";
 import { createSigninWindows, signinExecutable } from "./signin-window.ts";
+import { hostedSigninWindow } from "./hosted/self-hosted.ts";
 import { createDispatcher } from "./dispatcher.ts";
 import { BeeperEventStream, HealthMonitor, Reconciler } from "./events.ts";
 import { EventBuffer } from "./event-buffer.ts";
@@ -47,10 +48,15 @@ export type ServiceOptions = {
   gmailActivePollIntervalMs?: number;
   /** The inbox's first build: between two reads (tests; default 100 ms). */
   inboxPaceMs?: number;
-  /** Hosted (a tenant's container): the image's engine (HACHI_ENGINE) at the container's URL; no Contacts helper, no sign-in window. */
+  /**
+   * Hosted (a tenant's container): the image's engine (HACHI_ENGINE) at the container's URL; no Contacts helper, and no sign-in
+   * window but the self-hosted Mac app's (task #414: hosted/self-hosted.ts hostedSigninWindow).
+   */
   hosted?: boolean;
   /** Task #293: a self-hosted container: unlinked (revoked, replaced, unknown), `j-inbox run` says so in its own words and asks for a new code, so none of the Mac's here. */
   selfHosted?: boolean;
+  /** process.platform (tests: the Mac app's sign-in window, task #414, on a machine that is not a Mac). */
+  platform?: string;
 };
 
 export type ExitReason = "not_paired" | "no_beeper_token" | "config_error" | "shutdown" | "revoked" | "unauthenticated" | "replaced" | "version";
@@ -167,6 +173,8 @@ export async function startService(o: ServiceOptions): Promise<Service> {
     google = googleEndpoints(o.env ?? {}, o.paths);
     pollMs = o.gmailPollIntervalMs ?? gmailPollOverride(o.env ?? {}, o.paths);
     if (!o.hosted) signinExe = signinHelperExecutable(o.env ?? {}, o.paths, signinExecutable);
+    // Task #414: the Mac app's own sign-in window, on the Mac its self-hosted inbox runs on (never Hachi's cloud, Linux or Docker).
+    else signinExe = hostedSigninWindow(o.env ?? {}, o.paths, o.platform) ?? "";
   } catch (e) {
     return exitNow("config_error", (e as Error).message);
   }
@@ -214,8 +222,11 @@ export async function startService(o: ServiceOptions): Promise<Service> {
   const drafts = new DraftStore({ path: o.paths.draftsFile });
   const uploads = new UploadStore({ dir: o.paths.uploadsDir, draftAlive: (id) => drafts.has(id) });
   // Connecting chat apps from the page: Beeper's own sign-in, and for a website sign-in a window on this Mac.
-  // Hosted: no screen for a website's sign-in window (those sign-ins are not offered there).
-  const chatLogin = createChatLogin({ client, windows: o.hosted ? null : createSigninWindows({ executable: signinExe }) });
+  // Hosted: no screen for a website's sign-in window (those sign-ins are not offered there), but the self-hosted Mac app's
+  // (task #414): its window opens on that Mac, titled as the iPhone app's sheet is, and the hello says so.
+  const windows = signinExe ? createSigninWindows({ executable: signinExe }) : null;
+  const hostedWindow = !!o.hosted && !!windows;
+  const chatLogin = createChatLogin({ client, windows, ...(hostedWindow ? { windowTitle: (name: string) => `Sign in to ${name}` } : {}) });
   // The inbox kept for sync. inbox.db that cannot be opened: the service runs without sync (no "sync.v1" in the hello).
   let inbox: Inbox | null = null;
   const key = await inboxKey(o.secrets);
@@ -323,6 +334,8 @@ export async function startService(o: ServiceOptions): Promise<Service> {
     dispatcher,
     syncReady: () => inbox?.ready() ?? false,
     bridged,
+    // Task #414: "chat-login-mac-window.v1" while the Mac app's window is there to open.
+    ...(hostedWindow ? { macWindow: () => windows!.available() } : {}),
     socketFactory: o.socketFactory,
     backoff: o.backoff,
     hello: async () => {

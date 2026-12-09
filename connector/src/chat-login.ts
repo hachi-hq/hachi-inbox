@@ -84,6 +84,8 @@ export type SigninWindows = { available(): boolean; open(r: SigninRequest): Sign
 export type ChatLoginOptions = {
   client: BeeperClient;
   windows?: SigninWindows | null;
+  /** The window's title for an app's name (default "J-Inbox: sign in to Instagram"; the Mac app's, task #414: "Sign in to X"). */
+  windowTitle?: (name: string) => string;
   now?: () => number;
   idleMs?: number;
   /** The idle limit while the step is in the phone app (a QR code, a code shown or sent). */
@@ -499,7 +501,7 @@ export function createChatLogin(o: ChatLoginOptions) {
       const windows = o.windows;
       const w = windows && windows.available()
         ? windows.open({
-            title: `J-Inbox: sign in to ${CHAT_APP_NAMES[s.app]}`,
+            title: (o.windowTitle ?? ((n: string) => `J-Inbox: sign in to ${n}`))(CHAT_APP_NAMES[s.app]),
             url: url.href,
             fields,
             ...(typeof step.userAgent === "string" && step.userAgent && step.userAgent.length <= 1000 ? { userAgent: step.userAgent } : {}),
@@ -642,9 +644,10 @@ export function createChatLogin(o: ChatLoginOptions) {
    */
   function away(s: Session): boolean {
     const step = isObj(s.latest.currentStep) ? s.latest.currentStep : null;
-    // The person is on the website in the app's sheet (the page waits behind it).
+    // The person is on the website in the app's sheet (the page waits behind it), or in the window on the Mac (task #414:
+    // the self-hosted Mac app's, opened from a phone that may lock while they sign in at the Mac).
     // Or the app is making a request for the bridge (the page waits behind that too).
-    if (step?.type === "display_and_wait" || (step?.type === "cookies" && s.appWindow) || (step?.type === "http_request" && s.appRequests)) return true;
+    if (step?.type === "display_and_wait" || (step?.type === "cookies" && (s.appWindow || s.window !== null)) || (step?.type === "http_request" && s.appRequests)) return true;
     if (step?.type !== "user_input" || !Array.isArray(step.fields)) return false;
     // A password too: the person may be in their password manager, which takes longer than a minute for many (connector
     // sign-in review, 2026-11-16: a password form was cancelled after 60 s away, and the sign-in was lost).

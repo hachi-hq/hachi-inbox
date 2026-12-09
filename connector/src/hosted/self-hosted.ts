@@ -25,7 +25,7 @@
 // link skip the one step only the owner can do, typing the code from their own inbox's log).
 import { closeSync, existsSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { dirname } from "node:path";
+import { dirname, isAbsolute } from "node:path";
 import { CLOUD_URL_ENV, SELF_HOSTED_DEVICE_NAME } from "@j-inbox/protocol";
 import { DEFAULT_CLOUD_URL, bridgedURL, hostedEngine, loadConfig, saveConfig, validateCloudURL, type Paths } from "../config.ts";
 import { pairDevice } from "../pairing-client.ts";
@@ -73,6 +73,23 @@ export function updateLine(kind: InstallKind | null): string {
     default:
       return `j-inbox: this inbox is too old for Hachi. Update it: the Mac app updates itself (or choose Check for Updates in its menu); installed with the install command (Linux, or a Mac without the app), run it again (${LINUX_INSTALL_COMMAND}); with Docker, pull the new image and run the container again. ${kept}`;
   }
+}
+
+/**
+ * Task #414: the sign-in window the Mac app brings (hosting/mac ChildEnvironment.swift): the executable of the sign-in helper
+ * (signin-helper/, built into Hachi Inbox.app). The connector shows a website's sign-in (X's x.com) in it, on that Mac.
+ */
+export const SIGNIN_WINDOW_ENV = "HACHI_SIGNIN_WINDOW";
+
+/**
+ * Task #414: the sign-in window's executable for a hosted inbox, or null: only for the Mac app's self-hosted inbox (macOS,
+ * HACHI_INSTALL_KIND=mac, no hostd mount) that names one, as an absolute path. Never in Hachi's cloud (hostd's mount, Linux),
+ * on Linux or in Docker: they have no screen. Whether the file is there is the window's own check (signin-window.ts available).
+ */
+export function hostedSigninWindow(env: Record<string, string | undefined>, p: Paths, platform: string = process.platform): string | null {
+  if (platform !== "darwin" || installKindOf(env) !== "mac" || !isSelfHosted(p)) return null;
+  const exe = env[SIGNIN_WINDOW_ENV];
+  return exe && isAbsolute(exe) ? exe : null;
 }
 
 /** After a failed try (the cloud away, refusing): the next one this long after, doubling up to RETRY_MAX_MS. */

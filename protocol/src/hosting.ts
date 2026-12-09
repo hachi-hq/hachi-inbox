@@ -87,6 +87,13 @@ export const CLOUD_URL_ENV = "HACHI_CLOUD_URL";
  * (connector/src/version.ts); versions compare as x.y.z (model.ts versionAtLeast).
  */
 export const MIN_CONNECTOR_VERSION = "0.2.2";
+/**
+ * Task #414: the oldest connector a self-hosted inbox (its owner's Mac app, Linux install or Docker container) may run, above
+ * MIN_CONNECTOR_VERSION: /api/me says the later of the two for such a device, so the page asks its owner to update. 0.3.4
+ * (the Mac app and Linux, 2026-12-08) is the first whose X sign-in through the iPhone finishes (X's guest cookies, #689; its
+ * account ID, #720). Hachi's cloud inboxes keep MIN_CONNECTOR_VERSION: we update those ourselves.
+ */
+export const MIN_SELF_HOSTED_CONNECTOR_VERSION = "0.3.4";
 
 // ---------- limits ----------
 

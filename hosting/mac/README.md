@@ -15,6 +15,7 @@ The app gives `hosted run` the container's environment (its `ENV` lines), with f
 | `/data/connector`, `/data/bridged`, `/data/data-key` | the same names inside that folder |
 | `HOME`, `TMPDIR`, `XDG_*` | `home/…` and `tmp/` inside that folder |
 | `/usr/local/bin/hachi-bridged`, `hachi-supervise` | `Hachi Inbox.app/Contents/MacOS/` (`HACHI_BRIDGED_BIN`, `HACHI_SUPERVISE_BIN`) |
+| (none: a container has no screen) | the sign-in window, `Hachi Inbox.app/Contents/Helpers/Hachi Sign-in.app` (`HACHI_SIGNIN_WINDOW`, below) |
 | `HACHI_CLOUD_URL` | set by the build: `https://app.hachi.im`, or `https://dev.hachi.im` for `--dev` |
 | hachi-bridged on `127.0.0.1:23375` | the same (dev: 23385); another free port when it is taken (`J_INBOX_BRIDGED_URL`) |
 | `HACHI_BRIDGED_NETWORKS` | without `telegram`: Hachi's Telegram app hash is never shipped in the app |
@@ -47,6 +48,18 @@ The app's log is `~/Library/Logs/Hachi Inbox/inbox.log` (everything the programs
   - **Your inbox keeps stopping**, with **Show Logs** and **Try Again**.
 - The window opens by itself at launch while the inbox is not linked, and when a code or an error first shows;
   once linked, the app stays in the menu bar.
+- **A website's sign-in opens on this Mac** (task #414: X, whose only sign-in is x.com). The app brings the connector's
+  sign-in window (`connector/signin-helper/main.swift`, built by `build.sh` as `Contents/Helpers/Hachi Sign-in.app`, the
+  app's icon, `<bundle id>.signin`) and tells `hosted run` where it is (`HACHI_SIGNIN_WINDOW`,
+  `ChildEnvironment.signinWindow`). The connector then tells Hachi it has one (`"chat-login-mac-window.v1"`), and
+  Connect X, pressed on any device (this Mac, another computer, a phone, the iPhone app), opens x.com in a window titled
+  "Sign in to X" on this Mac. The owner signs in there; the window keeps nothing on disk (a non-persistent web view),
+  takes the `ct0` and `auth_token` cookies (HttpOnly too) once they stand still, hands them to hachi-bridged on this
+  Mac and closes. Passkeys cannot work in it (macOS gives an app's web view passkeys only for the app's own domains): a
+  passkey request fails at once and the window says to sign in with the X password instead. Everything goes out from this
+  Mac's own network: no iPhone, and no request through one. The X Chat
+  passcode is asked next, in the page, as before. The iPhone stays the other way ("Sign in on your iPhone instead").
+  Needs a build with this change (0.3.5 or later); an older app gets the iPhone's way, as before.
 - **Start at login** (`SMAppService.mainApp`): on by default. The first launch from Applications (or any folder that
   is not the DMG or Gatekeeper's temporary copy) turns it on and remembers that it did (`StartAtLoginDefaultApplied`
   in the app's defaults), so an owner who turns it off keeps it off. macOS shows its usual "login item added"
@@ -127,6 +140,7 @@ Everything is signed with the hardened runtime, nested code first, the app last:
   times slower (measured). It needs nothing else: no `allow-unsigned-executable-memory`, no
   `disable-library-validation` (it loads no native modules).
 - `hachi-bridged`, `hachi-supervise`: no entitlements.
+- `Contents/Helpers/Hachi Sign-in.app` (the sign-in window): no entitlements (WebKit's own processes do the web view's work).
 - Sparkle.framework's XPC services, Autoupdate, Updater.app, then the framework (Sparkle's documented order).
 - The app: no entitlements with a Developer ID. **Ad-hoc only**, the app gets
   `com.apple.security.cs.disable-library-validation` (`Resources/adhoc-app.entitlements`): ad-hoc code has no Team ID,
@@ -223,4 +237,5 @@ app: anything named `ffmpeg` and `ffprobe` on the programs' `PATH` is used.
   programs with its licence text, made by `scripts/release/third-party-notices.sh`). A release build (`SIGN_IDENTITY` set) stops when `connector/LICENSE` is not the
   FSL-1.1-ALv2 or `bridged/NOTICE.md` is missing; an ad-hoc test build only warns.
 - `Resources/*.entitlements`: above.
-- `build.sh`: above.
+- `build.sh`: above. It also builds the sign-in window from `connector/signin-helper/main.swift` (swiftc), with that
+  folder's `Info.plist` renamed for the build.

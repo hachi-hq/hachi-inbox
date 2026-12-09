@@ -95,6 +95,11 @@ export type CloudLinkOptions = {
   syncReady?: () => boolean;
   /** The chats go through hachi-bridged, not Beeper: the hello says BRIDGED_CAPABILITY too. */
   bridged?: boolean;
+  /**
+   * Task #414: "chat-login-mac-window.v1" goes in the hello only while this says so (a hosted inbox with a sign-in window on its
+   * Mac: the self-hosted Mac app's). Without it: never (a Mac's own connector has its window without saying it).
+   */
+  macWindow?: () => boolean;
   /** After every welcome (first connect and reconnects): re-sync, Beeper events are at-most-once. */
   onWelcome?: () => void;
   /** The cloud's `viewers` frame ("viewers.v1"): how many browser pages are open; 0 again when the link drops. */
@@ -295,7 +300,7 @@ export class CloudLink {
       networks,
       // sync.v1 only with an inbox to answer sync_pull from (the cloud and the pages rely on it); what only hachi-bridged does, only on it.
       // None of the retired ones (To do, HAC-63): an older cloud then asks none of its actions, and an older page falls back to Unread.
-      capabilities: [...Object.values(CAPABILITIES).filter((c) => !RETIRED_CAPABILITIES.has(c) && (c !== CAPABILITIES.sync || this.syncReady()) && (!BRIDGED_ONLY.has(c) || !!this.o.bridged)), ...(this.o.bridged ? [BRIDGED_CAPABILITY] : [])],
+      capabilities: [...Object.values(CAPABILITIES).filter((c) => !RETIRED_CAPABILITIES.has(c) && (c !== CAPABILITIES.sync || this.syncReady()) && (c !== CAPABILITIES.chatLoginMacWindow || this.macWindow()) && (!BRIDGED_ONLY.has(c) || !!this.o.bridged)), ...(this.o.bridged ? [BRIDGED_CAPABILITY] : [])],
     });
   }
 
@@ -329,6 +334,15 @@ export class CloudLink {
   private syncReady(): boolean {
     try {
       return this.o.syncReady?.() === true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Task #414: a sign-in window on the inbox's Mac (macWindow); one that throws counts as none. */
+  private macWindow(): boolean {
+    try {
+      return this.o.macWindow?.() === true;
     } catch {
       return false;
     }

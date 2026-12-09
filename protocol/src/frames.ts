@@ -92,8 +92,13 @@ const JSON_LIMITS = { maxDepth: 32, maxKeys: 50_000 };
  * Forward and Reply (to the sender only) only for such a computer.
  * "typing.v1" (task #239): it takes the cloud's `typing_ok` frame, and sends `typing` events only once that came on the
  * socket (a cloud that never says it, an older one, would close the socket on the unknown kind).
+ * "chat-login-mac-window.v1" (task #414): a cloud-like inbox (`j-inbox hosted run`) that opens a website sign-in in a window
+ * on the Mac it runs on, as a Mac's connector always did: chat_login_start with macWindow true then answers a `browser` step,
+ * and the site's values go from that window to the bridge, on the Mac's own network. Only the self-hosted Mac app says it
+ * (hosting/mac, which brings the window); never Hachi's cloud, Linux or Docker. A Mac's own connector (`j-inbox run`) has
+ * the window without saying it (the page gives it macWindow already).
  */
-export const CAPABILITIES = { media: "media.v1", gmail: "gmail.v1", drafts: "drafts.v1", delegations: "delegations.v1", attachments: "attachments.v1", viewers: "viewers.v1", listSource: "list-source.v1", uploadRead: "upload-read.v1", emailHtml: "email-html.v1", todo: "todo.v1", olderUnread: "older-unread.v1", chatLogin: "chat-login.v1", chatLoginWebsite: "chat-login-website.v1", chatLoginRequest: "chat-login-request.v1", sync: "sync.v1", mediaLanes: "media-lanes.v1", mediaResolve: "media-resolve.v1", reelStream: "reel-stream.v1", pin: "pin.v1", uploadHold: "upload-hold.v1", draftRecipientPreview: "draft-recipient-preview.v1", emailForward: "email-forward.v1", typing: "typing.v1" } as const;
+export const CAPABILITIES = { media: "media.v1", gmail: "gmail.v1", drafts: "drafts.v1", delegations: "delegations.v1", attachments: "attachments.v1", viewers: "viewers.v1", listSource: "list-source.v1", uploadRead: "upload-read.v1", emailHtml: "email-html.v1", todo: "todo.v1", olderUnread: "older-unread.v1", chatLogin: "chat-login.v1", chatLoginWebsite: "chat-login-website.v1", chatLoginRequest: "chat-login-request.v1", sync: "sync.v1", mediaLanes: "media-lanes.v1", mediaResolve: "media-resolve.v1", reelStream: "reel-stream.v1", pin: "pin.v1", uploadHold: "upload-hold.v1", draftRecipientPreview: "draft-recipient-preview.v1", emailForward: "email-forward.v1", typing: "typing.v1", chatLoginMacWindow: "chat-login-mac-window.v1" } as const;
 
 /**
  * Capabilities no connector says any more (added 2026-11-19, HAC-63: To do is gone). The names stay in CAPABILITIES (the

@@ -40,6 +40,8 @@ final class EnvironmentTests: XCTestCase {
     XCTAssertEqual(env["J_INBOX_BRIDGED_URL"], "http://127.0.0.1:23375")
     XCTAssertEqual(env["HACHI_BRIDGED_BIN"], "/Applications/Hachi Inbox.app/Contents/MacOS/hachi-bridged")
     XCTAssertEqual(env["HACHI_SUPERVISE_BIN"], "/Applications/Hachi Inbox.app/Contents/MacOS/hachi-supervise")
+    // Task #414: the sign-in window, where build.sh puts it.
+    XCTAssertEqual(env["HACHI_SIGNIN_WINDOW"], "/Applications/Hachi Inbox.app/Contents/Helpers/Hachi Sign-in.app/Contents/MacOS/Hachi Sign-in")
     XCTAssertEqual(env["HACHI_CLOUD_URL"], "https://app.hachi.im")
     XCTAssertEqual(env["USER"], "me")
     XCTAssertNil(env["SECRET"])

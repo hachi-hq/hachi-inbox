@@ -53,7 +53,7 @@ die() { printf 'build.sh: %s\n' "$*" >&2; exit 1; }
 
 [ "$(uname -s)" = Darwin ] || die "builds only on macOS."
 [ "$(uname -m)" = arm64 ] || die "builds on Apple silicon only (the programs are built for this Mac's architecture)."
-for t in bun go swift codesign hdiutil plutil sips iconutil ditto shasum git xmllint; do
+for t in bun go swift swiftc codesign hdiutil plutil sips iconutil ditto shasum git xmllint; do
   command -v "$t" >/dev/null 2>&1 || die "$t is missing."
 done
 
@@ -175,6 +175,16 @@ sparkle_dir="$work/swift/artifacts/sparkle/Sparkle"
 sparkle_fw="$sparkle_dir/Sparkle.xcframework/macos-arm64_x86_64/Sparkle.framework"
 [ -d "$sparkle_fw" ] || die "Sparkle.framework is not at $sparkle_fw."
 
+# Task #414: the sign-in window, the connector's own (connector/signin-helper/main.swift), so that a website's sign-in (X's
+# x.com) opens in a window on this Mac and goes out from its network, with no iPhone. `hosted run` is told where
+# (HACHI_SIGNIN_WINDOW, Sources/InboxCore/ChildEnvironment.swift signinWindow: the same path as below).
+say "the sign-in window (connector/signin-helper, swiftc)"
+signin_name="Hachi Sign-in"
+signin_bin="$work/signin/$signin_name"
+rm -rf "$work/signin"
+mkdir -p "$work/signin"
+swiftc -O -target arm64-apple-macos13.0 "$root/connector/signin-helper/main.swift" -framework WebKit -framework AppKit -o "$signin_bin"
+
 say "assembling $app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources/Licenses"
@@ -197,6 +207,24 @@ cp "$root/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/Licenses/THIRD_PARTY_
 # The menu bar's icon: the logo's lines, as a template image (macOS colours it for a light or dark menu bar).
 cp "$here/Resources/MenuBarIcon.png" "$here/Resources/MenuBarIcon@2x.png" "$app/Contents/Resources/"
 
+# The sign-in window as an app of its own inside this one (Contents/Helpers), named and numbered as this build: it shows in
+# the Dock with the app's icon while its window is open. Its Info.plist is the connector's helper's, renamed.
+signin_app="$app/Contents/Helpers/$signin_name.app"
+mkdir -p "$signin_app/Contents/MacOS" "$signin_app/Contents/Resources"
+cp "$signin_bin" "$signin_app/Contents/MacOS/$signin_name"
+signin_plist="$signin_app/Contents/Info.plist"
+cp "$root/connector/signin-helper/Info.plist" "$signin_plist"
+plutil -replace CFBundleIdentifier -string "$bundle_id.signin" "$signin_plist"
+plutil -replace CFBundleName -string "$signin_name" "$signin_plist"
+plutil -replace CFBundleDisplayName -string "$signin_name" "$signin_plist"
+plutil -replace CFBundleExecutable -string "$signin_name" "$signin_plist"
+plutil -replace CFBundleShortVersionString -string "$version" "$signin_plist"
+plutil -replace CFBundleVersion -string "$build_number" "$signin_plist"
+plutil -replace CFBundleIconFile -string AppIcon "$signin_plist"
+# Only https sites here (x.com): none of the test helper's local pages.
+plutil -remove NSAppTransportSecurity "$signin_plist"
+plutil -lint "$signin_plist" >/dev/null
+
 iconset="$work/AppIcon.iconset"
 rm -rf "$iconset"
 mkdir -p "$iconset"
@@ -205,6 +233,7 @@ for s in 16 32 128 256 512; do
   sips -s format png -z "$((s * 2))" "$((s * 2))" "$icon" --out "$iconset/icon_${s}x${s}@2x.png" >/dev/null
 done
 iconutil -c icns "$iconset" -o "$app/Contents/Resources/AppIcon.icns"
+cp "$app/Contents/Resources/AppIcon.icns" "$signin_app/Contents/Resources/AppIcon.icns"
 
 plist="$app/Contents/Info.plist"
 cp "$here/Resources/Info.plist" "$plist"
@@ -239,6 +268,8 @@ sign --preserve-metadata=entitlements "$fw/Versions/B/XPCServices/Downloader.xpc
 sign "$fw/Versions/B/Autoupdate"
 sign "$fw/Versions/B/Updater.app"
 sign "$fw"
+# The sign-in window (a web view: WebKit's own processes need no entitlement of ours).
+sign --identifier "$bundle_id.signin" "$signin_app"
 if [ "$identity" = "-" ]; then
   # Ad-hoc signatures have no Team ID, and the hardened runtime's library validation refuses a framework whose
   # Team ID is not the app's ("different Team IDs"): an ad-hoc test build may load its own ad-hoc Sparkle.framework.
@@ -249,6 +280,7 @@ else
 fi
 codesign --verify --deep --strict --verbose=1 "$app"
 codesign -d --entitlements - "$app/Contents/MacOS/j-inbox" 2>/dev/null | grep -q allow-jit || die "j-inbox lost its JIT entitlement."
+[ -x "$signin_app/Contents/MacOS/$signin_name" ] || die "the sign-in window is not at $signin_app."
 
 # notarize FILE: submit and wait; fail unless Apple accepts it.
 notarize() {

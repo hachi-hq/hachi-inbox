@@ -9,6 +9,10 @@ public enum ChildEnvironment {
   /// Only these are taken from the app's own environment; everything else is set here.
   static let kept = ["USER", "LOGNAME", "SHELL", "LANG", "__CF_USER_TEXT_ENCODING"]
 
+  /// Task #414: the sign-in window the app brings (connector/signin-helper, built into the app by build.sh), from the app's
+  /// Contents. The connector opens a website's sign-in (X's x.com) in it, on this Mac, from this Mac's network.
+  public static let signinWindow = "Helpers/Hachi Sign-in.app/Contents/MacOS/Hachi Sign-in"
+
   /**
    * - programs: the directory with j-inbox, hachi-bridged and hachi-supervise (the app's Contents/MacOS).
    * - port: the loopback port hachi-bridged listens on.
@@ -40,6 +44,9 @@ public enum ChildEnvironment {
       "J_INBOX_BRIDGED_URL": "http://127.0.0.1:\(port)",
       "HACHI_BRIDGED_BIN": programs.appendingPathComponent("hachi-bridged").path,
       "HACHI_SUPERVISE_BIN": programs.appendingPathComponent("hachi-supervise").path,
+      // Task #414: the sign-in window (only the Mac's: Linux and Docker have none). The connector says so to Hachi
+      // ("chat-login-mac-window.v1") while the file is there.
+      "HACHI_SIGNIN_WINDOW": programs.deletingLastPathComponent().appendingPathComponent(signinWindow).path,
       "HACHI_CLOUD_URL": settings.cloudURL.absoluteString,
       "PATH": path,
     ]) { _, new in new }
