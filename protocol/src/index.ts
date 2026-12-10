@@ -2,6 +2,8 @@ export * from "./schema.ts";
 export * from "./limits.ts";
 export * from "./errors.ts";
 export * from "./gmail.ts";
+export * from "./mail.ts";
+export * from "./mail-compose.ts";
 export * from "./textutil.ts";
 export * from "./model.ts";
 export * from "./snooze.ts";

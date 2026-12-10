@@ -43,8 +43,9 @@ export const EMAIL_HTML_HEADERS = {
 } as const;
 
 // ---- tracking pictures: one set of rules for the page that draws an email and the connector that reads its words ----
-// 1x1 and hidden images and a small list of tracker domains go. That does not catch everything, and there is no
-// image proxy: a sender can still see that a remote image was loaded, from which IP.
+// 1x1 and hidden images and a small list of tracker domains go. That does not catch everything: a sender can still see
+// that a picture of theirs was loaded, and when. Never from the owner's IP: since task #201 every picture from elsewhere
+// comes through the cloud (EMAIL_IMAGE_PATH above, cloud/src/email-images.ts), which fetches it itself.
 
 /** Known open-tracking hosts (and everything under them). Small on purpose: an image from one of these is only ever a beacon. */
 export const TRACKER_DOMAINS: readonly string[] = [

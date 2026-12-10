@@ -115,7 +115,8 @@ Options and settings (all in `build.sh --help`):
 - `--reuse-programs`: keep the programs from the last build (when only the app changed). Test builds only: with
   `SIGN_IDENTITY` set, the build refuses it.
 - `OUT_DIR` (default `hosting/mac/dist`), `VERSION` (default the connector's), `BUILD_NUMBER` (default the commit
-  count; Sparkle compares it, so it must grow with every release), `DOWNLOAD_BASE`, `SIGN_IDENTITY`, `SIGN_KEYCHAIN`,
+  count, or the published feed's build + 1 when that is higher; Sparkle compares it, so it must grow with every release,
+  and a release build refuses one that is not above the feed's), `DOWNLOAD_BASE`, `SIGN_IDENTITY`, `SIGN_KEYCHAIN`,
   `NOTARY_PROFILE`, `SPARKLE_ACCOUNT`, `SPARKLE_KEY_FILE`, `GO_VERSION`.
 
 What it makes, in `$OUT_DIR/<app|dev>/`:

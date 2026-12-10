@@ -39,6 +39,7 @@ import { DraftStore } from "./drafts.ts";
 import { UploadError, UploadStore } from "./uploads.ts";
 import { createChatLogin, type ChatLogin } from "./chat-login.ts";
 import type { SyncHooks } from "./inbox/index.ts";
+import { DraftMirror } from "./gmail/mirror.ts";
 
 export type DispatchResult =
   | { kind: "res"; ok: true; data: unknown; error?: undefined }
@@ -56,7 +57,7 @@ const retired = fail("NOT_SUPPORTED", "To do is gone from Hachi: there is nothin
  * Others that change chats do it through their own events, with no opId (README "Which owner's actions put their opId"):
  * gmail_connect. A page ends its copy of those on the answer.
  */
-const CHAT_ACTIONS: ReadonlySet<string> = new Set(["send_message", "react", "mark_read", "archive", "pin_chat", "draft_reply"]);
+const CHAT_ACTIONS: ReadonlySet<string> = new Set(["send_message", "react", "mark_read", "archive", "pin_chat", "draft_reply", "email_label", "email_draft_save"]);
 /** The longest an answer waits for inbox.db to take in what its action changed. */
 export const SYNC_WAIT_MS = 3_000;
 /**
@@ -150,7 +151,10 @@ export function createDispatcher(o: {
       const r = await (chatLogin[name] as (p: unknown, ctx: RequestContext) => Promise<Outcome<unknown>>)(p, ctx);
       return r.ok ? checked(name, r.data) : { kind: "res", ok: false, error: r.error };
     };
-  const router = createRouter({ beeper: o.actions, gmail: o.gmail ?? null, assets: o.assets, idempotency: o.idempotency, uploads });
+  // Task #356 (gmail-drafts.v1): agents' drafts for Gmail threads mirrored into Gmail's Drafts there (gmail/mirror.ts).
+  const mirror = new DraftMirror({ gmail: () => o.gmail ?? null, drafts, uploads });
+  // Task #356 review: the router knows them (never the owner's draft to resume; their sends after their saves).
+  const router = createRouter({ beeper: o.actions, gmail: o.gmail ?? null, assets: o.assets, idempotency: o.idempotency, uploads, mirrors: { isMirror: (id) => drafts.requestOfMirror(id) !== null, sending: (id, work) => mirror.sendAs(id, work) } });
   const checked = (name: ConnectorActionName, data: unknown): DispatchResult => {
     const r = parseActionResult(name, data);
     return r.ok ? { kind: "res", ok: true, data: r.value } : fail("INTERNAL", "The connector produced an invalid result.");
@@ -178,6 +182,12 @@ export function createDispatcher(o: {
     mark_read: via("mark_read"),
     archive: via("archive"),
     pin_chat: via("pin_chat"),
+    email_label: via("email_label"),
+    email_unsubscribe: via("email_unsubscribe"),
+    email_draft_save: via("email_draft_save"),
+    email_draft_get: via("email_draft_get"),
+    email_draft_delete: via("email_draft_delete"),
+    mail_recipients: via("mail_recipients"),
     remove_account: via("remove_account"),
     set_account_paused: via("set_account_paused"),
     compose_email: via("compose_email"),
@@ -187,14 +197,15 @@ export function createDispatcher(o: {
       drafts.put(p);
       return checked("draft_store_put", { requestId: p.requestId, stored: true });
     },
-    draft_store_get: async (p: { requestIds: string[] }) =>
-      checked("draft_store_get", {
-        items: drafts.get(p.requestIds).map((d) => {
-          const a = drafts.attachmentOf(d.requestId);
-          const info = a ? uploads.info(a) : null;
-          return info ? { ...d, attachment: info } : d;
-        }),
-      }),
+    draft_store_get: async (p: { requestIds: string[]; mail?: true }) => {
+      const items = drafts.get(p.requestIds).map((d) => {
+        const a = drafts.attachmentOf(d.requestId);
+        const info = a ? uploads.info(a) : null;
+        return info ? { ...d, attachment: info } : d;
+      });
+      // Task #356: with `mail` (a cloud that reads them), each Gmail draft's mirror and where it stands.
+      return checked("draft_store_get", { items: p.mail ? await mirror.withMail(items) : items });
+    },
     draft_store_set_text: async (p: { requestId: string; text: string; attachmentId?: string; owner?: string }) => {
       const gone = "This draft request is not on this computer (it was handled or is older than 7 days).";
       if (!drafts.has(p.requestId) || !p.requestId.startsWith("drq_")) return fail("NOT_FOUND", gone);
@@ -203,11 +214,15 @@ export function createDispatcher(o: {
       const before = drafts.attachmentOf(p.requestId);
       if (!drafts.setText(p.requestId, p.text, p.attachmentId)) return fail("NOT_FOUND", gone);
       if (before && before !== p.attachmentId) uploads.delete([before]);
+      // Task #356: a Gmail thread's draft goes into Gmail's Drafts too, in the background (the agent does not wait for Gmail).
+      if (p.requestId.startsWith("drq_")) void mirror.update(p.requestId);
       return checked("draft_store_set_text", { requestId: p.requestId, stored: true });
     },
     draft_store_delete: async (p: { requestIds: string[] }) => {
       // A draft's file goes with it.
       const files = drafts.attachmentsOf(p.requestIds);
+      // Task #356: their mirrors in Gmail's Drafts go with them.
+      mirror.forget(drafts.mirrorsOf(p.requestIds));
       const deleted = drafts.delete(p.requestIds);
       uploads.delete(files);
       return checked("draft_store_delete", { deleted });
@@ -258,6 +273,8 @@ export function createDispatcher(o: {
   } satisfies Record<ConnectorActionName, Handler>;
 
   return {
+    /** Task #356: agents' drafts mirrored into Gmail's Drafts (tests wait for it: mirror.settled()). */
+    mirror,
     /** read_chat as Beeper and Gmail have it (no To do flags): what To do reads. */
     readChat: (p: { chatID: string; limit: number; cursor?: string }, ctx: RequestContext): Promise<Outcome<ActionResult<"read_chat">>> => router.read_chat(p, ctx),
     isWrite: (action: string): boolean => !isActionName(action) || ACTIONS[action].write,

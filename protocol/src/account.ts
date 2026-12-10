@@ -7,7 +7,7 @@
 // (web.ts sessionCookieName(origin, "human"): __Host- on https, HttpOnly, SameSite=Lax, Path=/).
 // The sign-in email is kept by the cloud (the account's tables) and never logged; the code is kept
 // hashed only, and never logged either.
-import { array, boolean, integer, literal, nullable, object, optional, string, type Infer } from "./schema.ts";
+import { array, boolean, discriminated, enumOf, httpUrl, integer, literal, nullable, object, optional, string, type Infer } from "./schema.ts";
 import { m } from "./i18n/account.ts";
 
 export const ACCOUNT_AUTH_BASE = "/api/auth";
@@ -27,6 +27,14 @@ export const ACCOUNT_AUTH_ROUTES = {
   join: { method: "GET", path: "/api/auth/join" },
   /** HACHI-USER-OPS #10: no live session needed (the cookie's, if any). Response: apiResponse(guestEndedView) (team.ts): whether this is a Guest whose access ended, for the sign-in page. */
   guestEnded: { method: "GET", path: "/api/auth/guest-ended" },
+  /** Raft Desktop: start a Google sign-in that finishes in the system browser (RAFT_HANDOFF below). Body: raftHandoffStartRequest. Response: raftHandoffStarted. */
+  raftHandoffStart: { method: "POST", path: "/api/auth/raft-handoff/start" },
+  /** The browser's page (WEB_PAGES.raftSignIn): `?h=<id>`, no session. Response: raftHandoffLook (its code and state only, never the secret). */
+  raftHandoffLook: { method: "GET", path: "/api/auth/raft-handoff/look" },
+  /** Raft's page, every RAFT_HANDOFF_POLL_SECONDS: body raftHandoffClaimRequest. Response: raftHandoffClaim; "signedIn" comes with the human session cookie. */
+  raftHandoffClaim: { method: "POST", path: "/api/auth/raft-handoff/claim" },
+  /** Raft's page gives up ("Use email instead", leaving the page): body raftHandoffClaimRequest. Response: `{cancelled: true}`. */
+  raftHandoffCancel: { method: "POST", path: "/api/auth/raft-handoff/cancel" },
 } as const;
 
 export const EMAIL_CODE_LENGTH = 6;
@@ -127,13 +135,57 @@ export const emailCodeSignIn = object({ email: accountEmail, otp: string({ min: 
  */
 export const deleteAccountBody = object({ confirm: literal("delete") });
 export const deleteAccountResponse = object({ deleted: literal(true) });
-export const googleSignInRequest = object({ provider: literal("google"), inviteCode: optional(inviteCodeInput), join: optional(joinToken) });
 /** `google`: Continue with Google works here (the cloud has GOOGLE_SIGNIN_CLIENT_ID and _SECRET). A code by email always does. */
 export const signInMethods = object({ google: boolean() });
 /** How long a browser may keep the methods' answer: Google set up (or taken away) shows on the page within this. */
 export const SIGN_IN_METHODS_MAX_AGE_SECONDS = 60;
 /** An account's id (Better Auth's, opaque). The browser binds its tab and its cache to it (SESSION_SUB_HEADER, localCacheKey). */
 export const accountUserID = string({ min: 1, max: 128, pattern: /^[A-Za-z0-9_-]+$/, format: "user-id" });
+
+// ---- Raft Desktop's Google sign-in, by the system browser (a "handoff") ----
+// Raft Desktop shows Hachi in an Electron webview that cannot sign in with Google itself: Raft hands accounts.google.com
+// to the system browser (so Better Auth's state cookie is in the webview's jar, not the browser's), and Google refuses
+// Electron's own browser. So Raft's page makes a handoff (raftHandoffStart) and opens WEB_PAGES.raftSignIn?h=<id> in the
+// system browser; that browser signs in with Google as ever, and the cloud marks the handoff complete for the session it
+// just made there. Raft's page, which alone holds the handoff's secret, claims it (raftHandoffClaim) once and gets a
+// new session of its own. The id travels in an address and alone gets nothing; the RAFT_HANDOFF_CODE_LENGTH digits are
+// shown on both screens only so that a person sees they match (a link forwarded by someone else would not).
+
+export const RAFT_HANDOFF_TTL_SECONDS = 600;
+/** How often Raft's page asks whether the browser is done. */
+export const RAFT_HANDOFF_POLL_SECONDS = 2;
+/** Raft's page offers "Open it again" this long after it opened the browser (it may not have opened). */
+export const RAFT_HANDOFF_AGAIN_SECONDS = 10;
+export const RAFT_HANDOFF_CODE_LENGTH = 4;
+/** Handoffs started per minute from one address (Cloudflare's connecting IP); then RATE_LIMITED. In the spirit of INVITE_CODE_TRIES_PER_MINUTE. */
+export const RAFT_HANDOFF_STARTS_PER_MINUTE = 5;
+/** The browser page's query parameter for the handoff's id. */
+export const RAFT_HANDOFF_PARAM = "h";
+/**
+ * Google's way back to WEB_PAGES.raftSignIn as `&error=` when this browser signed in but the handoff could not be
+ * completed for it (another browser on the link was first, or it ended): the page says the link no longer works, never
+ * "You're signed in" for a sign-in Raft does not get.
+ */
+export const RAFT_HANDOFF_LINK_GONE = "link_gone";
+export const raftHandoffID = string({ min: 27, max: 27, pattern: /^rh_[A-Za-z0-9_-]{24}$/ });
+export const raftHandoffSecret = string({ min: 43, max: 43, pattern: /^[A-Za-z0-9_-]{43}$/ });
+export const raftHandoffCode = string({ min: RAFT_HANDOFF_CODE_LENGTH, max: RAFT_HANDOFF_CODE_LENGTH, pattern: /^[0-9]{4}$/ });
+/** What Raft's form had for a new account: an invite code as typed, or a team invitation's token (then no invite code). */
+export const raftHandoffStartRequest = object({ inviteCode: optional(inviteCodeInput), join: optional(joinToken) });
+/** `url`: the browser page to open; `expiresIn` seconds; `interval`: seconds between claims. The secret stays in Raft's page alone. */
+export const raftHandoffStarted = object({ id: raftHandoffID, secret: raftHandoffSecret, code: raftHandoffCode, url: httpUrl(), expiresIn: integer({ min: 1, max: 3600 }), interval: integer({ min: 1, max: 60 }) });
+export const RAFT_HANDOFF_STATES = ["pending", "complete", "cancelled", "expired"] as const;
+export const raftHandoffLook = object({ code: raftHandoffCode, state: enumOf(RAFT_HANDOFF_STATES) });
+export const raftHandoffClaimRequest = object({ id: raftHandoffID, secret: raftHandoffSecret });
+/** `error` on cancelled: Google's or the account hook's code (access_denied, invite_required, ...; "abandoned": Raft's page gave up). */
+export const raftHandoffClaim = discriminated("state", {
+  pending: object({ state: literal("pending") }),
+  cancelled: object({ state: literal("cancelled"), error: string({ min: 1, max: 64, pattern: /^[a-z_]+$/ }) }),
+  expired: object({ state: literal("expired") }),
+  signedIn: object({ state: literal("signedIn"), user: object({ id: accountUserID, name: nullable(string({ min: 0, max: 200 })), email: accountEmail }) }),
+});
+/** `handoff`: Continue with Google on WEB_PAGES.raftSignIn, for that handoff (what goes with it as an invite code is the handoff's, not this body's). */
+export const googleSignInRequest = object({ provider: literal("google"), inviteCode: optional(inviteCodeInput), join: optional(joinToken), handoff: optional(raftHandoffID) });
 
 // ---- Raft as a connection ----
 // GET RAFT_CONNECT_PATH (a top-level navigation, signed in) goes to Raft's sign-in and comes back
@@ -184,3 +236,6 @@ export type SignInMethods = Infer<typeof signInMethods>;
 export type UserFlags = Infer<typeof userFlags>;
 export type InviteCreateBody = Infer<typeof inviteCreateBody>;
 export type InviteView = Infer<typeof inviteView>;
+export type RaftHandoffStarted = Infer<typeof raftHandoffStarted>;
+export type RaftHandoffLook = Infer<typeof raftHandoffLook>;
+export type RaftHandoffClaim = Infer<typeof raftHandoffClaim>;

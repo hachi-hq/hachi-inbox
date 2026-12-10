@@ -471,9 +471,14 @@ export class InboxDB {
     return this.chatIDsWhere((c) => want.has(c.accountID));
   }
 
-  /** The kept chats `keep` says yes to. */
+  /**
+   * The kept chats `keep` says yes to, the newest activity first. Task #356 (2026-12-06: Gmail > Inbox showed nothing
+   * newer than Nov 25 minutes after the dev inboxes moved to the new connector): what is read again in the background from
+   * these (readForMailLabels, readForPictures) is read in this order, and in the table's own order (as each chat was first
+   * kept: the first build's, then each later one's) the mail that came since the build was the last to get its labels.
+   */
   chatIDsWhere(keep: (c: ChatSummary) => boolean): string[] {
-    return (this.db.query("SELECT json FROM chats").all() as { json: Stored }[])
+    return (this.db.query("SELECT json FROM chats ORDER BY last_activity DESC").all() as { json: Stored }[])
       .map((r) => JSON.parse(this.box.open(r.json)) as ChatSummary)
       .filter(keep)
       .map((c) => c.id);

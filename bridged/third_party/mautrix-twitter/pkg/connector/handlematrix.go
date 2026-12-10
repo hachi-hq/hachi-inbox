@@ -87,7 +87,7 @@ func selectMessageSendMode(meta *PortalMetadata) messageSendMode {
 }
 
 func (tc *TwitterClient) HandleMatrixTyping(ctx context.Context, msg *bridgev2.MatrixTyping) error {
-	if !msg.IsTyping || msg.Type != bridgev2.TypingTypeText {
+	if !msg.IsTyping || msg.Type != bridgev2.TypingTypeText || msg.Portal.MessageRequest {
 		return nil
 	}
 
@@ -365,7 +365,13 @@ func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 	}
 	txnID := networkid.TransactionID(messageID)
 	if sendMode == messageSendREST {
-		return tc.sendDirectMessageREST(ctx, msg, conversationID, messageID, text, opts, dbMsg, txnID)
+		resp, err := tc.sendDirectMessageREST(ctx, msg, conversationID, messageID, text, opts, dbMsg, txnID)
+		// Hachi (task #371): X refuses a REST reply to a 1:1 chat that is still an X Chat request (error 349).
+		// Accept the request over X Chat, then send once more: the send then goes over X Chat.
+		if err != nil && tc.acceptRequestAfterRefusedReply(ctx, msg, err) {
+			return tc.HandleMatrixMessage(context.WithValue(ctx, hachiRequestRetryKey{}, true), msg)
+		}
+		return resp, err
 	}
 
 	// The mutation response includes the real XChat sequence ID, so ignore the
@@ -774,6 +780,9 @@ func matrixReadReceiptTimes(msg *bridgev2.MatrixReadReceipt) (readUpTo, readAt t
 }
 
 func (tc *TwitterClient) HandleMatrixReadReceipt(ctx context.Context, msg *bridgev2.MatrixReadReceipt) error {
+	if msg.Portal.MessageRequest {
+		return nil
+	}
 	conversationID := ParsePortalID(msg.Portal.ID)
 	readUpTo, readAt := matrixReadReceiptTimes(msg)
 
@@ -1168,21 +1177,34 @@ func (tc *TwitterClient) isXChatConversationTrusted(ctx context.Context, convers
 }
 
 func (tc *TwitterClient) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *bridgev2.MatrixAcceptMessageRequest) error {
+	var err error
 	conversationID := ParsePortalID(msg.Portal.ID)
-	err := tc.client.AcceptConversation(ctx, ConvertConversationIDToRESTAPI(conversationID))
-	// Already-accepted conversations will throw a 279 error when trying to accept again.
-	if errors.Is(err, twittermeow.ErrConversationDoesntExist) && (!strings.HasPrefix(conversationID, "g") || tc.isXChatConversationTrusted(ctx, conversationID)) {
-		err = nil
+	meta, _ := msg.Portal.Metadata.(*PortalMetadata)
+	// Hachi (task #371): a 1:1 request seen only over REST has no X Chat token yet, and REST's accept does not
+	// accept an X Chat request. Ask X Chat for the token first, so the accept below goes the way x.com does it.
+	tc.lookUpXChatToken(ctx, msg.Portal)
+	if otherUserID := dmOtherUserID(msg.Portal.ID, ParseUserLoginID(tc.userLogin.ID)); otherUserID != "" && meta.IsXChatConversation() {
+		var rebound *payload.MessageEvent
+		rebound, err = tc.client.AcceptMessageRequest(ctx, conversationID, otherUserID)
+		if rebound != nil && rebound.Detail != nil && rebound.Detail.MessageFailureEvent != nil {
+			err = twittermeow.XChatSendFailure{Type: payload.FailureType(ptr.Val(rebound.Detail.MessageFailureEvent.FailureType))}
+		}
+	} else {
+		err = tc.client.AcceptConversation(ctx, ConvertConversationIDToRESTAPI(conversationID))
+		// Already-accepted conversations will throw a 279 error when trying to accept again.
+		if errors.Is(err, twittermeow.ErrConversationDoesntExist) && (!strings.HasPrefix(conversationID, "g") || tc.isXChatConversationTrusted(ctx, conversationID)) {
+			err = nil
+		}
 	}
 	if err == nil && msg != nil && msg.Portal != nil {
 		_, ok := msg.Portal.Metadata.(*PortalMetadata)
 		if ok {
 			chatInfo := &bridgev2.ChatInfo{}
-			applyXChatTrustToChatInfo(chatInfo, true)
+			tc.applyXChatTrustToChatInfo(chatInfo, true)
 			msg.Portal.UpdateInfo(ctx, chatInfo, tc.userLogin, nil, time.Time{})
 		}
 	}
-	return err
+	return withoutNotice(wrapTwitterMatrixError(err))
 }
 
 func (tc *TwitterClient) HandleMatrixBlockUser(ctx context.Context, msg *bridgev2.MatrixBlockUser) error {

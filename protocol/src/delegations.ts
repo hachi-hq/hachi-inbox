@@ -32,6 +32,9 @@ import { DRAFT_DELIVERIES, MAX_DRAFT_INSTRUCTION_LENGTH, RAFT_EVENT_SUMMARY_MAX,
  *   or failed; each app's whole task flow runs in cloud/test/workers/mcp.spec.ts.
  * Not yet: mcp, another MCP client. It gets the same tools, but Hachi knows nothing of how it is woken or what it can do, and
  * no case runs a task through one. When such a client is named (its own provider, a tested task flow), add it here.
+ * Not: manus (task #397). Hachi hands Manus a chat to draft a reply for, as a Manus task without the owner's connectors; a
+ * task Manus would do on its own (its connectors, its browser) is nothing the owner approves first, so it is asked for a
+ * draft only (ask_agent asks it as request_draft does).
  */
 export const DELEGATION_PROVIDERS = ["raft", "grok", "hermes", "chatgpt", "claude", "hachi"] as const;
 

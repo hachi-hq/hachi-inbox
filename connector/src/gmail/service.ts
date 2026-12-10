@@ -42,6 +42,10 @@ export type GmailServiceOptions = {
   onLifecycle?: (event: "gmail.connected" | "gmail.removed" | "gmail.reauth") => void;
   /** connect brought an account this computer did not have (not a reconnect, which keeps all that is known about it). */
   onNewAccount?: (email: string) => void;
+  /** Task #356: RFC 8058's unsubscribe POST to a list's server (tests: a fake one). Default fetch. */
+  unsubscribeFetch?: typeof fetch;
+  /** Task #356: a list's host's addresses (tests: a fake). Default DNS. */
+  resolveHost?: (host: string) => Promise<string[]>;
 };
 
 const err = (code: ErrorBody["code"], message: string) => ({ ok: false as const, error: makeError(code, message) });
@@ -83,7 +87,7 @@ export function createGmailService(o: GmailServiceOptions) {
     });
     const people = new PeoplePhotos({ email, client, fetchImpl: o.photoFetch ?? o.fetchImpl, now: o.now, log: o.log, onChange: (a) => o.onPhotos?.(email, a) });
     photos.set(email, people);
-    s = createGmailSource({ email, client, scan: o.scan, now: o.now, metaCache, photo: (a) => people.photoFor(a) });
+    s = createGmailSource({ email, client, scan: o.scan, now: o.now, metaCache, photo: (a) => people.photoFor(a), contacts: () => people.contacts(), unsubscribeFetch: o.unsubscribeFetch, resolveHost: o.resolveHost });
     sources.set(email, s);
     return s;
   }

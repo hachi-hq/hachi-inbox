@@ -27,7 +27,7 @@ import {
   type Meta,
   type Schema,
 } from "./schema.ts";
-import { ACTIONS, ACTION_NAMES, type ActionName } from "./actions.ts";
+import { ACTIONS, ACTION_NAMES, agentOmitted, type ActionName } from "./actions.ts";
 import { errorBody } from "./errors.ts";
 import { chatID, emailRecipient, messageID, mimeType, networkName, ownId } from "./model.ts";
 import { AGENT_MEDIA_INLINE_MAX_BYTES, MAX_REACTION_KEY_LENGTH, MAX_SEND_TEXT_LENGTH, MAX_TITLE_LENGTH } from "./limits.ts";
@@ -201,7 +201,7 @@ export const AGENT_META = {
   },
   submit_draft: {
     description:
-      "Hand back your draft for a request from get_draft_request: plain text (in a Gmail chat it may use the email's Markdown: **bold**, *italic*, - and 1. lists, [words](https://...) links; nothing else), written as the owner (first person, the owner's voice: get_draft_request's voice says how, with their own messages) in the chat's own language, following the instruction. To attach one file (the owner sends it with the text), upload it first (upload_file, or upload_begin / upload_chunk / upload_commit) and pass its uploadId as attachmentId. It is only shown to the owner, who decides whether to send it. answer (task #50): what you found or think, for the owner only, never sent to anyone (\"Tight: usually 16-40 min, you'd arrive about 6:45\"); it shows at the top of the chat's card. Give text (a reply for the other side), answer (for the owner), or both: when the owner asked you a question, the answer goes in answer, not in a reply or a DM. With note: one more line on the chat's card. Only note, no text and no answer (an ask: task #382): handled, nothing more is needed; the request ends with result handled, the note shows on the chat and the chat leaves the owner's Needs you. Only the agent that was asked, while the request is pending, before its deadline. Again while the owner has not handled your draft: the new text takes its place (task #51); delete_draft takes it back.",
+      "Hand back your draft for a request from get_draft_request: plain text (in a Gmail chat it may use the email's Markdown: **bold**, *italic*, - and 1. lists, [words](https://...) links; nothing else), written as the owner (first person, the owner's voice: get_draft_request's voice says how, with their own messages) in the chat's own language, following the instruction. To attach one file (the owner sends it with the text), upload it first (upload_file, or upload_begin / upload_chunk / upload_commit) and pass its uploadId as attachmentId. It is only shown to the owner, who decides whether to send it. answer (task #50): what you found or think, for the owner only, never sent to anyone (\"Tight: usually 16-40 min, you'd arrive about 6:45\"); it shows at the top of the chat's card. Give text (a reply for the other side), answer (for the owner), or both: when the owner asked you a question, the answer goes in answer, not in a reply or a DM. With note: one more line on the chat's card. Only note, no text and no answer (an ask: task #382): handled, nothing more is needed; the request ends with result handled, the note shows on the chat and the chat leaves the owner's Needs you. Only the agent that was asked, while the request is pending, before its deadline. Again while the owner has not handled your draft: the new text takes its place (task #51); delete_draft takes it back. When the owner sends or discards your draft, a Raft agent gets a HACHI event saying so.",
     params: object({ requestId: draftRequestID, text: optional(draftText), attachmentId: optional(uploadID), note: optional(delegationReason), answer: optional(agentAnswerText) }),
     paramDocs: {
       requestId: "The request id (drq_...)",
@@ -512,7 +512,7 @@ export function buildRaftManifest(opts: { origin: string; service: string; name?
       name,
       description: def.description + (def.needsApprovalForAgents ? APPROVAL_NOTE : "") + (def.streamed ? AGENT_MEDIA_NOTE : ""),
       endpoint: { method: "POST", path: AGENT_ACTION_PATH_PREFIX + name },
-      parameters: manifestParams(def.params.shape as Record<string, Schema<unknown>>, def.paramDocs as Record<string, string>, (def as { retiredParams?: readonly string[] }).retiredParams),
+      parameters: manifestParams(def.params.shape as Record<string, Schema<unknown>>, def.paramDocs as Record<string, string>, agentOmitted(def)),
     };
     actions.push(action);
   }

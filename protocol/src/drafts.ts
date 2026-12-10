@@ -8,13 +8,15 @@
 // draft is never sent by anyone but the owner, and never written into Beeper or Gmail. How an
 // agent's draft ended (DRAFT_OUTCOMES) is kept by the cloud for 30 days, by the chat's HMAC and
 // the agent's id, and told to that agent alone with its next request (draftHistory): never a text.
+// HAC-148 (task #417): the agent is also told at once in one Raft event (draftOutcomeEventSummary): who, where, never a text.
 import { array, boolean, enumOf, httpUrl, integer, isoDateTime, literal, nullable, object, optional, parse, string, text, type Infer } from "./schema.ts";
 import { errorBody } from "./error-schema.ts";
-import { MAX_NAME_LENGTH, MAX_SEND_TEXT_LENGTH } from "./limits.ts";
+import { MAX_NAME_LENGTH, MAX_SEND_TEXT_LENGTH, MAX_TITLE_LENGTH } from "./limits.ts";
 import { chatID } from "./model.ts";
 import { sanitizeLine } from "./textutil.ts";
 import { uploadInfo } from "./uploads.ts";
 import { pupRef } from "./pup-ref.ts";
+import { MAIL_MIRROR_STATES, mailDraftID } from "./mail-compose.ts";
 
 /** An agent that was asked has this long to submit its draft; then the request expires. */
 export const DRAFT_DEADLINE_MS = 30 * 60_000;
@@ -122,9 +124,9 @@ export const raftAgent = object({
   /**
    * Where the agent lives (since 2026-11-08): grok (Grok Bot), hermes (Hermes Agent), chatgpt, claude or mcp, an
    * agent connected over remote MCP (mcp-agents.ts MCP_PROVIDERS, id mcp:...), on the owner's list
-   * like Raft's. Absent: one of the Raft server's.
+   * like Raft's; manus (task #397), Manus handed work over its own API. Absent: one of the Raft server's.
    */
-  provider: optional(enumOf(["raft", "grok", "hermes", "chatgpt", "claude", "mcp", "hachi"] as const)),
+  provider: optional(enumOf(["raft", "grok", "hermes", "chatgpt", "claude", "mcp", "hachi", "manus"] as const)),
 });
 export type RaftAgent = Infer<typeof raftAgent>;
 
@@ -172,6 +174,11 @@ export const draftView = object({
   text: optional(draftText),
   /** drafted: the file the agent attached (since "attachments.v1"), its name and size read from the owner's computer. */
   attachment: optional(uploadInfo),
+  /**
+   * Task #356 (gmail-drafts.v1; list_drafts with `mail` only): a Gmail thread's draft as mirrored into Gmail's Drafts there
+   * by the owner's computer. Send sends that very draft (send_message mailDraftId). Absent: not mirrored (yet), or gone.
+   */
+  mailDraftId: optional(mailDraftID),
 });
 export type DraftView = Infer<typeof draftView>;
 
@@ -182,8 +189,12 @@ export type DraftView = Infer<typeof draftView>;
  */
 export const storedRequestID = string({ min: 8, max: 64, pattern: /^(?:drq|dlg)_[A-Za-z0-9_-]+$/, format: "stored-request-id" });
 
-/** One request in the connector's request store (draft_store_get). `text` and `attachment` are a draft's only. */
-export const storedDraft = object({ requestId: storedRequestID, chatID, instruction: draftInstruction, text: optional(draftText), attachment: optional(uploadInfo) });
+/**
+ * One request in the connector's request store (draft_store_get). `text` and `attachment` are a draft's only. Task #356
+ * (draft_store_get with `mail`, a computer with gmail-drafts.v1): a Gmail thread's draft's mirror in Gmail's Drafts, its id
+ * while it is there (mailDraftId) and where it stands (mailDraft, mail-compose.ts MAIL_MIRROR_STATES).
+ */
+export const storedDraft = object({ requestId: storedRequestID, chatID, instruction: draftInstruction, text: optional(draftText), attachment: optional(uploadInfo), mailDraftId: optional(mailDraftID), mailDraft: optional(enumOf(MAIL_MIRROR_STATES)) });
 export type StoredDraft = Infer<typeof storedDraft>;
 
 /** The Raft agent event's payload: the request id and nothing else (the agent CLI does not even show it). */
@@ -214,9 +225,85 @@ export function openRequestCommand(service: string | undefined, action: "get_dra
   return `raft integration invoke --service ${svc} --action ${action} --param requestId=${requestId}`;
 }
 
+/**
+ * Text for a Raft event's line: one plain line. HAC-148 (task #417 review): sanitizeLine leaves Unicode's line and
+ * paragraph separators (U+2028/9) and invisible formatting (bidi overrides and isolates, zero-width characters, BOM:
+ * \p{Cf}, as cleanAgentName drops them); a chat title the other side chose could break the line or turn it around.
+ */
+function eventLine(s: string, max: number): string {
+  return sanitizeLine(s.replace(/[\p{Zl}\p{Zp}]/gu, " ").replace(/\p{Cf}/gu, ""), max);
+}
+
 /** The owner's name as a Raft event's summary says it: one plain line, no markup or mentions, or "The owner". */
 export function ownerLabelForEvent(ownerName: string | null): string {
-  return sanitizeLine(ownerName ?? "", 60).replace(/[\[\]()<>*_`~|\\#!@:]/g, "").replace(/ {2,}/g, " ").trim() || "The owner";
+  return eventLine(ownerName ?? "", 60).replace(/[\[\]()<>*_`~|\\#!@:]/g, "").replace(/ {2,}/g, " ").trim() || "The owner";
+}
+
+/**
+ * HAC-148, task #417 (2026-12-08): how the owner ended an agent's draft, told to the agent that wrote it in one Raft
+ * agent event (draftOutcomeEventSummary). Hachi's own agent (and its pups) hears it through its log (tellHachiOutcome) and
+ * gets none; an agent connected over MCP gets none (its wake-up opens a request, it says no news). The payload: the type,
+ * the request id and the outcome, nothing else; externalEventId one per draft (draftOutcomeEventID), so Raft dedupes a retry.
+ */
+export const DRAFT_OUTCOME_EVENT_TYPE = "draft_outcome";
+export const draftOutcomeEventPayload = object({ type: literal(DRAFT_OUTCOME_EVENT_TYPE), requestId: draftRequestID, outcome: enumOf(DRAFT_OUTCOMES) });
+export type DraftOutcomeEventPayload = Infer<typeof draftOutcomeEventPayload>;
+/** A queued outcome event lives a day at Raft (an agent asleep that long has newer things to read). */
+export const DRAFT_OUTCOME_EVENT_TTL_SECONDS = 24 * 3600;
+export function draftOutcomeEventID(requestId: string): string {
+  return `${requestId}:outcome`;
+}
+
+/**
+ * HAC-148 (approved: "who / channel / subject, never the body"): what the owner's page knows of the chat a draft was
+ * for, sent with mark_draft_sent and discard_draft (`about`, optional: an older page sends none) only to word the outcome
+ * event. `who`: the chat's title or the person on the email; `channel`: the service ("WhatsApp", "Gmail"); `subject`: an
+ * email thread's subject only. The cloud never keeps it in the clear (sealed with the outcome until the event went).
+ */
+export const DRAFT_ABOUT_CHANNEL_MAX = 40;
+export const draftOutcomeAbout = object({
+  who: optional(string({ min: 1, max: MAX_TITLE_LENGTH })),
+  channel: optional(string({ min: 1, max: DRAFT_ABOUT_CHANNEL_MAX })),
+  subject: optional(string({ min: 1, max: MAX_TITLE_LENGTH })),
+});
+export type DraftOutcomeAbout = Infer<typeof draftOutcomeAbout>;
+
+/** One part of an outcome line: one plain line, no markup, mentions or quotes ("" when nothing is left). */
+function eventPart(s: string | undefined, max: number): string {
+  return eventLine(s ?? "", max).replace(/[\[\]()<>*_`~|\\#!@:"]/g, "").replace(/ {2,}/g, " ").trim();
+}
+
+/**
+ * HAC-148, task #417: the outcome event's line. Facts only (task #382, "tools not instructions"): what the owner did, to
+ * whom and where, never the draft's or the sent text, and never what the agent should do about it. The request id first
+ * (task #295: Raft's inbox list cuts at about 80 characters). Any part of `about` may be missing; the line then leaves it out.
+ * sent_edited points at read_chat {chatID} (the chatID the agent had from draft_reply or get_draft_request: the line and
+ * the payload carry no chat id, the cloud keeps it sealed): the request's own get_draft_request answers only while it
+ * waits, and the cloud keeps no text. owner_replied says "replied without your draft", not "wrote their own reply": the
+ * owner may have replied with another agent's draft or message (history's ownerReplied, protocol agent.ts; task #417 review).
+ * `fromGmail`: the owner sent the draft's mirror from Gmail itself (cloud sentFromGmail, task #356); it may have been changed
+ * there unseen, so the line says where it was sent, not "as you wrote it".
+ */
+export function draftOutcomeEventSummary(ownerName: string | null, requestId: string, outcome: DraftOutcome, about?: DraftOutcomeAbout | null, opts?: { fromGmail?: boolean }): string {
+  if (!parse(draftRequestID, requestId).ok) throw new Error("invalid draft request id");
+  const owner = ownerLabelForEvent(ownerName);
+  const who = eventPart(about?.who, 60);
+  const channel = eventPart(about?.channel, DRAFT_ABOUT_CHANNEL_MAX);
+  const subject = eventPart(about?.subject, 80);
+  const where = [channel, subject ? `"${subject}"` : ""].filter(Boolean).join(" · ");
+  const to = `${who ? ` to ${who}` : ""}${where ? ` (${where})` : ""}`;
+  const head = `HACHI ${requestId}: ${owner}`;
+  const s =
+    outcome === "sent"
+      ? opts?.fromGmail
+        ? `${head} sent your draft${to} from Gmail.`
+        : `${head} sent your draft${to} as you wrote it.`
+      : outcome === "sent_edited"
+        ? `${head} edited your draft, then sent it${to}. read_chat {chatID} shows what was sent.`
+        : outcome === "discarded"
+          ? `${head} discarded your draft${to}. Nothing was sent.`
+          : `${head} replied${to} without your draft.`;
+  return s.slice(0, RAFT_EVENT_SUMMARY_MAX);
 }
 
 /** /live `draft`: a request changed (metadata only; the page reads the texts with list_drafts). */

@@ -70,6 +70,10 @@ type Matrix struct {
 	// (store.CollectUnsignedRefs). Set by the app.
 	Key      []byte
 	Unsigned func(ctx context.Context, uri string) bool
+	// MessageRequests keeps whether each chat is a message request on the network (store.Room.MessageRequest), from
+	// bridgev2's bridge info (its channel's com.beeper.message_request), for a network whose connector says so
+	// truly (bridges.Network.MessageRequests). Set before Start.
+	MessageRequests bool
 	// direct: the connector gives media by reference (DirectMedia and it can).
 	direct bool
 
@@ -92,14 +96,35 @@ func New(bridgeID, prefix string, st *store.Store, cacheDir string, hooks Hooks)
 func (m *Matrix) Init(br *bridgev2.Bridge) { m.Br = br }
 
 // Start turns direct media on for a connector that has it, as bridgev2's own Matrix connector does in its
-// Start (after the connector's Init made its message converter, before the connector starts).
+// Start (after the connector's Init made its message converter, before the connector starts), and, with
+// MessageRequests, takes each chat's message request state from the bridge's portals (before any login connects).
 func (m *Matrix) Start(ctx context.Context) error {
 	if dmn, ok := m.Br.Network.(bridgev2.DirectMediableNetwork); ok && m.DirectMedia {
 		dmn.SetUseDirectMedia()
 		m.direct = true
 	}
+	if m.MessageRequests {
+		m.syncMessageRequests(ctx)
+	}
 	return nil
 }
+
+// syncMessageRequests sets each chat's message request state (store.Room.MessageRequest) to its portal's. bridgev2 says
+// it again only when it changes (UpdateBridgeInfo), so chats made before the store kept it (or before the network had
+// MessageRequests) would otherwise never have it. A chat whose state changes is a chat.upserted, as any change.
+func (m *Matrix) syncMessageRequests(ctx context.Context) {
+	portals, err := m.Br.DB.Portal.GetAllWithMXID(ctx)
+	if err != nil {
+		m.Br.Log.Err(err).Msg("Failed to read the portals for their message requests")
+		return
+	}
+	for _, p := range portals {
+		if err = m.Store.SetRoomField(ctx, string(p.MXID), "message_request", p.MessageRequest); err != nil {
+			m.Br.Log.Err(err).Msg("Failed to keep a chat's message request")
+		}
+	}
+}
+
 func (m *Matrix) PreStop()           {}
 func (m *Matrix) Stop()              {}
 func (m *Matrix) ServerName() string { return ids.ServerName }

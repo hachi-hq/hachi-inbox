@@ -469,6 +469,10 @@ export type OutgoingEmail = {
   from: EmailPerson;
   to: EmailPerson[];
   cc: EmailPerson[];
+  /** Task #356: Bcc (Gmail sends to them and keeps the header on the owner's own copy). */
+  bcc?: EmailPerson[];
+  /** Task #356: a Gmail draft: it may have no recipient yet. */
+  draft?: boolean;
   subject: string;
   /** HAC-83: Markdown (protocol email-markdown.ts), sent as text and HTML; with `plain`, the text as it is, one text/plain part. */
   text: string;
@@ -545,11 +549,13 @@ const textBody = (text: string): string => foldBase64(new TextEncoder().encode(t
  */
 export function buildMessage(m: OutgoingEmail): string {
   if (!isAddress(m.from.address)) throw new Error("invalid from");
-  if (!m.to.length) throw new Error("no recipients");
+  if (!m.to.length && !m.draft) throw new Error("no recipients");
   const lines = [
     `From: ${formatPerson(m.from)}`,
-    `To: ${m.to.map(formatPerson).join(",\r\n ")}`,
+    ...(m.to.length ? [`To: ${m.to.map(formatPerson).join(",\r\n ")}`] : []),
     ...(m.cc.length ? [`Cc: ${m.cc.map(formatPerson).join(",\r\n ")}`] : []),
+    // Task #356: Gmail sends to Bcc and keeps it on the owner's own copy only (Sent, Drafts), as in Gmail.
+    ...(m.bcc?.length ? [`Bcc: ${m.bcc.map(formatPerson).join(",\r\n ")}`] : []),
     `Subject: ${encodeHeaderValue(sanitizeLine(m.subject, 900))}`,
     `Date: ${(m.date ?? new Date()).toUTCString().replace("GMT", "+0000")}`,
     ...(m.inReplyTo && /^<[^<>\s]+>$/.test(m.inReplyTo) ? [`In-Reply-To: ${m.inReplyTo}`] : []),

@@ -375,6 +375,9 @@ export function createGmailClient(o: GmailClientOptions) {
     /** Many GETs in Gmail batch requests (GMAIL_BATCH_SIZE per request); answers in the order of `paths`. */
     batchGet: (paths: string[], ctx: GCallOptions = {}) => batchGet(paths, ctx),
     write: (path: string, body: unknown, ctx: GCallOptions = {}) => call("POST", path, body, true, ctx),
+    /** Task #356: users.drafts.update (PUT) and users.drafts.delete (DELETE): writes, never tried again. */
+    put: (path: string, body: unknown, ctx: GCallOptions = {}) => call("PUT", path, body, true, ctx),
+    del: (path: string, ctx: GCallOptions = {}) => call("DELETE", path, undefined, true, ctx),
     /** A GET on the People API (`/v1/...`) with this account's access token. A refusal is NOT_ALLOWED / BAD_PARAMS, never a reconnect. */
     people: (path: string, ctx: GCallOptions = {}) => call("GET", path, undefined, false, ctx, false, PEOPLE),
     /**

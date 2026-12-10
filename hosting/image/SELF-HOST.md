@@ -72,6 +72,23 @@ An account has one inbox: linking this one replaces the one it had (your cloud i
 kept). Removed in Hachi, or replaced by another (starting the cloud inbox again), it says so in its log and asks for a
 new code.
 
+## Where Google is blocked
+
+The inbox reaches Gmail itself (gmail.googleapis.com), from the machine it runs on, and the chat apps the same way. On a
+network that blocks them (mainland China, some offices), adding Gmail ends with "Your inbox could not reach Google"
+(HAC-170), although the Google sign-in in your browser worked. Give the inbox your proxy:
+
+- Docker: `docker run ... -e HTTPS_PROXY=http://<proxy> ...` (a proxy on the same computer is
+  `http://host.docker.internal:<port>` from inside the container on a Mac or Windows).
+- The install command (Linux or a Mac): run it again with the proxy set, and the service keeps it:
+  `curl -fsSL https://hachi.im/install.sh | HTTPS_PROXY=http://127.0.0.1:7890 sh`. Running it again without the
+  proxy removes it. `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY` (or lower case) are kept the same way. The inbox does not
+  read `ALL_PROXY` itself: an `http://` one given alone is also set as `HTTPS_PROXY` and `HTTP_PROXY`; a `socks5://` one
+  is not relied on, so give `HTTPS_PROXY=http://...` too.
+
+The address may hold a user and password (`http://user:password@host:port`); the installer never prints it, but it
+is in the service's file (the launchd plist or the systemd unit), readable by you.
+
 ## Back it up
 
 Everything is in the volume, `/data`:

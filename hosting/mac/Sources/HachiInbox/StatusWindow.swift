@@ -46,14 +46,14 @@ struct StatusView: View {
     switch model.status {
     case .starting:
       HStack(spacing: 10) {
-        ProgressView().controlSize(.small)
+        Ring()
         Text(L.t("starting.body")).foregroundColor(.secondary)
       }
     case let .waitingForCode(message):
       VStack(alignment: .leading, spacing: 10) {
         Text(L.t("waitingForCode.title")).font(.title3).bold()
         HStack(alignment: .top, spacing: 10) {
-          ProgressView().controlSize(.small)
+          Ring()
           Text(L.t("waitingForCode.body", message)).foregroundColor(.secondary).lineLimit(4).fixedSize(horizontal: false, vertical: true)
         }
       }
@@ -133,6 +133,30 @@ struct StatusView: View {
     f.dateStyle = .none
     f.timeStyle = .short
     return f.string(from: date)
+  }
+}
+
+/// The product's one spinner (2026-12-08, task #404), as the web's (web/src/ui/kit.tsx Spinner) and the iPhone's
+/// (mobile/src/ui/kit/spinner.tsx) at their default size: 19 pt across, a 2 pt line, the whole ring in the colour at 22%,
+/// its top quarter in the full colour, turning clockwise once in 0.8 s; still with Reduce Motion. Decorative: the words
+/// beside it say what it waits for.
+struct Ring: View {
+  var size: CGFloat = 19
+  var line: CGFloat = 2
+  var color: Color = .secondary
+  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+  var body: some View {
+    TimelineView(.animation(paused: reduceMotion)) { context in
+      let turn = reduceMotion ? 0 : context.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 0.8) / 0.8
+      ZStack {
+        Circle().inset(by: line / 2).stroke(color.opacity(0.22), lineWidth: line)
+        Circle().inset(by: line / 2).trim(from: 0.625, to: 0.875).stroke(color, lineWidth: line)
+      }
+      .rotationEffect(.degrees(turn * 360))
+    }
+    .frame(width: size, height: size)
+    .accessibilityHidden(true)
   }
 }
 

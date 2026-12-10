@@ -79,7 +79,15 @@ export const LIVE_PATH = "/live";
  * its /api requests and in `keys` on /live's URL. A page or app from before says nothing and gets its messages without
  * them, as it always did (an open tab from before a deploy keeps syncing once a connector sends them). Agents get every key.
  */
-export const LATER_MESSAGE_KEYS = ["seenBy", "linkPreview"] as const;
+export const LATER_MESSAGE_KEYS = ["seenBy", "linkPreview", "unsubscribe"] as const;
+/**
+ * ChatSummary keys added after pages and apps that refuse a key they do not know (task #356, 2026-12-06: a Gmail thread's
+ * mailCategory and mailLabels; task #371, 2026-12-07: isMessageRequest): as LATER_MESSAGE_KEYS, named in the same header
+ * and `keys`, left out for a page that does not name them.
+ */
+export const LATER_CHAT_KEYS = ["mailCategory", "mailLabels", "isMessageRequest"] as const;
+/** Every later key a page that reads them all names (MESSAGE_KEYS_HEADER, `keys` on /live's URL). */
+export const LATER_KEYS = [...LATER_MESSAGE_KEYS, ...LATER_CHAT_KEYS] as const;
 export const MESSAGE_KEYS_HEADER = "x-j-inbox-message-keys";
 /** Close codes the room uses on /live sockets (connector sockets use CLOSE_CODES). */
 export const LIVE_CLOSE_CODES = {
@@ -215,14 +223,15 @@ export const API_ROUTES = {
   /** Task #173: response apiResponse(enterpriseView): whether the signed-in account is enterprise now, and when that ends. Web only. */
   enterprise: { method: "GET", path: "/api/enterprise" },
   /**
-   * Task #334: response apiResponse(billingView) {on, subscribed}: whether buying a plan is set up on this deployment, and
-   * whether the account has a subscription at Stripe that is not over. Web only; /api/me says nothing of it (older iPhone
+   * Task #334: response apiResponse(billingView) {on, subscribed, trialDays?}: whether buying a plan is set up on this deployment, and
+   * whether the account has a subscription at Stripe that is not over; task #431, the free days its first Checkout gives. Web only; /api/me says nothing of it (older iPhone
    * apps read it strictly).
    */
   billing: { method: "GET", path: "/api/billing" },
   /**
-   * Task #334: body billingCheckoutBody {plan: "plus"|"pro"|"max", back?: "setup"}. Response: apiResponse(billingRedirect) {url}: Stripe
-   * Checkout's page for that plan, a month at a time; back from it to Settings > Account (`?billing=done` once paid), or with
+   * Task #334: body billingCheckoutBody {plan: "plus", back?: "setup"} (task #431: Plus only; "pro" and "max" are sold no more).
+   * Response: apiResponse(billingRedirect) {url}: Stripe Checkout's page for that plan, a month at a time (an account's first
+   * with TRIAL_DAYS free, the card asked all the same); back from it to Settings > Account (`?billing=done` once paid), or with
    * back "setup" (task #340: an account with no inbox yet) to the first run at /. Billing
    * off: NOT_FOUND; an Enterprise account: NOT_ALLOWED; a subscription already: CONFLICT (the page asks billingChange).
    */
@@ -230,7 +239,8 @@ export const API_ROUTES = {
   /** Task #334: no body. Response: apiResponse(billingRedirect) {url}: Stripe's customer portal (its card and invoices too), back to Settings > Account. None yet: NOT_FOUND. */
   billingPortal: { method: "POST", path: "/api/billing/portal" },
   /**
-   * Task #334 (2026-12-05: "I cannot downgrade from here?"): body billingChangeBody {plan: "free"|"plus"|"pro"|"max"}.
+   * Task #334 (2026-12-05: "I cannot downgrade from here?"): body billingChangeBody {plan: "free"|"plus"|"pro"|"max"}
+   * (task #431: to Pro or Max, sold no more: NOT_ALLOWED; an account on one may go to Plus or Free).
    * Response: apiResponse(billingRedirect) {url}: Stripe's portal on the one page that confirms the change (a paid plan: the
    * new price and its proration; Free: the subscription's end, at the end of the period), back to Settings > Account
    * (`?billing=done` once confirmed). Billing off: NOT_FOUND; Enterprise, or not the workspace's Owner: NOT_ALLOWED; no
@@ -412,6 +422,10 @@ export const WEB_PAGES = {
   preferences: "/settings/preferences",
   /** Sign-in (Google or a code by email). Google's way back sends errors here as `?error=<code>`. Added 2026-11-08 (task #13). */
   signIn: "/sign-in",
+  /** Raft Desktop's Google sign-in, in the system browser (account.ts RAFT_HANDOFF): `?h=<handoff id>` (and `&error=<code>` back from Google). */
+  raftSignIn: "/signin/raft",
+  /** Where that browser lands once signed in: "You're signed in. Go back to Raft." */
+  raftSignInDone: "/signin/raft/done",
   /** Onboarding's last step (2026-11-08): connect Raft and choose agents, or skip it. */
   welcomeAgents: "/welcome/agents",
   /** Settings > Dynamic delegation: a section of its own, out of Agents (2026-11-16): the switch, who handles what, pinned senders, the owner's rules. */
@@ -599,6 +613,33 @@ export const WEB_HTML_HEADERS = {
 export const KIT_ENV_ATTR = "data-kit-env";
 /** The app's page with the environment's say on its <html> (the first tag of the kind; a page without one is left as it is). */
 export const withKitEnv = (html: string): string => html.replace(/<html(?=[\s>])/, `<html ${KIT_ENV_ATTR}="on"`);
+
+/**
+ * Task #361 (2026-12-06: "everything behind a feature flag", "ship to dev, never prod"): the page's speed and memory
+ * experiments are on in an environment whose answer of the app's page says so on its <html>, and nowhere else (the cloud's
+ * SPEED_ON: dev alone; production never sets it, cloud/test/config-drift.test.ts). A browser may still turn them off for
+ * itself (web/src/lib/speed.ts, Settings' "Speed experiments (dev)" row, shown only on a marked page). A page without the
+ * mark is exactly what it was.
+ */
+export const SPEED_ENV_ATTR = "data-speed-env";
+/**
+ * Task #361 step 1: the page's first script where the speed experiments are on (web/src/speed-boot.ts): a plain script
+ * before app.js, of the same build (its `?v=`), which sends the boot's first reads before app.js has come and run.
+ */
+export const SPEED_BOOT_PATH = "/speed-boot.js";
+/**
+ * The app's page with the environment's say on its <html> (the first tag of the kind; a page without one is left as it
+ * is), and speed-boot.js named with app.js's own build id (a page that names no app.js gets none): before the stylesheet,
+ * so that it runs as soon as it is here (a script after a stylesheet waits for it), else just before app.js.
+ */
+export function withSpeedEnv(html: string): string {
+  const marked = html.replace(/<html(?=[\s>])/, `<html ${SPEED_ENV_ATTR}="on"`);
+  const app = /<script type="module" src="\/app\.js(\?v=[0-9a-f]{16})?"/.exec(marked);
+  if (!app) return marked;
+  const boot = `<script src="${SPEED_BOOT_PATH}${app[1] ?? ""}"></script>`;
+  const css = marked.search(/<link rel="stylesheet"/);
+  return css >= 0 && css < app.index ? marked.slice(0, css) + boot + marked.slice(css) : marked.slice(0, app.index) + boot + marked.slice(app.index);
+}
 
 /**
  * Task #348 (rUI theme in Raft Desktop): Hachi opened inside Raft Desktop is drawn in the "rui" theme; everywhere else

@@ -57,6 +57,8 @@ import { errorBody } from "./error-schema.ts";
 import { planKeepParams, planLimitsView } from "./plans.ts";
 import { HACHI_CHAT_AT_DOCS, HACHI_CHAT_FILES_MAX, HACHI_CHAT_WITH_WHO_DOC, HACHI_CHAT_FILE_MAX_BYTES, HACHI_CHAT_IMAGE_SIDE_MAX, HACHI_CHAT_SENDS_PER_MINUTE, HACHI_CHAT_WITH_BIG_FILES_DOC, HACHI_CHAT_WITH_DIMS_DOC, HACHI_CHAT_WITH_PEOPLE_DOC, HACHI_CHAT_WITH_FILES_DOC, HACHI_CHAT_WITH_LONG_DOC, HACHI_SESSIONS_ALL_DOC, MAX_HACHI_SESSIONS_PER_PUP, MAX_PUPS, hachiChatAt, hachiChatPerson, hachiChatRequestID, hachiChatFileDims, hachiChatTextOrNone, hachiChatView, hachiPupView, hachiSessionID, hachiSessionTitle, hachiSessionView, pupFilePath, pupFilesList, pupConfig, pupID, pupInstructions, pupName, avatarCode, avatarCodeOrNone } from "./hachi-chat.ts";
 import { oauthToken } from "./gmail.ts";
+import { MAIL_FOLDERS, MAIL_LABELS, MAIL_LABEL_OPS, mailInboxSettings, mailInboxShown } from "./mail.ts";
+import { MAIL_RECIPIENTS_DEFAULT, MAIL_RECIPIENTS_MAX, MAX_EMAIL_FILES, MAX_MAIL_RECIPIENT_QUERY, mailDraftID, mailDraftText, mailDraftView, mailFileRef, mailRecipient, mailRecipients, mailSubject } from "./mail-compose.ts";
 import { MAX_SNOOZES, snoozeItem } from "./snooze.ts";
 import {
   MAX_ACTIVE_DRAFTS,
@@ -64,6 +66,7 @@ import {
   MAX_DRAFT_FINAL_LENGTH,
   MAX_DRAFT_READ,
   draftInstruction,
+  draftOutcomeAbout,
   draftRequestID,
   draftText,
   draftView,
@@ -84,7 +87,7 @@ import { ASK_FILES_MAX, QUESTION_PARTS_MAX, SKILL_EDIT_CHOICES, answerPartText, 
 import { chatLastAgent, taskReportID } from "./asks.ts";
 import { MAX_STORED_UPLOADS, MAX_UPLOAD_BYTES, MAX_UPLOAD_CHUNKS, fileName, uploadApprovalID, uploadChunkData, uploadID, uploadInfo, uploadOwner } from "./uploads.ts";
 import { syncPullParams, syncPullResult } from "./sync.ts";
-import { HACHI_AGENT_LEVELS, HACHI_MODELS, HACHI_MEMORY_ENTRY_SECTIONS, HACHI_MEMORY_NOTES, hachiMemoryOwn, HACHI_SCREEN_OPS, HACHI_SCREEN_TIMEOUT_MS, HACHI_SIGN_IN_OPS, HACHI_SIGN_IN_TIMEOUT_MS, hachiScreenLink, hachiSignInValues, hachiSignInView, signInStep, MAX_HACHI_MEMORY_KEY, MAX_HACHI_MEMORY_TEXT, agentTest, hachiAgentState, hachiDreams, hachiMemory, HACHI_ROUTINE_OPS, hachiRoutineID, hachiRoutineTime, hachiRoutines, hachiUsage, timeZoneName, isMcpAgentID, mcpAgentID, mcpAgentName, mcpAgentView, mcpAgentsResult, webhookKey } from "./mcp-agents.ts";
+import { HACHI_AGENT_LEVELS, HACHI_MODELS, HACHI_MEMORY_ENTRY_SECTIONS, HACHI_MEMORY_NOTES, hachiMemoryOwn, HACHI_SCREEN_OPS, HACHI_SCREEN_TIMEOUT_MS, HACHI_SIGN_IN_OPS, HACHI_SIGN_IN_TIMEOUT_MS, hachiScreenLink, hachiSignInValues, hachiSignInView, signInStep, MAX_HACHI_MEMORY_KEY, MAX_HACHI_MEMORY_TEXT, agentTest, hachiAgentState, hachiDreams, hachiMemory, HACHI_ROUTINE_OPS, hachiRoutineID, hachiRoutineTime, hachiRoutines, hachiUsage, timeZoneName, isMcpAgentID, mcpAgentID, mcpAgentName, mcpAgentView, mcpAgentsResult, manusApiKey, webhookKey } from "./mcp-agents.ts";
 import { toolID, toolsView } from "./tools.ts";
 import { HACHI_HANDOFF_OPS, hachiHandoffView, webAppConnectResult, webAppFinishResult, webAppID, webAppsView } from "./web-apps.ts";
 import { dsDraftID } from "./docusign.ts";
@@ -151,6 +154,11 @@ export interface ActionDef<P extends Shape, R> {
    * unread_summary `todo`).
    */
   readonly retiredParams?: readonly (keyof P & string)[];
+  /**
+   * Task #356: params only the owner's own page sends (Bcc, recipients of a reply, several files, a Gmail draft to send):
+   * the agent manifest and the MCP tools leave them out, and the cloud refuses an agent's call that carries one.
+   */
+  readonly ownerParams?: readonly (keyof P & string)[];
 }
 
 function define<P extends Shape, R, const C extends boolean | undefined = undefined>(def: ActionDef<P, R> & { cloud?: C }): ActionDef<P, R> & (C extends true ? { readonly cloud: true } : {}) {
@@ -252,8 +260,24 @@ export const draftRecipientPreviewResult = refine(
   },
 );
 
-/** send_message and compose_email: a text, a file, or both. */
-const textOrFile = (p: { text?: string; attachmentId?: string }) => (p.text === undefined && p.attachmentId === undefined ? "text is required (or attachmentId)" : null);
+/**
+ * send_message and compose_email: a text, a file, or both. Task #356: files are attachmentId (one, as before) or attachmentIds
+ * (several, gmail-compose.v1), not both; a Gmail draft sent (mailDraftId) may carry its words and files itself.
+ */
+const textOrFile = (p: { text?: string; attachmentId?: string; attachmentIds?: string[]; mailDraftId?: string; dropFiles?: string[] }) =>
+  p.attachmentId !== undefined && p.attachmentIds !== undefined
+    ? "give attachmentId or attachmentIds, not both"
+    : p.dropFiles !== undefined && p.mailDraftId === undefined
+      ? "dropFiles goes with mailDraftId (the draft's files)"
+      : p.text === undefined && p.attachmentId === undefined && !p.attachmentIds?.length && p.mailDraftId === undefined
+        ? "text is required (or attachmentId)"
+        : null;
+/** Task #356: several files on one email (gmail-compose.v1), each the uploadId of a finished upload of the owner's. */
+const attachmentIdList = array(uploadID, { min: 1, max: MAX_EMAIL_FILES });
+const ATTACHMENT_IDS_DOC = `Task #356 (gmail-compose.v1), owner only: several files to send with it, up to ${MAX_EMAIL_FILES} (each the uploadId of a finished upload; all files together at most ${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB); not with attachmentId`;
+const BCC_DOC = "Task #356 (gmail-compose.v1), owner only: Bcc addresses, up to 50";
+const MAIL_DRAFT_SEND_DOC = "Task #356 (gmail-drafts.v1), owner only: send this Gmail draft (email_draft_save's draftId, or an agent draft's mailDraftId): it is brought up to what this send says first, keeping its files (but dropFiles), then Gmail sends it. Gone from Gmail: sent as a new email as before";
+const DROP_FILES_DOC = "Task #356 (gmail-drafts.v1), owner only, with mailDraftId: files of the draft (their refs) that do not go";
 const ATTACHMENT_DOC = `One file to send with it: the uploadId of a finished upload (at most ${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB). Owner only, from the HACHI web page; agents attach files to a draft instead (draft_reply attachmentId)`;
 /** compose_email: an agent may attach its own upload; the owner sees the file on the approval before it goes (task #47). */
 /**
@@ -313,6 +337,8 @@ export const ACTIONS = {
       cursor: optional(pageCursor),
       source: optional(enumOf(["beeper", "gmail"] as const)),
       todo: optional(boolean()),
+      mailFolder: optional(enumOf(MAIL_FOLDERS)),
+      mailInbox: optional(mailInboxSettings),
     }),
     paramDocs: {
       network: "Chat network name as shown on chats, e.g. WhatsApp, Instagram, LinkedIn, Twitter/X, iMessage, Gmail (case-insensitive)",
@@ -327,11 +353,22 @@ export const ACTIONS = {
       source:
         "Only this source's chats (beeper or gmail; default both, merged), for a quick first page while the other source is slow. First page only: no cursor with it, and its answer has none (page the merged list instead)",
       todo: "Retired (HAC-63: To do is gone): accepted and ignored",
+      mailFolder:
+        "Gmail only (task #356, gmail-folders.v1): this Gmail folder's threads (inbox, starred, sent, drafts, other, spam, trash or all), of every Gmail account or of accountIDs; no other network is asked. inbox and other follow mailInbox",
+      mailInbox:
+        "Task #356 (gmail-folders.v1): each Gmail account's Show in Inbox setting (get_mail_inbox: accountID -> the categories shown besides Primary; an account not in it shows Primary only). With it, Gmail's part of inbox primary is each account's Inbox (in INBOX, its category Primary or shown), of inbox low-priority its Other mail (in INBOX, another category), and mailFolder inbox and other follow it",
     },
     retiredParams: ["todo"],
     defaults: { limit: 25 },
     result: object({ ...page(chatSummary, MAX_PAGE_LIMIT), failedSources }),
-    check: (p) => (p.source !== undefined && p.cursor !== undefined ? "source is for the first page only: page the merged list with its cursor" : null),
+    check: (p) =>
+      p.source !== undefined && p.cursor !== undefined
+        ? "source is for the first page only: page the merged list with its cursor"
+        : p.mailFolder !== undefined && p.inbox !== undefined
+          ? "mailFolder is a Gmail folder of its own: leave inbox out"
+          : p.mailFolder !== undefined && p.network !== undefined && p.network.toLowerCase() !== "gmail"
+            ? "mailFolder is for Gmail only"
+            : null,
     write: false,
     needsApprovalForAgents: false,
     streamed: false,
@@ -420,8 +457,9 @@ export const ACTIONS = {
   }),
 
   draft_reply: define({
+    // HAC-148 (task #417): the last sentence is a fact the agent may use (draftOutcomeEventSummary), not a rule.
     description:
-      "Draft a reply without sending it. For agents it becomes a HACHI draft card in that chat (Send / Edit / Discard for the owner, the chat goes to Unread); nothing is written into the chat app or Gmail. If the owner asked you for this chat's draft, it answers that request. To attach one file, upload it first (upload_file, or upload_begin / upload_chunk / upload_commit) and pass its uploadId as attachmentId. Fails with CONFLICT while the chat has an open draft from someone else. The owner decides whether to send.",
+      "Draft a reply without sending it. For agents it becomes a HACHI draft card in that chat (Send / Edit / Discard for the owner, the chat goes to Unread); nothing is written into the chat app or Gmail. If the owner asked you for this chat's draft, it answers that request. To attach one file, upload it first (upload_file, or upload_begin / upload_chunk / upload_commit) and pass its uploadId as attachmentId. Fails with CONFLICT while the chat has an open draft from someone else. The owner decides whether to send. When the owner sends or discards it, a Raft agent gets a HACHI event saying so.",
     params: object({ chatID, text: sendText, attachmentId: optional(uploadID) }),
     paramDocs: {
       chatID: "Chat ID",
@@ -455,7 +493,20 @@ export const ACTIONS = {
 
   send_message: define({
     description: "Send a text message, optionally as a reply. In a Gmail chat this is a reply in the thread (its text Markdown, sent formatted: see text): to everyone on it (reply-all), or with replyAll false to the sender only. Agents need the owner's approval.",
-    params: object({ chatID, text: optional(sendText), replyToMessageID: optional(messageID), idempotencyKey: optional(idempotencyKey), attachmentId: optional(uploadID), replyAll: optional(boolean()) }),
+    params: object({
+      chatID,
+      text: optional(sendText),
+      replyToMessageID: optional(messageID),
+      idempotencyKey: optional(idempotencyKey),
+      attachmentId: optional(uploadID),
+      replyAll: optional(boolean()),
+      to: optional(mailRecipients(1)),
+      cc: optional(mailRecipients()),
+      bcc: optional(mailRecipients()),
+      attachmentIds: optional(attachmentIdList),
+      mailDraftId: optional(mailDraftID),
+      dropFiles: optional(array(mailFileRef, { min: 1, max: MAX_EMAIL_FILES * 2 })),
+    }),
     paramDocs: {
       chatID: "Chat ID",
       text: `Message text; may be left out when attachmentId is given. ${EMAIL_MARKDOWN_DOC}. Other chats: plain text or Markdown, as before`,
@@ -463,7 +514,14 @@ export const ACTIONS = {
       idempotencyKey: IDEMPOTENCY_DOC,
       attachmentId: ATTACHMENT_DOC,
       replyAll: "Gmail only (task #181): false replies to the sender alone (its Reply-To if set), no Cc; default true, everyone on the thread. Other chats: ignored",
+      to: "Task #356 (gmail-compose.v1), Gmail only, owner only: the reply's To as the owner set it (then cc is the whole Cc, and replyAll is not read); absent: the thread's people as replyAll says",
+      cc: "Task #356 (gmail-compose.v1), Gmail only, owner only, with to: the reply's Cc",
+      bcc: BCC_DOC,
+      attachmentIds: ATTACHMENT_IDS_DOC,
+      mailDraftId: MAIL_DRAFT_SEND_DOC,
+      dropFiles: DROP_FILES_DOC,
     },
+    ownerParams: ["to", "cc", "bcc", "attachmentIds", "mailDraftId", "dropFiles"],
     defaults: {},
     result: object({ chatID, pendingMessageID: messageID }),
     write: true,
@@ -533,6 +591,144 @@ export const ACTIONS = {
     beeper: "POST /v1/chats/{chatID}/pin {pinned} (hachi-bridged's own)",
   }),
 
+  email_label: define({
+    description:
+      "Task #356: star or unstar a Gmail thread, move it to Gmail's Trash or out of it, report it as spam or not spam, or move it to the Inbox (out of Trash and Spam). Each has its way back (mail.ts MAIL_LABEL_UNDO). Gmail only; a computer with gmail-folders.v1. Owner only.",
+    params: object({ chatID, op: enumOf(MAIL_LABEL_OPS) }),
+    paramDocs: {
+      chatID: "The Gmail thread (chat ID)",
+      op: "star, unstar (Gmail's STARRED), trash, untrash (Gmail's Trash), spam, not_spam (Gmail's Spam; not_spam puts it in the Inbox) or inbox (Move to Inbox: out of Trash and Spam, into the Inbox)",
+    },
+    defaults: {},
+    /** The thread's system labels after it, as Gmail has them (mail.ts MAIL_LABELS). */
+    result: object({ chatID, op: enumOf(MAIL_LABEL_OPS), mailLabels: array(enumOf(MAIL_LABELS), { max: MAIL_LABELS.length }) }),
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitPerMinute: 120,
+    beeper: "none (Gmail users.threads.modify, users.threads.trash / untrash)",
+  }),
+
+  email_unsubscribe: define({
+    description:
+      "Task #356: unsubscribe from the list an email came from, from the owner's computer: RFC 8058's one-click POST to its List-Unsubscribe https link (when List-Unsubscribe-Post allows it), or the unsubscribe email to its mailto: address, sent from the thread's Gmail account. The computer reads the email's headers itself; a link that needs the owner's browser is NOT_SUPPORTED (the page opens it). Gmail only; a computer with gmail-unsubscribe.v1. Owner only.",
+    params: object({ chatID, messageID, via: optional(enumOf(["one-click", "mailto"] as const)) }),
+    paramDocs: {
+      chatID: "The Gmail thread (chat ID)",
+      messageID: "The email to unsubscribe from (its List-Unsubscribe)",
+      via: "one-click or mailto (default: one-click when the email allows it, else mailto)",
+    },
+    defaults: {},
+    result: object({ chatID, messageID, via: enumOf(["one-click", "mailto"] as const) }),
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitPerMinute: 20,
+    beeper: "none (Gmail users.messages.get metadata; an https POST to the list's link, or users.messages.send)",
+  }),
+
+  email_draft_save: define({
+    description:
+      "Task #356: save what the owner's composer holds as a real Gmail draft, a reply in a thread (chatID) or a new email (accountID): made the first time (no draftId), brought up to date after (draftId). The draft keeps its files but dropFiles, and takes the new uploads (attachmentIds: used up, the files are the draft's now). A computer with gmail-drafts.v1. Owner only.",
+    params: object({
+      accountID: optional(accountID),
+      chatID: optional(chatID),
+      draftId: optional(mailDraftID),
+      replyToMessageID: optional(messageID),
+      replyAll: optional(boolean()),
+      to: optional(mailRecipients()),
+      cc: optional(mailRecipients()),
+      bcc: optional(mailRecipients()),
+      subject: optional(mailSubject),
+      text: optional(mailDraftText),
+      attachmentIds: optional(attachmentIdList),
+      dropFiles: optional(array(mailFileRef, { min: 1, max: MAX_EMAIL_FILES * 2 })),
+    }),
+    paramDocs: {
+      accountID: "A new email: the Gmail account it is from (gmail:<address>); not with chatID",
+      chatID: "A reply: the Gmail thread (chat ID); not with accountID",
+      draftId: "The draft to bring up to date (absent: a new draft). Gone from Gmail: NOT_FOUND (save again without it)",
+      replyToMessageID: "A reply: the email it answers (default the thread's newest)",
+      replyAll: "A reply without to: false to the sender only, else everyone on the thread (as send_message)",
+      to: "Recipients (a reply: absent is the thread's people as replyAll says)" + ARRAY_DOC,
+      cc: "Cc" + ARRAY_DOC,
+      bcc: "Bcc" + ARRAY_DOC,
+      subject: "Subject (a reply: absent is Re: the thread's)",
+      text: `The words so far (may be empty). ${EMAIL_MARKDOWN_DOC}`,
+      attachmentIds: `New files for the draft, up to ${MAX_EMAIL_FILES} (finished uploads of the owner's)` + ARRAY_DOC,
+      dropFiles: "Files of the draft (their refs) to take off" + ARRAY_DOC,
+    },
+    defaults: {},
+    result: mailDraftView,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitPerMinute: 120,
+    beeper: "none (Gmail users.drafts.create / users.drafts.update; users.drafts.get and attachments for the files it keeps)",
+    check: (p) =>
+      (p.accountID === undefined) === (p.chatID === undefined)
+        ? "give accountID (a new email) or chatID (a reply), one of them"
+        : p.accountID !== undefined && !/^gmail:[^\s:]+$/.test(p.accountID)
+          ? "accountID must be a Gmail account (gmail:<address>)"
+          : p.chatID !== undefined && !p.chatID.startsWith("gmail:")
+            ? "chatID must be a Gmail thread"
+            : p.dropFiles !== undefined && p.draftId === undefined
+              ? "dropFiles goes with draftId"
+              : null,
+  }),
+
+  email_draft_get: define({
+    description:
+      "Task #356: one Gmail draft as the composer resumes it: by its id (accountID and draftId), or a thread's newest draft (chatID). Its recipients, subject, words (the Markdown Hachi saved, unless it was changed in Gmail since) and files. NOT_FOUND: no such draft. A computer with gmail-drafts.v1. Owner only.",
+    params: object({ accountID: optional(accountID), draftId: optional(mailDraftID), chatID: optional(chatID) }),
+    paramDocs: { accountID: "With draftId: the draft's Gmail account (gmail:<address>)", draftId: "With accountID: the draft", chatID: "Or: a Gmail thread, for its newest draft" },
+    defaults: {},
+    result: mailDraftView,
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "none (Gmail users.drafts.list / users.drafts.get)",
+    check: (p) => (p.chatID !== undefined ? (p.accountID !== undefined || p.draftId !== undefined ? "give chatID alone, or accountID and draftId" : null) : p.accountID === undefined || p.draftId === undefined ? "give accountID and draftId, or chatID" : null),
+  }),
+
+  email_draft_delete: define({
+    description: "Task #356: delete a Gmail draft (the owner discarded it in the composer). deleted false: it was not there any more (sent or deleted elsewhere). A computer with gmail-drafts.v1. Owner only.",
+    params: object({ accountID, draftId: mailDraftID }),
+    paramDocs: { accountID: "The draft's Gmail account (gmail:<address>)", draftId: "The draft" },
+    defaults: {},
+    result: object({ accountID, draftId: mailDraftID, deleted: boolean() }),
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitPerMinute: 120,
+    beeper: "none (Gmail users.drafts.delete)",
+  }),
+
+  mail_recipients: define({
+    description:
+      "Task #356: whom the owner may mean while typing an address: people from their own mail (the threads this computer has read) and their Google contacts and Other contacts (only when the account's grant already has those scopes), whose name or address has the words typed. Best first. A computer with gmail-compose.v1. Owner only.",
+    params: object({ query: string({ min: 1, max: MAX_MAIL_RECIPIENT_QUERY }), accountID: optional(accountID), limit: optional(integer({ min: 1, max: MAIL_RECIPIENTS_MAX })) }),
+    paramDocs: { query: "What is typed (words of a name or an address)", accountID: "Only this Gmail account's people (default every account's)", limit: `At most this many (default ${MAIL_RECIPIENTS_DEFAULT})` },
+    defaults: { limit: MAIL_RECIPIENTS_DEFAULT },
+    result: object({ items: array(mailRecipient, { max: MAIL_RECIPIENTS_MAX }) }),
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "none (the computer's own list of the owner's correspondents, from Gmail thread metadata and the People API)",
+  }),
+
   remove_account: define({
     description: "Remove a chat account (sign out of that network; for Gmail: revoke J-Inbox's access at Google and forget the account). Owner only, from the web page.",
     params: object({ accountID }),
@@ -558,6 +754,10 @@ export const ACTIONS = {
       text: optional(sendText),
       idempotencyKey: optional(idempotencyKey),
       attachmentId: optional(uploadID),
+      bcc: optional(mailRecipients()),
+      attachmentIds: optional(attachmentIdList),
+      mailDraftId: optional(mailDraftID),
+      dropFiles: optional(array(mailFileRef, { min: 1, max: MAX_EMAIL_FILES * 2 })),
     }),
     paramDocs: {
       accountID: "The Gmail account to send from: gmail:<address> (from status.accounts)",
@@ -567,7 +767,12 @@ export const ACTIONS = {
       text: `Body; may be left out when attachmentId is given. ${EMAIL_MARKDOWN_DOC}`,
       idempotencyKey: IDEMPOTENCY_DOC,
       attachmentId: EMAIL_ATTACHMENT_DOC,
+      bcc: BCC_DOC,
+      attachmentIds: ATTACHMENT_IDS_DOC,
+      mailDraftId: MAIL_DRAFT_SEND_DOC,
+      dropFiles: DROP_FILES_DOC,
     },
+    ownerParams: ["bcc", "attachmentIds", "mailDraftId", "dropFiles"],
     defaults: {},
     result: object({ accountID, chatID, pendingMessageID: messageID }),
     write: true,
@@ -582,7 +787,7 @@ export const ACTIONS = {
   forward_email: define({
     description:
       "Forward one email of a Gmail thread (task #181), as a new email from the same account: subject \"Fwd: <its subject>\", your text, then the forwarded message (its From, Date, Subject, To and Cc, then its text) and its attachments (all files together at most 25 MiB). Plain text. Agents need the owner's approval.",
-    params: object({ chatID, messageID, to: recipients(1), cc: optional(recipients(0)), text: optional(sendText), idempotencyKey: optional(idempotencyKey), attachmentId: optional(uploadID) }),
+    params: object({ chatID, messageID, to: recipients(1), cc: optional(recipients(0)), text: optional(sendText), idempotencyKey: optional(idempotencyKey), attachmentId: optional(uploadID), bcc: optional(mailRecipients()), attachmentIds: optional(attachmentIdList) }),
     paramDocs: {
       chatID: "The Gmail thread (chat ID)",
       messageID: "The message to forward (an email of that thread)",
@@ -591,7 +796,11 @@ export const ACTIONS = {
       text: "Your note above the forwarded message, plain text (may be left out)",
       idempotencyKey: IDEMPOTENCY_DOC,
       attachmentId: EMAIL_ATTACHMENT_DOC,
+      bcc: BCC_DOC,
+      attachmentIds: ATTACHMENT_IDS_DOC,
     },
+    ownerParams: ["bcc", "attachmentIds"],
+    check: (p) => (p.attachmentId !== undefined && p.attachmentIds !== undefined ? "give attachmentId or attachmentIds, not both" : null),
     defaults: {},
     result: object({ accountID, chatID, pendingMessageID: messageID }),
     write: true,
@@ -745,8 +954,13 @@ export const ACTIONS = {
 
   discard_draft: define({
     description: "Throw a draft away (or put an expired or failed request aside). Owner only.",
-    params: object({ requestId: draftRequestID }),
-    paramDocs: { requestId: "requestId from list_drafts" },
+    /**
+     * `about` (added 2026-12-08, HAC-148, task #417): the chat's who / channel / subject as the page knows them, only to word
+     * the outcome event to the draft's agent (protocol draftOutcomeEventSummary; never the text, never kept in the clear).
+     * Absent (an older page or app): the event leaves them out. A cloud from before refuses it (strict): the page sends again without.
+     */
+    params: object({ requestId: draftRequestID, about: optional(draftOutcomeAbout) }),
+    paramDocs: { requestId: "requestId from list_drafts", about: "Optional: the chat's title or person (who), its service (channel) and an email's subject, for the one line that tells the draft's agent" },
     defaults: {},
     result: draftView,
     write: true,
@@ -766,8 +980,9 @@ export const ACTIONS = {
      * agent only, the text the owner sent (at most MAX_DRAFT_FINAL_LENGTH): passed on to that agent's sealed log for its
      * nightly look back, never kept by the cloud; ignored for any other agent's draft.
      */
-    params: object({ requestId: draftRequestID, edited: optional(boolean()), final: optional(text({ min: 1, max: MAX_DRAFT_FINAL_LENGTH })) }),
-    paramDocs: { requestId: "requestId of a drafted request", edited: "Optional: true when the owner changed the text before sending (only this flag, never the text, for other agents)", final: "Optional, with edited, for a draft of Hachi's own agent: the text the owner sent, for its own memory (never kept by the cloud)" },
+    // `about` (HAC-148, task #417): as discard_draft's.
+    params: object({ requestId: draftRequestID, edited: optional(boolean()), final: optional(text({ min: 1, max: MAX_DRAFT_FINAL_LENGTH })), about: optional(draftOutcomeAbout) }),
+    paramDocs: { requestId: "requestId of a drafted request", edited: "Optional: true when the owner changed the text before sending (only this flag, never the text, for other agents)", final: "Optional, with edited, for a draft of Hachi's own agent: the text the owner sent, for its own memory (never kept by the cloud)", about: "Optional: the chat's title or person (who), its service (channel) and an email's subject, for the one line that tells the draft's agent" },
     defaults: {},
     result: draftView,
     write: true,
@@ -781,8 +996,8 @@ export const ACTIONS = {
 
   list_drafts: define({
     description: "The draft requests not handled yet (pending, drafted, expired, failed), newest first, with the instruction and the draft read from the owner's computer (absent while it is offline). Owner only.",
-    params: object({ chatID: optional(chatID) }),
-    paramDocs: { chatID: "Only this chat's" },
+    params: object({ chatID: optional(chatID), mail: optional(literal(true)) }),
+    paramDocs: { chatID: "Only this chat's", mail: "Task #356: each Gmail draft says its mirror in Gmail's Drafts (mailDraftId), from a computer with gmail-drafts.v1" },
     defaults: {},
     result: object({ items: array(draftView, { max: MAX_ACTIVE_DRAFTS }) }),
     write: false,
@@ -914,6 +1129,23 @@ export const ACTIONS = {
     rateLimitPerMinute: 10,
     beeper: "none",
     check: (p) => ((p.url === undefined) !== (p.key === undefined) ? "url and key go together" : null),
+  }),
+
+  connect_manus: define({
+    description:
+      "Connect Manus (manus.im) with the owner's Manus API key (task #397): Hachi checks the key with Manus, registers a webhook on the owner's Manus account for Hachi, keeps the key sealed (never shown again) and adds an agent named Manus, allowed at once. A hand-off to it becomes a Manus task; its reply comes back as a draft for the owner to approve. One Manus per account. Owner only.",
+    params: object({ key: manusApiKey }),
+    paramDocs: { key: "The Manus API key (Manus > Settings > Developers); stored sealed, never shown again" },
+    defaults: {},
+    result: mcpAgentView,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitPerMinute: 5,
+    beeper: "none: the key goes to Manus's API only",
   }),
 
   set_hachi_agent: define({
@@ -2497,6 +2729,36 @@ export const ACTIONS = {
     rateLimitPerMinute: 60,
     beeper: "none: the room keeps it",
   }),
+  get_mail_inbox: define({
+    description: "Task #356: each Gmail address's Show in Inbox setting (Settings > Email): the categories its Inbox shows besides Primary, by Gmail accountID. An address not in it shows Primary only. Kept with the account, the same on every device. Owner only.",
+    params: object({}),
+    paramDocs: {},
+    defaults: {},
+    result: object({ accounts: mailInboxSettings }),
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    beeper: "none: the room keeps it",
+  }),
+  set_mail_inbox: define({
+    description: "Task #356: set one Gmail address's Show in Inbox setting (the categories its Inbox shows besides Primary; empty: Primary only). Every other device of the owner's is told (prefs). Owner only.",
+    params: object({ accountID, shown: mailInboxShown }),
+    paramDocs: { accountID: "The Gmail account: gmail:<address>", shown: "The categories shown besides Primary: updates, promotions, social, forums (empty: Primary only)" + ARRAY_DOC },
+    defaults: {},
+    result: object({ accounts: mailInboxSettings }),
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    timeoutMs: REQUEST_TIMEOUT_MS,
+    rateLimitPerMinute: 60,
+    beeper: "none: the room keeps it",
+    check: (p) => (/^gmail:[^\s:]+$/.test(p.accountID) ? null : "accountID must be a Gmail account (gmail:<address>)"),
+  }),
   list_sent_by: define({
     description:
       "HAC-109 step 5: who of the workspace sent these messages of one chat through Hachi: for each one the room kept, the person (their id and name) and who wrote the words (person: they did; agent: an agent's draft, or an agent's send the person approved, sent as written). A message sent from the app itself, one from before HAC-109 step 5, or one the room no longer keeps is not in the answer. The room keeps no message id (a keyed hash of it) and no text. Owner only.",
@@ -2549,8 +2811,8 @@ export const ACTIONS = {
 
   draft_store_get: define({
     description: "Internal: read draft or delegation requests (instruction, draft) from the owner's computer. Unknown ids are left out.",
-    params: object({ requestIds: array(storedRequestID, { min: 1, max: MAX_DRAFT_READ }) }),
-    paramDocs: { requestIds: "Request ids" },
+    params: object({ requestIds: array(storedRequestID, { min: 1, max: MAX_DRAFT_READ }), mail: optional(literal(true)) }),
+    paramDocs: { requestIds: "Request ids", mail: "Task #356 (gmail-drafts.v1): each Gmail draft's mirror in Gmail's Drafts too (mailDraftId, mailDraft)" },
     defaults: {},
     result: object({ items: array(storedDraft, { max: MAX_DRAFT_READ }) }),
     write: false,
@@ -3325,6 +3587,16 @@ export type ActionParams<A extends ActionName> = Infer<Actions[A]["params"]>;
 export type ActionResult<A extends ActionName> = Infer<Actions[A]["result"]>;
 
 export const ACTION_NAMES = Object.freeze(Object.keys(ACTIONS) as ActionName[]);
+
+/** The params an agent is never shown or let send (retiredParams, and task #356's ownerParams): the manifest and MCP tools leave them out. */
+export function agentOmitted(def: { retiredParams?: readonly string[]; ownerParams?: readonly string[] }): string[] {
+  return [...(def.retiredParams ?? []), ...(def.ownerParams ?? [])];
+}
+
+/** Task #356: the owner-only params (ownerParams) a call carries; the cloud refuses an agent's call with any. */
+export function ownerParamsIn(action: ActionName, params: Record<string, unknown>): string[] {
+  return ((ACTIONS[action] as { ownerParams?: readonly string[] }).ownerParams ?? []).filter((k) => params[k] !== undefined);
+}
 
 /** Actions the cloud answers itself (`cloud: true`): never in a `req` frame. */
 export type CloudActionName = { [K in ActionName]: Actions[K] extends { cloud: true } ? K : never }[ActionName];

@@ -139,6 +139,12 @@ export class ThreadMetaCache {
     return t;
   }
 
+  /** Task #356 (recipient suggestions): every kept thread of an account, as kept (list headers and labels), in no order. Reads change nothing. */
+  *threadsOf(email: string): Iterable<GThread> {
+    const prefix = `${email}\u0000`;
+    for (const [k, e] of this.m) if (k.startsWith(prefix)) yield e.thread;
+  }
+
   /** What an email's HTML shows, as worked out before: null, what its plain part says; a text, what it shows instead; undefined, not known. */
   shownOf(email: string, messageId: string): string | null | undefined {
     const k = ThreadMetaCache.key(email, messageId);

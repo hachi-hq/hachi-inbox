@@ -10,8 +10,15 @@ import { readFileSync } from "node:fs";
 import { DRAFT_KEEP_MS, parse, storedDraft, uploadID, type StoredDraft } from "@j-inbox/protocol";
 import { writeAtomic } from "./config.ts";
 
-/** attachmentId: the upload (uploads.ts) the agent attached to its draft; its name and size live in the upload store. */
-type Entry = Omit<StoredDraft, "attachment"> & { createdAt: number; deadline: number; updatedAt: number; attachmentId?: string };
+/**
+ * attachmentId: the upload (uploads.ts) the agent attached to its draft; its name and size live in the upload store.
+ * Task #356: a Gmail thread's draft's mirror in Gmail's Drafts (gmail/mirror.ts): its id (mailDraftId) and when it was made
+ * or last brought up to date (mailMirroredAt), or where it went (mailDraft: sent, gone).
+ */
+type Entry = Omit<StoredDraft, "attachment"> & { createdAt: number; deadline: number; updatedAt: number; attachmentId?: string; mailMirroredAt?: number };
+
+/** Task #356: a draft's mirror in Gmail's Drafts, as the store keeps it. */
+export type MirrorInfo = { requestId: string; chatID: string; text?: string; attachmentId?: string; mailDraftId?: string; mailMirroredAt?: number; mailDraft?: "kept" | "sent" | "gone" };
 
 /** The cloud keeps at most MAX_ACTIVE_DRAFTS (50) drafts and MAX_ACTIVE_DELEGATIONS (50) delegations open; room for those and some that were not purged yet. */
 const MAX_ENTRIES = 200;
@@ -50,28 +57,75 @@ export class DraftStore {
       if (!j || j.v !== 1 || !Array.isArray(j.entries)) return;
       for (const e of j.entries.slice(-this.max)) {
         if (!e || typeof e !== "object") continue;
-        const { createdAt, deadline, updatedAt, attachmentId, ...rest } = e as Record<string, unknown>;
+        const { createdAt, deadline, updatedAt, attachmentId, mailMirroredAt, ...rest } = e as Record<string, unknown>;
         const d = parse(storedDraft, rest);
         if (!d.ok || d.value.attachment || ![createdAt, deadline, updatedAt].every((t) => Number.isSafeInteger(t) && (t as number) >= 0)) continue;
         if (attachmentId !== undefined && !parse(uploadID, attachmentId).ok) continue;
-        this.entries.set(d.value.requestId, { ...d.value, createdAt: createdAt as number, deadline: deadline as number, updatedAt: updatedAt as number, ...(attachmentId ? { attachmentId: attachmentId as string } : {}) });
+        this.entries.set(d.value.requestId, { ...d.value, createdAt: createdAt as number, deadline: deadline as number, updatedAt: updatedAt as number, ...(attachmentId ? { attachmentId: attachmentId as string } : {}), ...(Number.isSafeInteger(mailMirroredAt) ? { mailMirroredAt: mailMirroredAt as number } : {}) });
       }
     } catch {
       // An unreadable file is ignored (and replaced on the next write): the cloud then sees the requests as gone.
     }
   }
 
+  /** Task #356: told of the mirrors of requests the store forgets by itself (too old, over the cap), so their Gmail drafts go too. */
+  onForget?: (gone: MirrorInfo[]) => void;
+
   /** Forget what is too old, then the oldest beyond the cap. True when something went. */
   private purge(): boolean {
     const now = this.now();
     let changed = false;
-    for (const [id, e] of this.entries) if (now - e.createdAt >= this.keepMs) this.entries.delete(id), (changed = true);
-    for (const id of this.entries.keys()) {
-      if (this.entries.size <= this.max) break;
+    const mirrored: MirrorInfo[] = [];
+    const drop = (id: string) => {
+      const e = this.entries.get(id);
+      if (e?.mailDraftId) mirrored.push(this.mirrorInfo(e));
       this.entries.delete(id);
       changed = true;
+    };
+    for (const [id, e] of this.entries) if (now - e.createdAt >= this.keepMs) drop(id);
+    for (const id of this.entries.keys()) {
+      if (this.entries.size <= this.max) break;
+      drop(id);
     }
+    if (mirrored.length) this.onForget?.(mirrored);
     return changed;
+  }
+
+  private mirrorInfo(e: Entry): MirrorInfo {
+    return { requestId: e.requestId, chatID: e.chatID, ...(e.text !== undefined ? { text: e.text } : {}), ...(e.attachmentId ? { attachmentId: e.attachmentId } : {}), ...(e.mailDraftId ? { mailDraftId: e.mailDraftId } : {}), ...(e.mailMirroredAt !== undefined ? { mailMirroredAt: e.mailMirroredAt } : {}), ...(e.mailDraft ? { mailDraft: e.mailDraft } : {}) };
+  }
+
+  /** Task #356: a request's draft and its mirror in Gmail's Drafts (null: not here). */
+  mirrorOf(requestId: string): MirrorInfo | null {
+    const e = this.entries.get(requestId);
+    return e && this.has(requestId) ? this.mirrorInfo(e) : null;
+  }
+
+  /** Task #356 review: the request whose mirror in Gmail's Drafts this draft is (null: none here, so the owner's own). */
+  requestOfMirror(draftId: string): string | null {
+    for (const e of this.entries.values()) if (e.mailDraftId === draftId && this.has(e.requestId)) return e.requestId;
+    return null;
+  }
+
+  /** Task #356: the mirrors of these requests (those that have one). */
+  mirrorsOf(ids: readonly string[]): MirrorInfo[] {
+    return [...new Set(ids)].map((id) => this.entries.get(id)).filter((e): e is Entry => !!e?.mailDraftId).map((e) => this.mirrorInfo(e));
+  }
+
+  /** Task #356: where a request's mirror is now (its id and time, or where it went). false: no such request here. Saved quietly: a lost write only asks Gmail again. */
+  setMirror(requestId: string, m: { mailDraftId: string; mailMirroredAt: number } | { mailDraft: "sent" | "gone" }): boolean {
+    const e = this.entries.get(requestId);
+    if (!e) return false;
+    if ("mailDraftId" in m) {
+      e.mailDraftId = m.mailDraftId;
+      e.mailMirroredAt = m.mailMirroredAt;
+      delete e.mailDraft;
+    } else {
+      delete e.mailDraftId;
+      e.mailDraft = m.mailDraft;
+    }
+    this.saveQuietly();
+    return true;
   }
 
   private save() {
@@ -92,7 +146,9 @@ export class DraftStore {
     const now = this.now();
     const before = this.entries.get(p.requestId);
     this.entries.delete(p.requestId);
-    this.entries.set(p.requestId, { requestId: p.requestId, chatID: p.chatID, instruction: p.instruction, createdAt: before?.createdAt ?? now, deadline: Date.parse(p.deadline) || now, updatedAt: now });
+    // Task #356: a request asked again keeps its mirror in Gmail's Drafts (its next draft brings it up to date).
+    const mirror = before?.mailDraftId && before.chatID === p.chatID ? { mailDraftId: before.mailDraftId, ...(before.mailMirroredAt !== undefined ? { mailMirroredAt: before.mailMirroredAt } : {}) } : {};
+    this.entries.set(p.requestId, { requestId: p.requestId, chatID: p.chatID, instruction: p.instruction, createdAt: before?.createdAt ?? now, deadline: Date.parse(p.deadline) || now, updatedAt: now, ...mirror });
     this.purge();
     try {
       this.save();

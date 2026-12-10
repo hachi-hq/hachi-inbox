@@ -83,6 +83,8 @@ type Chat struct {
 	Title        string
 	Group        bool
 	Participants []Participant
+	// MessageRequest: someone else started it and the owner has not accepted it (SetMessageRequest; a reply accepts it).
+	MessageRequest bool `json:",omitempty"`
 }
 
 // Sent is a message the bridge sent to the network.
@@ -120,6 +122,8 @@ type SentLog struct {
 	Messages     []Sent         `json:"messages"`
 	Reactions    []SentReaction `json:"reactions"`
 	ReadReceipts []SentReceipt  `json:"readReceipts"`
+	// Accepted: the chats (network IDs) whose message request the bridge accepted.
+	Accepted []string `json:"accepted,omitempty"`
 }
 
 type Connector struct {
@@ -373,6 +377,7 @@ func (c *Connector) Sent() SentLog {
 		Messages:     append([]Sent{}, c.sent.Messages...),
 		Reactions:    append([]SentReaction{}, c.sent.Reactions...),
 		ReadReceipts: append([]SentReceipt{}, c.sent.ReadReceipts...),
+		Accepted:     append([]string(nil), c.sent.Accepted...),
 	}
 }
 
@@ -438,6 +443,31 @@ func (c *Connector) CreateChat(ctx context.Context, loginID, chatID, title strin
 	return chat, nil
 }
 
+// SetMessageRequest makes a chat a message request on the network, or accepts it there (as in the network's own app),
+// and tells the bridge, as a network's chat sync does.
+func (c *Connector) SetMessageRequest(ctx context.Context, chatID string, request bool) error {
+	chat := c.Chat(chatID)
+	if chat == nil {
+		return fmt.Errorf("no chat %q", chatID)
+	}
+	ul, err := c.login(chat.LoginID)
+	if err != nil {
+		return err
+	}
+	c.mu.Lock()
+	chat.MessageRequest = request
+	c.mu.Unlock()
+	c.saveChat(ctx, chat)
+	res := ul.QueueRemoteEvent(&simplevent.ChatResync{
+		EventMeta: simplevent.EventMeta{Type: bridgev2.RemoteEventChatResync, PortalKey: c.key(chat)},
+		ChatInfo:  &bridgev2.ChatInfo{MessageRequest: &request},
+	})
+	if !res.Success {
+		return fmt.Errorf("chat resync failed: %v", res.Error)
+	}
+	return nil
+}
+
 func (c *Connector) key(chat *Chat) networkid.PortalKey {
 	return networkid.PortalKey{ID: networkid.PortalID(chat.ID), Receiver: networkid.UserLoginID(chat.LoginID)}
 }
@@ -474,10 +504,12 @@ func (c *Connector) chatInfo(chat *Chat) *bridgev2.ChatInfo {
 		roomType = database.RoomTypeDefault
 	}
 	title := chat.Title
+	request := chat.MessageRequest
 	info := &bridgev2.ChatInfo{
-		Name:    &title,
-		Type:    &roomType,
-		Members: &bridgev2.ChatMemberList{IsFull: true, MemberMap: members, TotalMemberCount: len(members)},
+		Name:           &title,
+		Type:           &roomType,
+		Members:        &bridgev2.ChatMemberList{IsFull: true, MemberMap: members, TotalMemberCount: len(members)},
+		MessageRequest: &request,
 	}
 	if !chat.Group && len(chat.Participants) > 0 {
 		info.Members.OtherUserID = networkid.UserID(chat.Participants[0].ID)
@@ -672,12 +704,29 @@ type Client struct {
 }
 
 var (
-	_ bridgev2.ReactionHandlingNetworkAPI    = (*Client)(nil)
-	_ bridgev2.ReadReceiptHandlingNetworkAPI = (*Client)(nil)
-	_ bridgev2.NetworkAPIWithUserID          = (*Client)(nil)
-	_ bridgev2.MediaResolvingNetworkAPI      = (*Client)(nil)
-	_ bridgev2.DirectMediableNetwork         = (*Connector)(nil)
+	_ bridgev2.ReactionHandlingNetworkAPI        = (*Client)(nil)
+	_ bridgev2.ReadReceiptHandlingNetworkAPI     = (*Client)(nil)
+	_ bridgev2.NetworkAPIWithUserID              = (*Client)(nil)
+	_ bridgev2.MediaResolvingNetworkAPI          = (*Client)(nil)
+	_ bridgev2.DirectMediableNetwork             = (*Connector)(nil)
+	_ bridgev2.MessageRequestAcceptingNetworkAPI = (*Client)(nil)
 )
+
+// HandleMatrixAcceptMessageRequest accepts a chat's message request on the network: bridgev2 asks before a reply goes
+// (its capabilities say a request is accepted with a button, not by the message itself, as X's do).
+func (cl *Client) HandleMatrixAcceptMessageRequest(ctx context.Context, msg *bridgev2.MatrixAcceptMessageRequest) error {
+	chat := cl.c.Chat(string(msg.Portal.ID))
+	if chat == nil {
+		return fmt.Errorf("no chat %q", msg.Portal.ID)
+	}
+	cl.c.mu.Lock()
+	chat.MessageRequest = false
+	cl.c.sent.Accepted = append(cl.c.sent.Accepted, chat.ID)
+	cl.c.saveSentLocked()
+	cl.c.mu.Unlock()
+	cl.c.saveChat(ctx, chat)
+	return nil
+}
 
 // ResolveMedia gives a share's media (Incoming.Share) as mautrix-meta's Instagram does: the video in
 // place of the preview, the link kept in body, the preview as its thumbnail, an edit not to show.
@@ -743,6 +792,7 @@ func (cl *Client) GetCapabilities(ctx context.Context, portal *bridgev2.Portal) 
 		File: event.FileFeatureMap{event.MsgImage: file, event.MsgVideo: file, event.MsgAudio: file, event.MsgFile: file,
 			event.CapMsgVoice: file, event.CapMsgGIF: file, event.CapMsgSticker: file},
 		Reply: event.CapLevelFullySupported, Reaction: event.CapLevelFullySupported, ReactionCount: 1, ReadReceipts: true,
+		MessageRequest: &event.MessageRequestFeatures{AcceptWithButton: event.CapLevelFullySupported},
 	}
 }
 

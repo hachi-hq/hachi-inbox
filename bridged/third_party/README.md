@@ -28,6 +28,18 @@ of the version named below (tests and testdata dropped) plus the patch listed, s
   metadata are as before. A password sign-in (its own captured webview headers) and a web sign-in are unchanged.
   Helpers: `twittermeow` `Client.ClearBrowserHeaders` (`headers.go`), `Client.DeleteCookies` (`client.go`),
   `cookies.Cookies.Delete`. Test: `pkg/connector/login_clienthttp_hachi_test.go`. Keep this on an upgrade.
+  Backport (task #371): upstream 2b95cdc ("accept X Chat requests like x.com", #227), applied as it is plus its
+  `ACCEPT_MESSAGE_REQUEST_URL` in `data/endpoints/endpoints.go` by hand. An accept of a 1:1 X Chat request goes
+  through X's `AcceptMessageRequestMutation` instead of REST's accept, which does not accept an X Chat request; read
+  receipts and typing stay out of requests. Drop it on an upgrade past upstream 2b95cdc.
+  Patch (task #371): a reply to a new 1:1 request that the bridge first saw over REST (no X Chat token yet) went
+  over REST, and X refused it with error 349 ("You cannot send messages to this user"). `pkg/connector/request_hachi.go`:
+  the accept asks X Chat for the chat's token first (`lookUpXChatToken`, `twittermeow` `Client.EnsureConversationToken`
+  in `xchat_token_hachi.go`), and a REST reply refused with 349 gets one accept over X Chat and one more send, which
+  then goes over X Chat (`acceptRequestAfterRefusedReply`, called in `HandleMatrixMessage`). Tests:
+  `pkg/connector/request_hachi_test.go`, `pkg/twittermeow/data/payload/accept_hachi_test.go`. On an upgrade: keep it
+  unless upstream also accepts and sends over X Chat when the chat has no token yet (upstream 1b0d360, which makes a
+  conversation key before a DM send, covers part of this).
   Patch (task:17, 2026-12-07): that cookies step also asks for X's guest cookies (`guest_id`,
   `guest_id_ads`, `guest_id_marketing`, `personalization_id`, optional; `clientHTTPSessionCookieNames`). The sheet set
   them when it opened X's login page, so the phone's GET /messages does not set them again, and the app's browser path

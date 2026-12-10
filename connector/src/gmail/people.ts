@@ -89,13 +89,13 @@ export function addressesOf(person: unknown): string[] {
 
 const SOURCES: Record<PeopleSourceName, { path: (pageToken: string | null, profile: boolean) => string; key: string }> = {
   contacts: {
-    path: (t) => `/v1/people/me/connections?${new URLSearchParams({ personFields: "emailAddresses,photos", pageSize: String(PEOPLE_PAGE_SIZE), ...(t ? { pageToken: t } : {}) })}`,
+    path: (t) => `/v1/people/me/connections?${new URLSearchParams({ personFields: "names,emailAddresses,photos", pageSize: String(PEOPLE_PAGE_SIZE), ...(t ? { pageToken: t } : {}) })}`,
     key: "connections",
   },
   // READ_SOURCE_TYPE_PROFILE: the person's own Google profile photo, as Gmail shows it (a 400 for it: CONTACT alone).
   other: {
     path: (t, profile) => {
-      const q = new URLSearchParams({ readMask: "emailAddresses,photos", pageSize: String(PEOPLE_PAGE_SIZE), ...(t ? { pageToken: t } : {}) });
+      const q = new URLSearchParams({ readMask: "names,emailAddresses,photos", pageSize: String(PEOPLE_PAGE_SIZE), ...(t ? { pageToken: t } : {}) });
       q.append("sources", "READ_SOURCE_TYPE_CONTACT");
       if (profile) q.append("sources", "READ_SOURCE_TYPE_PROFILE");
       return `/v1/otherContacts?${q}`;
@@ -103,18 +103,29 @@ const SOURCES: Record<PeopleSourceName, { path: (pageToken: string | null, profi
     key: "otherContacts",
   },
   directory: {
-    path: (t) => `/v1/people:listDirectoryPeople?${new URLSearchParams({ readMask: "emailAddresses,photos", sources: "DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE", pageSize: String(PEOPLE_PAGE_SIZE), ...(t ? { pageToken: t } : {}) })}`,
+    path: (t) => `/v1/people:listDirectoryPeople?${new URLSearchParams({ readMask: "names,emailAddresses,photos", sources: "DIRECTORY_SOURCE_TYPE_DOMAIN_PROFILE", pageSize: String(PEOPLE_PAGE_SIZE), ...(t ? { pageToken: t } : {}) })}`,
     key: "people",
   },
 };
 
-/** One source's address -> photo URL. refused: Google said no (none); failed: try again later (what it said before stands). */
-export type SourceRead = { ok: true; photos: Map<string, string>; people: number } | { ok: false; refused: boolean };
+/**
+ * One source's address -> photo URL, and (task #356, recipient suggestions) address -> the person's name ("" for none).
+ * refused: Google said no (none); failed: try again later (what it said before stands).
+ */
+export type SourceRead = { ok: true; photos: Map<string, string>; names: Map<string, string>; people: number } | { ok: false; refused: boolean };
+
+/** A person's display name (one line, at most 200 characters), or "". */
+export function nameOf(person: unknown): string {
+  if (!isObj(person) || !Array.isArray(person.names)) return "";
+  const n = person.names.find((x: unknown) => isObj(x) && typeof x.displayName === "string" && x.displayName.trim());
+  return n ? String(n.displayName).replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]+/g, " ").trim().slice(0, 200) : "";
+}
 
 /** Every page of one source, up to `max` people. */
 export async function readSource(client: PeopleClient, name: PeopleSourceName, ctx: GCallOptions = {}, max = PEOPLE_MAX_PER_SOURCE): Promise<SourceRead> {
   const src = SOURCES[name];
   const photos = new Map<string, string>();
+  const names = new Map<string, string>();
   let people = 0;
   let token: string | null = null;
   let profile = name === "other";
@@ -129,6 +140,8 @@ export async function readSource(client: PeopleClient, name: PeopleSourceName, c
     for (const person of list) {
       if (people >= max) break;
       people++;
+      const name = nameOf(person);
+      for (const a of addressesOf(person)) if (!names.has(a) || (!names.get(a) && name)) names.set(a, name);
       const url = photoOf(person);
       if (!url) continue;
       for (const a of addressesOf(person)) if (!photos.has(a)) photos.set(a, url);
@@ -137,7 +150,7 @@ export async function readSource(client: PeopleClient, name: PeopleSourceName, c
     if (!next || next === token) break;
     token = next;
   }
-  return { ok: true, photos, people };
+  return { ok: true, photos, names, people };
 }
 
 /** Which sources this grant can read for `email`: a scope for each; the directory only for a Workspace account. */
@@ -243,6 +256,9 @@ export class PeoplePhotos {
   /** Photo id -> URL: ids a result carried stay served while bounded, even after a newer read moved on from them. */
   private byID = new Map<string, string>();
   private last = new Map<PeopleSourceName, Map<string, string>>();
+  /** Task #356: every address the sources gave and the person's name ("" for none), for recipient suggestions. Memory only. */
+  private lastNames = new Map<PeopleSourceName, Map<string, string>>();
+  private names = new Map<string, string>();
   private bytes = new Map<string, { mimeType: string; bytes: Uint8Array }>();
   private bytesTotal = 0;
   private reading: Promise<void> | null = null;
@@ -254,6 +270,11 @@ export class PeoplePhotos {
 
   constructor(private readonly o: PeoplePhotosOptions) {
     this.now = o.now ?? Date.now;
+  }
+
+  /** Task #356: the people the sources gave (address -> name, "" for none), for recipient suggestions. */
+  contacts(): ReadonlyMap<string, string> {
+    return this.names;
   }
 
   /** How many addresses have a photo. */
@@ -300,12 +321,22 @@ export class PeoplePhotos {
     if (grant === undefined) return;
     const wanted = sourcesFor(this.o.email, grant);
     const next = new Map<PeopleSourceName, Map<string, string>>();
+    const nextNames = new Map<PeopleSourceName, Map<string, string>>();
     for (const name of wanted) {
       const r = await readSource(this.o.client, name, ctx, this.o.maxPerSource).catch((): SourceRead => ({ ok: false, refused: false }));
-      if (r.ok) next.set(name, r.photos);
-      else if (!r.refused && this.last.has(name)) next.set(name, this.last.get(name)!);
+      if (r.ok) next.set(name, r.photos), nextNames.set(name, r.names);
+      else if (!r.refused && this.last.has(name)) next.set(name, this.last.get(name)!), nextNames.set(name, this.lastNames.get(name) ?? new Map());
     }
     this.last = next;
+    this.lastNames = nextNames;
+    const names = new Map<string, string>();
+    for (const name of ["contacts", "other", "directory"] as const) {
+      for (const [a, n] of nextNames.get(name) ?? []) {
+        if (names.size >= PEOPLE_MAX_ADDRESSES) break;
+        if (!names.has(a) || (!names.get(a) && n)) names.set(a, n);
+      }
+    }
+    this.names = names;
     const map = new Map<string, string>();
     for (const name of ["contacts", "other", "directory"] as const) {
       for (const [a, url] of next.get(name) ?? []) {

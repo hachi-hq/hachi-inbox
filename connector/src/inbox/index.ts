@@ -91,7 +91,7 @@ export function openInbox(o: InboxOptions): Inbox {
     return out.length;
   };
   const sweeper = setInterval(sweep, o.sweepMs ?? 3600_000);
-  const pictures = setTimeout(() => readForPictures({ db, ingest }, o.log), o.picturesAfterMs ?? PICTURES_AFTER_MS);
+  const pictures = setTimeout(() => (readForPictures({ db, ingest }, o.log), readForMailLabels({ db, ingest }, o.log), readForGmailPrimary({ db, ingest }, o.log)), o.picturesAfterMs ?? PICTURES_AFTER_MS);
   return {
     db,
     ingest,
@@ -104,7 +104,8 @@ export function openInbox(o: InboxOptions): Inbox {
     begin: (chatID, opId) => ingest.begin(chatID, opId),
     async caused(action, params, data, opId) {
       const d = data as Record<string, any>;
-      if ((action === "compose_email" || action === "forward_email") && typeof d?.chatID === "string") return ingest.refresh(d.chatID, opId ? { opId } : {});
+      // Task #356: a Gmail draft saved (a new email's is its own thread) is that thread's change.
+      if ((action === "compose_email" || action === "forward_email" || action === "email_draft_save") && typeof d?.chatID === "string") return ingest.refresh(d.chatID, opId ? { opId } : {});
       if (action === "remove_account") {
         const ids = Array.isArray(d?.affectedAccountIDs) && d.affectedAccountIDs.length ? d.affectedAccountIDs : [params.accountID];
         ingest.removeAccounts(ids.filter((x: unknown): x is string => typeof x === "string"), opId);
@@ -186,6 +187,56 @@ export function readForPictures(inbox: Pick<Inbox, "db" | "ingest">, log?: (msg:
   for (const id of ids) void ingest.refresh(id, { background: true });
   db.setMeta(PICTURES_MARK, "1");
   if (ids.length) log?.(`inbox: reading ${ids.length} kept chats again for people's pictures`);
+  return ids.length;
+}
+
+/**
+ * Task #356 (Gmail parity): kept Gmail threads read before the connector said their Gmail category and labels (mailCategory,
+ * mailLabels) have none until they next change, so the page cannot tell their folder or whether they are in the Inbox. Once
+ * per inbox.db, those threads are read again in the background, as readForPictures does. A new inbox.db is built with them.
+ * Task #356 (2026-12-06: Gmail > Inbox had nothing newer than Nov 25 minutes after the dev inboxes moved to this
+ * connector, while this went on): the newest first (InboxDB.chatIDsWhere), so the mail on top of every list has its place
+ * first; until then the page places a thread by what it said before (web lib/sync/queries.ts inMailList). And it is done
+ * (MAIL_LABELS_MARK) only once every kept thread has its labels: a connector stopped before (a restart, an update, a read
+ * that failed) reads the ones left at its next start, instead of leaving them without labels until they next change.
+ */
+export const MAIL_LABELS_MARK = "mail-labels.v1";
+
+export function readForMailLabels(inbox: Pick<Inbox, "db" | "ingest">, log?: (msg: string) => void): number {
+  const { db, ingest } = inbox;
+  if (!db.isOpen || db.meta(MAIL_LABELS_MARK) === "1") return 0;
+  const unlabeled = () => (db.created ? [] : db.chatIDsWhere((c) => c.accountID.startsWith("gmail:") && !Array.isArray(c.mailLabels)));
+  const done = () => {
+    if (db.isOpen && !unlabeled().length) db.setMeta(MAIL_LABELS_MARK, "1");
+  };
+  const ids = unlabeled();
+  if (!ids.length) return done(), 0;
+  void Promise.all(ids.map((id) => ingest.refresh(id, { background: true }))).then(done);
+  log?.(`inbox: reading ${ids.length} kept email threads again for their Gmail labels`);
+  return ids.length;
+}
+
+/**
+ * Task #395 (2026-12-08: a Stripe Tax setup email in Other mail that his Gmail shows in Primary): kept Gmail threads in
+ * the Inbox said in a category other than Primary by their labels alone, before the connector asked Gmail's Primary tab
+ * (gmail/source.ts placePrimary), are read again once per inbox.db, newest first, as readForMailLabels does; done
+ * (MAIL_PRIMARY_MARK) once the reads came back, the connector not stopped meanwhile (else it reads them at its next start).
+ * A new inbox.db is built with the answers.
+ */
+export const MAIL_PRIMARY_MARK = "mail-primary.v1";
+
+export function readForGmailPrimary(inbox: Pick<Inbox, "db" | "ingest">, log?: (msg: string) => void): number {
+  const { db, ingest } = inbox;
+  if (!db.isOpen || db.meta(MAIL_PRIMARY_MARK) === "1") return 0;
+  const ids = db.created
+    ? []
+    : db.chatIDsWhere((c) => c.accountID.startsWith("gmail:") && !!c.mailCategory && c.mailCategory !== "primary" && !!c.mailLabels?.includes("INBOX") && !c.mailLabels.includes("SPAM") && !c.mailLabels.includes("TRASH"));
+  const done = () => {
+    if (db.isOpen && !ingest.isStopped) db.setMeta(MAIL_PRIMARY_MARK, "1");
+  };
+  if (!ids.length) return done(), 0;
+  void Promise.all(ids.map((id) => ingest.refresh(id, { background: true }))).then(done);
+  log?.(`inbox: reading ${ids.length} kept email threads again for Gmail's Primary tab`);
   return ids.length;
 }
 

@@ -20,7 +20,8 @@
 #   NOTARY_PROFILE   a profile made with `xcrun notarytool store-credentials`: notarize and staple the app and the DMG.
 #   OUT_DIR          where the results go (default hosting/mac/dist). Each build goes to $OUT_DIR/<app|dev>/.
 #   VERSION          the version people see (default: connector/package.json's).
-#   BUILD_NUMBER     the number Sparkle compares; it must grow with every release (default: the commit count).
+#   BUILD_NUMBER     the number Sparkle compares; it must grow with every release (default: the commit count, or the
+#                    feed's build + 1 when that is higher; a release refuses one not above the feed's).
 #   DOWNLOAD_BASE    where the DMG is served, for the appcast (default https://hachi.im/download/mac; dev
 #                    https://dev.hachi.im/download/mac).
 #   SPARKLE_ACCOUNT  the keychain account of Sparkle's private key (default hachi-inbox).
@@ -130,6 +131,20 @@ version=${VERSION:-$(cd "$root" && bun -e 'console.log(require("./connector/pack
 case $version in "" | *[!0-9.]*) die "VERSION must be digits and dots, e.g. 0.2.2 (got '$version')." ;; esac
 build_number=${BUILD_NUMBER:-$(git -C "$root" rev-list --count HEAD)}
 case $build_number in "" | *[!0-9]*) die "BUILD_NUMBER must be a whole number." ;; esac
+# Sparkle updates an installed app only to a higher build number than its own, so a build must be above the one the
+# feed has now. The commit count alone is not: 0.3.1 (3031) was built from a branch with more commits than main has
+# (squash merges), and main's count gave 956 for 0.3.2. Without BUILD_NUMBER, the default goes above the feed's; a
+# release (SIGN_IDENTITY set) stops when it would not be above it, or when the feed cannot be read.
+published=$(curl -fsSL --max-time 20 "$feed" 2>/dev/null | sed -n 's|.*<sparkle:version>\([0-9]*\)</sparkle:version>.*|\1|p' | head -1 || true)
+if [ -n "$published" ]; then
+  if [ -z "${BUILD_NUMBER:-}" ] && [ "$build_number" -le "$published" ]; then build_number=$((published + 1)); fi
+  if [ "$build_number" -le "$published" ]; then
+    [ "$identity" = "-" ] || die "BUILD_NUMBER $build_number is not above $published, the build in $feed: installed apps would not update to it."
+    echo "warning: build $build_number is not above $published, the build in $feed: installed apps will not update to it." >&2
+  fi
+elif [ "$identity" != "-" ] && [ -z "${BUILD_NUMBER:-}" ]; then
+  die "could not read the build number in $feed: set BUILD_NUMBER (above the published one) for a release."
+fi
 commit=$(git -C "$root" rev-parse --short=7 HEAD)
 # What `j-inbox --version` says, as scripts/release/image.sh gives the image's: 0.2.2+1a2b3c4.
 connector_version="$version+$commit"

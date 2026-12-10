@@ -183,6 +183,11 @@ export class InboxIngest {
     return this.urgent.size > 0 || this.again.size > 0;
   }
 
+  /** Stopped (stop): waiters it let go were not read. */
+  get isStopped(): boolean {
+    return this.stopped;
+  }
+
   stop() {
     this.stopped = true;
     for (const t of this.timers) clearTimeout(t);

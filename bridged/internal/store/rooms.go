@@ -25,6 +25,9 @@ type Room struct {
 
 	CreatedMS      int64
 	LastActivityMS int64
+	// MessageRequest: someone else started the chat and the owner has not accepted it on the network yet (a network
+	// that says so: localmatrix.Matrix.MessageRequests). Replying accepts it.
+	MessageRequest bool
 
 	Archived     bool
 	MarkedUnread bool
@@ -40,7 +43,7 @@ type Room struct {
 }
 
 const roomCols = `r.room_id, r.bridge_id, r.portal_id, r.receiver, r.name, r.topic, r.avatar, r.is_dm, r.other_user,
-	r.is_space, r.read_only, r.power_levels, r.created_ms, r.last_activity_ms,
+	r.is_space, r.read_only, r.power_levels, r.created_ms, r.last_activity_ms, r.message_request,
 	i.archived, i.marked_unread, i.low_priority, i.pinned, i.muted_until_ms, i.draft, i.last_read_sort,
 	(SELECT COUNT(*) FROM events e WHERE e.room_id = r.room_id AND e.sort_key > i.last_read_sort AND e.is_sender = 0 AND e.hidden = 0 AND e.deleted = 0),
 	(SELECT COUNT(*) FROM events e WHERE e.room_id = r.room_id AND e.sort_key > i.last_read_sort AND e.is_sender = 0 AND e.hidden = 0 AND e.deleted = 0 AND e.mentions_me = 1)`
@@ -52,7 +55,7 @@ type scanner interface{ Scan(dest ...any) error }
 func scanRoom(sc scanner) (*Room, error) {
 	var r Room
 	err := sc.Scan(&r.ID, &r.BridgeID, &r.PortalID, &r.Receiver, &r.Name, &r.Topic, &r.Avatar, &r.IsDM, &r.OtherUser,
-		&r.IsSpace, &r.ReadOnly, &r.PowerLevels, &r.CreatedMS, &r.LastActivityMS,
+		&r.IsSpace, &r.ReadOnly, &r.PowerLevels, &r.CreatedMS, &r.LastActivityMS, &r.MessageRequest,
 		&r.Archived, &r.MarkedUnread, &r.LowPriority, &r.Pinned, &r.MutedUntilMS, &r.Draft, &r.LastReadSort,
 		&r.Unread, &r.UnreadMentions)
 	if err != nil {
@@ -99,7 +102,7 @@ func (s *Store) CreateRoom(ctx context.Context, r Room) (bool, error) {
 }
 
 // roomFields are the columns SetRoomField may change.
-var roomFields = map[string]bool{"name": true, "topic": true, "avatar": true, "is_dm": true, "other_user": true, "is_space": true, "read_only": true, "power_levels": true, "portal_id": true, "receiver": true}
+var roomFields = map[string]bool{"name": true, "topic": true, "avatar": true, "is_dm": true, "other_user": true, "is_space": true, "read_only": true, "power_levels": true, "portal_id": true, "receiver": true, "message_request": true}
 
 // SetRoomField changes one room column. Unknown rooms are ignored (nil error).
 func (s *Store) SetRoomField(ctx context.Context, roomID, field string, value any) error {

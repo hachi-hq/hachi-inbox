@@ -250,7 +250,9 @@ func (in *Intent) SendState(ctx context.Context, roomID id.RoomID, evtType event
 	return &mautrix.RespSendEvent{EventID: id.EventID(ids.Random("$"))}, nil
 }
 
-// applyState keeps the state the API shows: name, topic, avatar, members and power levels.
+// applyState keeps the state the API shows: name, topic, avatar, members, power levels and, with MessageRequests,
+// whether the chat is a message request (bridgev2's bridge info, m.bridge and uk.half-shot.bridge alike: the room's
+// creation and every UpdateBridgeInfo, which bridgev2 calls when a request is accepted, by a reply or on the network).
 func (m *Matrix) applyState(ctx context.Context, roomID id.RoomID, evtType event.Type, stateKey string, content *event.Content) {
 	evtType.Class = event.StateEventType
 	parse(content, evtType)
@@ -277,6 +279,10 @@ func (m *Matrix) applyState(ctx context.Context, roomID id.RoomID, evtType event
 		raw, _ := json.Marshal(c)
 		_ = m.Store.SetRoomField(ctx, room, "power_levels", string(raw))
 		_ = m.Store.SetRoomField(ctx, room, "read_only", readOnly(c))
+	case *event.BridgeEventContent:
+		if m.MessageRequests {
+			_ = m.Store.SetRoomField(ctx, room, "message_request", c.Channel.MessageRequest)
+		}
 	}
 }
 

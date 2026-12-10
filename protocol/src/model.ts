@@ -32,6 +32,7 @@ import {
   MAX_SEND_TEXT_LENGTH,
   MAX_TITLE_LENGTH,
 } from "./limits.ts";
+import { MAIL_CATEGORIES, MAIL_LABELS, MAX_UNSUBSCRIBE_URL_LENGTH } from "./mail.ts";
 
 /** IDs J-Inbox mints itself (devices, approvals, requests) use this safe alphabet. */
 export const ownId = string({ min: 1, max: 64, pattern: /^[A-Za-z0-9_-]+$/, format: "own-id" });
@@ -212,6 +213,18 @@ export const messageItem = object({
   hasHtml: optional(literal(true)),
   /** Email only, the owner's only (the cloud strips it for agents): the plain part, when it clearly differs from what the HTML shows and so `text` is what the HTML shows. */
   plainText: optional(text({ max: MAX_EMAIL_TEXT_LENGTH })),
+  /**
+   * Email only (task #356, "gmail-unsubscribe.v1"; a later key, LATER_MESSAGE_KEYS): the message's List-Unsubscribe, as
+   * mail.ts parseListUnsubscribe reads it: `url` its safe https link, `oneClick` when List-Unsubscribe-Post allows RFC 8058's
+   * POST to it, `mailto` its unsubscribe address. How to use it: mail.ts unsubscribeVia. Absent: none (or an older connector).
+   */
+  unsubscribe: optional(
+    object({
+      oneClick: optional(literal(true)),
+      url: optional(string({ min: 9, max: MAX_UNSUBSCRIBE_URL_LENGTH, pattern: /^https:\/\/[^\s<>"'`]+$/, format: "https-url" })),
+      mailto: optional(emailRecipient),
+    }),
+  ),
 });
 export type MessageItem = Infer<typeof messageItem>;
 
@@ -265,6 +278,20 @@ export const chatSummary = object({
    */
   textMessage: optional(literal(true)),
   preview: optional(nullable(messageItem)),
+  /**
+   * A Gmail thread only (task #356, "gmail-folders.v1"; later keys, LATER_CHAT_KEYS): its Gmail category, from its newest
+   * email's labels (CATEGORY_PERSONAL or none: primary), and Gmail's system labels on any of its emails (mail.ts MAIL_LABELS;
+   * DRAFT: it has a draft). Which folders and which Inbox it is in: mail.ts inMailFolder. Absent: an older connector (the
+   * page then goes by isArchived and isLowPriority, as before).
+   */
+  mailCategory: optional(enumOf(MAIL_CATEGORIES)),
+  mailLabels: optional(array(enumOf(MAIL_LABELS), { max: MAIL_LABELS.length })),
+  /**
+   * Task #371 (a later chat key, LATER_CHAT_KEYS): true while the chat is a message request on its network (someone else
+   * started it and the owner has not accepted it there); a reply accepts it. X only for now (hachi-bridged's
+   * isMessageRequest). Absent: not a request, or a connector or network that does not say.
+   */
+  isMessageRequest: optional(boolean()),
   /** Legacy, read by nothing (chatNoise). */
   noise: optional(chatNoise),
   /**

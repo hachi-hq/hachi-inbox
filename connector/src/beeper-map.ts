@@ -563,6 +563,8 @@ export function mapChat(raw: unknown, opts: MapOptions = {}): ChatSummary | null
   if (readOnly !== undefined) out.isReadOnly = readOnly;
   const markedUnread = bool(raw.isMarkedUnread);
   if (markedUnread !== undefined) out.isMarkedUnread = markedUnread;
+  // Task #371: hachi-bridged says it of an X chat that is still a message request (Beeper never does). Only when true.
+  if (raw.isMessageRequest === true) out.isMessageRequest = true;
   const total = int(raw.participants?.total, 1_000_000_000);
   if (total !== undefined) out.participantCount = total;
   const avatar = assetFrom(raw.imgURL ?? (out.type === "single" ? otherParticipantImage(raw) : undefined), opts);

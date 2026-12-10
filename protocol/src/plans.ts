@@ -19,10 +19,10 @@ export const PLAN_PRICE_USD: Record<Plan, number> = { free: 0, plus: 5, pro: 30,
 /**
  * Chats dynamic delegation sorts a day; null: no limit of the plan's own (only the classifier's daily safety cap). Free: 100 a
  * day with Hachi's key (2026-12-04 a60093da; 50 from 2026-12-03; from 2026-12-01 it sorted only
- * with the owner's own key). A Free account past its 100 keeps its new chats with the owner until the next day (UTC). Plus: 1,000 a day (
- * 2026-12-04; it was 500).
+ * with the owner's own key). A Free account past its 100 keeps its new chats with the owner until the next day (UTC). Plus: no limit
+ * (task #431, 2026-12-09: "we will give plus unlimited sorting for now"; 1,000 a day from 2026-12-04, 500 before).
  */
-export const PLAN_SORTING_PER_DAY: Record<Plan, number | null> = { free: 100, plus: 1000, pro: null, max: null };
+export const PLAN_SORTING_PER_DAY: Record<Plan, number | null> = { free: 100, plus: null, pro: null, max: null };
 /**
  * The owner's usage a month, in US dollars (cloud room-usage.ts: the usage bar, task #61). Pro $30 (2026-12-04,
  *: as much as its price; it was $20 for every plan) and Max $100 (the same thread, 27814304). Free and Plus keep

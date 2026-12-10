@@ -136,6 +136,23 @@ func TestViewBetweenClientRequests(t *testing.T) {
 	}
 }
 
+// Task #419: X's passcode screen came back for a few seconds after it was answered: the login was complete and
+// settling (finish waits for it to stop connecting), and the step on show was still the passcode. While it settles,
+// no step is shown, for any login; afterwards, the submitted step shows again until the next one is set.
+func TestViewWhileSettling(t *testing.T) {
+	step := &bridgev2.LoginStep{Type: bridgev2.LoginStepTypeUserInput, StepID: "fi.mau.twitter.login.passcode", UserInputParams: &bridgev2.LoginUserInputParams{Fields: []bridgev2.LoginInputDataField{{Type: bridgev2.LoginInputFieldTypePassword, ID: "passcode", Name: "Passcode"}}}}
+	for _, clientHTTP := range []bool{true, false} {
+		s := &Session{ID: "s1", Bridge: &bridges.Bridge{Net: bridges.Network{BridgeID: "local-twitter"}}, status: WaitingInput, step: step, clientHTTP: clientHTTP, settling: true}
+		if v := s.View(); v["status"] != WaitingRequest || v["currentStep"] != nil {
+			t.Fatalf("settling (clientHTTP %v): %v", clientHTTP, v)
+		}
+		s.settling = false
+		if v := s.View(); v["status"] != WaitingInput || v["currentStep"].(map[string]any)["stepID"] != step.StepID {
+			t.Fatalf("not settling (clientHTTP %v): %v", clientHTTP, v)
+		}
+	}
+}
+
 // Task #158: a network with LoginDebugKeep logs those debug messages of its connector while the sign-in lasts,
 // never after it and never another debug message; other networks stay at the bridge's level.
 func TestLoginLogCtx(t *testing.T) {

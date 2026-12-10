@@ -74,6 +74,10 @@ type Network struct {
 	// DirectHTTP (optional) is the transport for such a sign-in's other requests when LoginHTTP gives none:
 	// the connector's own, when it is not Go's default.
 	DirectHTTP func() http.RoundTripper
+	// MessageRequests: the network's connector says which chats are message requests (someone else started the chat and
+	// the owner has not accepted it), and accepts one before a reply goes (bridgev2's portal.MessageRequest): the chats
+	// show it (isMessageRequest). X only for now (task #371).
+	MessageRequests bool
 	// ReelStream (optional) is the playable video link of a message sharing a reel (or a video post), looked
 	// up on the network with the login's own session, nothing downloaded: Instagram's CDN, signed and
 	// expiring. `content` is the message's stored Matrix content. ErrNotAReel when it shares no video.
@@ -198,6 +202,7 @@ func Open(net Network, dataDir string, st *store.Store, log zerolog.Logger, hook
 		},
 		Activity: func(receiver string) { b.activity.Store(receiver, time.Now()) },
 	})
+	b.Matrix.MessageRequests = net.MessageRequests
 	if net.HistoryUnread != nil {
 		b.Matrix.Hooks.HistoryUnread = func(ctx context.Context, portal networkid.PortalKey) (int, bool, bool) {
 			return net.HistoryUnread(ctx, conn, portal)

@@ -125,6 +125,11 @@ type Session struct {
 	busy    bool // a user_input/cookies submit is running
 	changed chan struct{}
 
+	// settling: the login is complete and finish waits for it to stop connecting (settle, at most settleLimit). The step
+	// on show is still the one submitted, so View shows none (task #419: X's passcode screen came back for a few seconds
+	// after it was answered, then the sign-in said connected).
+	settling bool
+
 	// Client HTTP (clienthttp.go): the sign-in's requests to the network go out through the owner's app.
 	clientHTTP   bool
 	reqMu        sync.Mutex   // one request at a time
@@ -377,9 +382,11 @@ func (s *Session) finish(next *bridgev2.LoginStep, err error) {
 		return
 	}
 	if next.Type == bridgev2.LoginStepTypeComplete {
+		s.settling = true
 		s.mu.Unlock()
 		s.settle(next)
 		s.mu.Lock()
+		s.settling = false
 		if !active(s.status) {
 			s.mu.Unlock()
 			return
@@ -727,10 +734,11 @@ func (s *Session) View() map[string]any {
 	out := map[string]any{"bridgeID": s.Bridge.Net.BridgeID, "loginSessionID": s.ID, "status": s.status}
 	if s.pending != nil && active(s.status) {
 		out["status"], out["currentStep"] = WaitingRequest, s.pending.step
-	} else if s.clientHTTP && s.busy && active(s.status) {
+	} else if (s.clientHTTP && s.busy || s.settling) && active(s.status) {
 		// A submit is running and its requests go through the app: between two of them (the app's answer taken,
 		// the next request not asked yet) the step on show would be the one already submitted (X's cookies), which
-		// a client would take as asked again. Nothing to do but wait (hachi's review of #222, 2026-11-16).
+		// a client would take as asked again. Nothing to do but wait (hachi's review of #222, 2026-11-16). The same
+		// once the login is complete and settles (settling, any login: task #419).
 		out["status"] = WaitingRequest
 	} else if s.step != nil && active(s.status) {
 		out["currentStep"] = StepJSON(s.step)

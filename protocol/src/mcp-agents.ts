@@ -79,8 +79,10 @@ export function isMcpAgentID(v: unknown): v is string {
  * grok: Grok Bot (Cursor's MCP client). hermes: Nous Research's Hermes Agent. chatgpt: ChatGPT (Work chats and dots). claude: Claude (claude.ai's custom connectors). mcp: any other remote-MCP agent.
  * hachi (task #56, 2026-11-19): Hachi's own agent, for an owner with no personal agent: opt-in (set_hachi_agent), run by Hachi
  * (a pi agent in its own Worker), signed in and woken like any other MCP agent (wake kind builtin).
+ * manus (task #397, 2026-12-07): Manus (manus.im), connected with one paste of the owner's Manus API key (connect_manus). It
+ * never calls Hachi: Hachi hands it the chat as a Manus task and takes its answer from Manus's signed webhook (wake kind manus).
  */
-export const MCP_PROVIDERS = ["grok", "hermes", "chatgpt", "claude", "mcp", "hachi"] as const;
+export const MCP_PROVIDERS = ["grok", "hermes", "chatgpt", "claude", "mcp", "hachi", "manus"] as const;
 export type McpProvider = (typeof MCP_PROVIDERS)[number];
 /** How the owner sees each kind of agent, and the app it works in. */
 export const MCP_PROVIDER_NAMES: Record<McpProvider, { agent: string; app: string }> = {
@@ -90,6 +92,7 @@ export const MCP_PROVIDER_NAMES: Record<McpProvider, { agent: string; app: strin
   claude: { agent: "Claude", app: "Claude" },
   mcp: { agent: m.agent, app: m.itsOwnApp },
   hachi: { agent: "Hachi", app: "Hachi" },
+  manus: { agent: "Manus", app: "Manus" },
 };
 /**
  * Task #283 (2026-12-01): the owner picks the MODEL Hachi's own agent runs on, from this short list (display order;
@@ -387,8 +390,11 @@ export function nextAgentName(base: string, taken: readonly string[]): string {
   return `${base} ${taken.length + 1}`;
 }
 
-/** builtin: Hachi's own agent (provider hachi), started by Hachi itself with a short-lived access token. */
-export const WAKE_KINDS = ["email", "webhook", "events", "push", "builtin"] as const;
+/**
+ * builtin: Hachi's own agent (provider hachi), started by Hachi itself with a short-lived access token. manus (task #397):
+ * Manus, handed each request as a task over its API with the owner's key (protocol MANUS_*, cloud manus.ts).
+ */
+export const WAKE_KINDS = ["email", "webhook", "events", "push", "builtin", "manus"] as const;
 export type WakeKind = (typeof WAKE_KINDS)[number];
 /**
  * How a webhook wake-up proves it is Hachi's. bearer: Authorization: Bearer <key>. hmac: the key is a
@@ -508,6 +514,41 @@ export function eventCallbackProblem(url: unknown, appOrigin: string, legacyOrig
   if (host === new URL(appOrigin).hostname || onHostOf(u, legacyOrigins)) return "delivery.url cannot be Hachi itself.";
   return null;
 }
+
+// ---- Manus (task #397): one paste of the owner's Manus API key ----
+//
+// The owner pastes a Manus API key (made at MANUS_KEYS_URL) in Settings > Agents (connect_manus). Hachi checks it with Manus,
+// registers a webhook for the owner's Manus account at MANUS_HOOK_PREFIX<agent id after mcp:>.<secret> (unguessable, one per
+// agent), keeps the key sealed (never shown again, never logged) and adds the agent (provider manus, allowed at once: it
+// is only ever handed what the owner hands it). A hand-off to it is a Manus task (task.create): the chat as text, newest
+// messages kept first within Manus's text limit, and the reply asked for as structured output (MANUS_REPLY_SCHEMA). Manus's
+// webhook (RSA-SHA256 signed; checked before anything is done) brings back its answer: finish, a draft for the owner to
+// approve like any agent's; ask, Manus's question in the request's story, the owner's answer going back to the task
+// (task.sendMessage). Removing the agent deletes the webhook and the key.
+
+/** Manus's API (v2). The key goes to this origin only, over https. */
+export const MANUS_API_ORIGIN = "https://api.manus.ai";
+/** Where the owner makes an API key (Manus > Settings > Developers). */
+export const MANUS_KEYS_URL = "https://manus.im/app#settings/developers";
+/** Where Manus calls Hachi back: MANUS_HOOK_PREFIX + MANUS_HOOK_TOKEN_RE. */
+export const MANUS_HOOK_PREFIX = "/webhooks/manus/";
+/** The webhook address's last part: the agent's id after mcp:, a dot, and a secret (base64url, 32 random bytes). */
+export const MANUS_HOOK_TOKEN_RE = /^([A-Za-z0-9_-]{8,60})\.([A-Za-z0-9_-]{43})$/;
+/** A Manus API key as the owner pastes it: printable ASCII, no spaces. */
+export const manusApiKey = string({ min: 8, max: 512, pattern: /^[\x21-\x7e]+$/, format: "secret" });
+/**
+ * What Manus is asked to hand back (its structured output, a strict subset of JSON Schema: every property required, none
+ * other): the reply the owner could send (empty: none) and one short line for the owner (null: nothing to say).
+ */
+export const MANUS_REPLY_SCHEMA = {
+  type: "object",
+  properties: {
+    reply: { type: "string", description: "The reply the owner could send next in this chat, in their voice and the chat's language. Empty when no reply should be sent." },
+    summary: { type: ["string", "null"], description: "One short line for the owner: what you found or why there is no reply. Null when there is nothing to add." },
+  },
+  required: ["reply", "summary"],
+  additionalProperties: false,
+} as const;
 
 // ---- Claude: a Claude Code routine with an API trigger ----
 

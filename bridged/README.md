@@ -97,7 +97,10 @@ Shapes follow `vendor/beeper-client-api-spec.json`; `fake-beeper/` is the refere
   `pinnedOnly` (the owner's pins alone, with the other filters and paged as ever: one complete answer
   for a list's pins, however old they are),
   `GET /v1/chats/{id}` (maxParticipantCount, -1 = all), `PATCH /v1/chats/{id}` `{draft}` (409 over
-  a non-empty draft)
+  a non-empty draft). A chat carries our own `isMessageRequest: true` (not Beeper's; task #371) while it is a
+  message request on a network whose connector says so (X only: `bridges.Network.MessageRequests`), from
+  bridgev2's bridge info (`com.beeper.message_request`); a reply accepts the request first, and its
+  acceptance (by a reply or in the network's own app) is a `chat.upserted` without it
 - `GET|POST /v1/chats/{id}/messages`, `GET /v1/chats/{id}/messages/{mid}`; POST takes
   `{text, replyToMessageID, attachment:{uploadID, fileName, mimeType}}` and an `Idempotency-Key`
   header, and answers `{chatID, pendingMessageID}` (which stays the message's ID). The owner's own

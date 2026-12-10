@@ -10,6 +10,7 @@
 import {
   APP_PAUSED_MESSAGE,
   GMAIL_NETWORK,
+  MAX_MEDIA_BYTES,
   READ_CHAT_DEFAULT_LIMIT,
   gmailAccountID,
   gmailChatID,
@@ -30,12 +31,18 @@ import { hashKey, type IdempotencyCache } from "./idempotency.ts";
 import { SourceFailure, mergeCollect, type FailedSource, type MergeItem, type MergeSource, type Merged } from "./merge.ts";
 import { CursorExpired, CursorTooLong, RequestAborted, fitToFrame } from "./pager.ts";
 import { activityMs } from "./gmail/map.ts";
-import { listFilterFor, type GmailSource } from "./gmail/source.ts";
+import { listFilterFor, type DraftContent, type GmailSource } from "./gmail/source.ts";
+import type { OutgoingFile } from "./gmail/mime.ts";
 import type { GmailService } from "./gmail/service.ts";
 
 const err = (code: ErrorBody["code"], message: string): Outcome<never> => ({ ok: false, error: makeError(code, message) });
 const isGmailNetwork = (n: string | undefined) => n !== undefined && n.toLowerCase() === GMAIL_NETWORK.toLowerCase();
 const shortId = (email: string) => "g" + hashKey(email).slice(0, 10);
+/** Task #356: list_chats params without Gmail's own (mailFolder, mailInbox): what Beeper is asked. */
+const withoutMail = <P extends { mailFolder?: unknown; mailInbox?: unknown }>(p: P): Omit<P, "mailFolder" | "mailInbox"> => {
+  const { mailFolder: _f, mailInbox: _i, ...rest } = p;
+  return rest;
+};
 
 type Selection = { beeper: boolean; gmail: GmailSource[]; beeperAccountIDs?: string[]; beeperChatIDs?: string[]; gmailThreads?: Set<string> };
 
@@ -47,6 +54,11 @@ export type RouterOptions = {
   idempotency?: IdempotencyCache<Outcome<unknown>>;
   /** The upload store: the file of an email (attachmentId), gone once sent. */
   uploads?: UploadSource;
+  /**
+   * Task #356 review: agents' drafts mirrored into Gmail's Drafts (gmail/mirror.ts): never resumed as the owner's (email_draft_get
+   * by thread), and a send of one (send_message mailDraftId) runs after the mirror's own saves and stops the next ones.
+   */
+  mirrors?: { isMirror(draftId: string): boolean; sending<T extends { ok: boolean }>(draftId: string, work: () => Promise<T>): Promise<T> };
 };
 
 async function guarded<T>(fn: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
@@ -133,19 +145,25 @@ export function createRouter(o: RouterOptions) {
   async function list_chats(p0: Partial<ActionParams<"list_chats">>, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"list_chats">>> {
     const { source, ...p } = p0;
     if (source !== undefined && p.cursor !== undefined) return err("BAD_PARAMS", "source is for the first page only: page the merged list with its cursor.");
+    // Task #356: a Gmail folder is Gmail's alone (Beeper is never asked); mailInbox is Gmail's to read, never Beeper's.
+    if (p.mailFolder !== undefined) {
+      if (!gmail) return { ok: true, data: { items: [], hasMore: false, nextCursor: null } };
+      const sel = { ...select(p), beeper: false };
+      if (!sel.gmail.length) return { ok: true, data: { items: [], hasMore: false, nextCursor: null } };
+      return mergedList(p, sel, ctx);
+    }
     const picked = select(p);
     const sel: Selection = source === "beeper" ? { ...picked, gmail: [] } : source === "gmail" ? { ...picked, beeper: false } : picked;
     if (source && !sel.beeper && (!gmail || !sel.gmail.length)) return { ok: true, data: { items: [], hasMore: false, nextCursor: null } };
     const firstOnly = (r: Outcome<ActionResult<"list_chats">>): Outcome<ActionResult<"list_chats">> => (source && r.ok ? { ok: true, data: { ...r.data, nextCursor: null } } : r);
-    if (beeperOnly(sel) || !gmail) return firstOnly(await b.list_chats({ ...p, ...(sel.beeperAccountIDs ? { accountIDs: sel.beeperAccountIDs } : {}) }, ctx));
+    if (beeperOnly(sel) || !gmail) return firstOnly(await b.list_chats({ ...withoutMail(p), ...(sel.beeperAccountIDs ? { accountIDs: sel.beeperAccountIDs } : {}) }, ctx));
     return firstOnly(await mergedList(p, sel, ctx));
   }
 
   async function mergedList(p: Partial<ActionParams<"list_chats">>, sel: Selection, ctx: RequestContext): Promise<Outcome<ActionResult<"list_chats">>> {
     return guarded(async (): Promise<Outcome<ActionResult<"list_chats">>> => {
       const limit = p.limit ?? 25;
-      const filter = listFilterFor(p);
-      const beeperParams = { ...p, ...(sel.beeperAccountIDs ? { accountIDs: sel.beeperAccountIDs } : {}) };
+      const beeperParams = { ...withoutMail(p), ...(sel.beeperAccountIDs ? { accountIDs: sel.beeperAccountIDs } : {}) };
       delete beeperParams.cursor;
       const sources: MergeSource<ChatSummary>[] = [];
       if (sel.beeper)
@@ -165,10 +183,13 @@ export function createRouter(o: RouterOptions) {
             })(),
         });
       sel.gmail.forEach((s, i) => {
+        const filter = listFilterFor(p, s.email);
         sources.push({ id: shortId(s.email), rank: 1 + i, failure: { source: "gmail", accountID: gmailAccountID(s.email) }, fetch: (cursor, n) => s.listThreads(filter, cursor, n, ctx) });
       });
       if (!sources.length) return { ok: true, data: { items: [], hasMore: false, nextCursor: null } };
-      const scope = `merged\u0000list_chats\u0000${JSON.stringify([p.network?.toLowerCase() ?? null, p.accountIDs ?? null, p.unreadOnly ?? null, p.pinnedOnly ?? null, p.inbox ?? null, p.type ?? null, p.query ?? null])}`;
+      // Task #356: a Gmail folder, and the Inbox setting it was read with, are the list too (as before without them).
+      const mail = p.mailFolder !== undefined || p.mailInbox !== undefined ? [p.mailFolder ?? null, p.mailInbox ?? null] : [];
+      const scope = `merged\u0000list_chats\u0000${JSON.stringify([p.network?.toLowerCase() ?? null, p.accountIDs ?? null, p.unreadOnly ?? null, p.pinnedOnly ?? null, p.inbox ?? null, p.type ?? null, p.query ?? null, ...mail])}`;
       const m = await mergeCollect(sources, p.cursor ?? null, limit, scope);
       if (m === "bad") return err("BAD_PARAMS", "cursor is not from this list (other filters or another action).");
       const all = failuresOrError(m, sources.length);
@@ -293,6 +314,30 @@ export function createRouter(o: RouterOptions) {
     return { ok: true, data: { fileName: f.fileName, mimeType: f.mimeType, bytes: f.bytes } };
   }
 
+  /** Task #356: several files of one email (attachmentIds) from the upload store, all together at most MAX_MEDIA_BYTES. */
+  function emailFiles(ids: readonly string[] | undefined): Outcome<OutgoingFile[]> {
+    if (!ids?.length) return { ok: true, data: [] };
+    if (!o.uploads) return err("NOT_SUPPORTED", "This connector cannot send files.");
+    const out: OutgoingFile[] = [];
+    let total = 0;
+    for (const id of new Set(ids)) {
+      const f = o.uploads.read(id);
+      total += f.bytes.length;
+      if (total > MAX_MEDIA_BYTES) return err("TOO_LARGE", "These files are larger than an email may carry (25 MiB all together).");
+      out.push({ fileName: f.fileName, mimeType: f.mimeType, bytes: f.bytes });
+    }
+    return { ok: true, data: out };
+  }
+
+  /** The Gmail account of an accountID (gmail:<address>), or an error. */
+  function gmailAccount(accountID: string, write = false): { s: GmailSource; email: string } | Outcome<never> {
+    const email = parseGmailAccountID(accountID);
+    const s = email && gmail ? gmail.source(email) : null;
+    if (!email || !s) return err("NOT_FOUND", "No such Gmail account on this computer. Use an accountID from status.accounts (gmail:<address>).");
+    if (write && gmail!.paused(email)) return err("CONFLICT", PAUSED_MESSAGE);
+    return { s, email };
+  }
+
   /** The Gmail account and thread of a chatID, or an error (unknown account: NOT_FOUND). */
   function gmailChat(chatID: string, write = false): { s: GmailSource; threadId: string } | Outcome<never> {
     const g = parseGmailChatID(chatID);
@@ -348,6 +393,28 @@ export function createRouter(o: RouterOptions) {
     });
   }
 
+  /** Task #356: star, trash, spam and their way back, on a Gmail thread. */
+  async function email_label(p: ActionParams<"email_label">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"email_label">>> {
+    if (!p.chatID.startsWith("gmail:")) return err("NOT_SUPPORTED", "Only email threads have Gmail labels.");
+    const g = gmailChat(p.chatID, true);
+    if ("ok" in g) return g;
+    return guarded(async () => {
+      const r = await g.s.labelThread(g.threadId, p.op, ctx);
+      return r.ok ? { ok: true, data: { chatID: p.chatID, op: p.op, mailLabels: r.data.labels } } : r;
+    });
+  }
+
+  /** Task #356: unsubscribe from an email's list, from this computer (it holds the Gmail token). */
+  async function email_unsubscribe(p: ActionParams<"email_unsubscribe">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"email_unsubscribe">>> {
+    if (!p.chatID.startsWith("gmail:")) return err("NOT_SUPPORTED", "Only email can be unsubscribed from.");
+    const g = gmailChat(p.chatID, true);
+    if ("ok" in g) return g;
+    return guarded(async () => {
+      const r = await g.s.unsubscribe(g.threadId, p.messageID, p.via, ctx);
+      return r.ok ? { ok: true, data: { chatID: p.chatID, messageID: p.messageID, via: r.data.via } } : r;
+    });
+  }
+
   async function pin_chat(p: ActionParams<"pin_chat">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"pin_chat">>> {
     if (!p.chatID.startsWith("gmail:")) return b.pin_chat(p, ctx);
     return err("NOT_SUPPORTED", "Email threads cannot be pinned.");
@@ -371,21 +438,38 @@ export function createRouter(o: RouterOptions) {
   }
 
   async function send_message(p: ActionParams<"send_message">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"send_message">>> {
-    if (!p.chatID.startsWith("gmail:")) return b.send_message(p, ctx, o.uploads);
+    if (!p.chatID.startsWith("gmail:")) {
+      // Task #356: an email's own (Bcc, a reply's recipients, a Gmail draft, several files): no chat app has them.
+      if (p.to || p.cc || p.bcc || p.mailDraftId || p.dropFiles || p.attachmentIds) return err("NOT_SUPPORTED", "Only an email has recipients, Bcc, drafts in Gmail or several files.");
+      return b.send_message(p, ctx, o.uploads);
+    }
     const g = gmailChat(p.chatID, true);
     if ("ok" in g) return g;
     const run = () =>
       guarded(async (): Promise<Outcome<ActionResult<"send_message">>> => {
         const file = emailFile(p.attachmentId);
         if (file && !file.ok) return file;
-        const r = await g.s.sendReply(g.threadId, p.text ?? "", p.replyToMessageID, ctx, file?.data, p.replyAll !== false);
-        if (!r.ok) return file ? fileRefused(r, "Gmail") : r;
-        if (p.attachmentId) o.uploads?.delete([p.attachmentId]);
+        const files = emailFiles(p.attachmentIds);
+        if (!files.ok) return files;
+        const uploads = [...(p.attachmentId ? [p.attachmentId] : []), ...(p.attachmentIds ?? [])];
+        const extra = { ...(p.to ? { to: p.to, cc: p.cc ?? [] } : p.cc ? { cc: p.cc } : {}), ...(p.bcc?.length ? { bcc: p.bcc } : {}), ...(files.data.length ? { files: files.data } : {}) };
+        // Task #356: a Gmail draft goes as that very draft (brought up to this send first). Gone from Gmail: never sent anew
+        // here without the owner's say (sendDraftAs: NOT_FOUND, or the email that already went). An agent's mirrored draft
+        // goes after the mirror's saves, and they stop (DraftMirror.sendAs).
+        const draftId = p.mailDraftId;
+        const viaDraft = draftId
+          ? () => g.s.sendDraftAs({ threadId: g.threadId, draftId, ...(p.replyToMessageID ? { replyTo: p.replyToMessageID } : {}), all: p.replyAll !== false, ...(p.to ? { to: p.to, cc: p.cc ?? [] } : p.cc ? { cc: p.cc } : {}), ...(p.bcc ? { bcc: p.bcc } : {}), text: p.text ?? "", ...(p.dropFiles ? { drop: p.dropFiles } : {}), files: [...(file ? [file.data] : []), ...files.data] }, ctx)
+          : null;
+        const r = draftId && viaDraft ? await (o.mirrors ? o.mirrors.sending(draftId, viaDraft) : viaDraft()) : await g.s.sendReply(g.threadId, p.text ?? "", p.replyToMessageID, ctx, file?.data, p.replyAll !== false, extra);
+        if (!r.ok) return uploads.length ? fileRefused(r, "Gmail") : r;
+        if (uploads.length) o.uploads?.delete(uploads);
         return { ok: true, data: { chatID: p.chatID, pendingMessageID: r.data.id } };
       });
     if (!p.idempotencyKey) return run();
     const key = `send_message\u0000${p.chatID}\u0000${p.idempotencyKey}`;
-    return (dedupe.run(key, run, { fingerprint: sendFingerprint([p.text, p.replyToMessageID ?? null, ...(p.replyAll === false ? ["sender-only"] : [])], p.attachmentId) }) as Promise<Outcome<ActionResult<"send_message">>>)
+    // Task #356: the new params count only when given (keys journaled before them stay valid).
+    const more = [...(p.to ? [["to", p.to, p.cc ?? []]] : p.cc ? [["cc", p.cc]] : []), ...(p.bcc ? [["bcc", p.bcc]] : []), ...(p.attachmentIds ? [["files", p.attachmentIds]] : []), ...(p.mailDraftId ? [["draft", p.mailDraftId, p.dropFiles ?? []]] : [])];
+    return (dedupe.run(key, run, { fingerprint: sendFingerprint([p.text, p.replyToMessageID ?? null, ...(p.replyAll === false ? ["sender-only"] : []), ...more], p.attachmentId) }) as Promise<Outcome<ActionResult<"send_message">>>)
       .then((r) => (r.ok && (r.data as { chatID?: string }).chatID === undefined ? { ok: true as const, data: { ...r.data, chatID: p.chatID } } : r))
       .catch(() => err("INTERNAL", "The connector could not record this write, so it was not sent."));
   }
@@ -415,14 +499,18 @@ export function createRouter(o: RouterOptions) {
       guarded(async (): Promise<Outcome<ActionResult<"forward_email">>> => {
         const file = emailFile(p.attachmentId);
         if (file && !file.ok) return file;
-        const r = await g.s.forward(g.threadId, p.messageID, p, ctx, file?.data);
-        if (!r.ok) return file ? fileRefused(r, "Gmail") : r;
+        const files = emailFiles(p.attachmentIds);
+        if (!files.ok) return files;
+        const r = await g.s.forward(g.threadId, p.messageID, p, ctx, file?.data, files.data);
+        if (!r.ok) return file || files.data.length ? fileRefused(r, "Gmail") : r;
         if (p.attachmentId) o.uploads?.delete([p.attachmentId]);
+        if (p.attachmentIds) o.uploads?.delete(p.attachmentIds);
         return { ok: true, data: { accountID, chatID: gmailChatID(email, r.data.threadId), pendingMessageID: r.data.id } };
       });
     if (!p.idempotencyKey) return run();
     const key = `forward_email\u0000${p.chatID}\u0000${p.idempotencyKey}`;
-    return (dedupe.run(key, run, { fingerprint: sendFingerprint([p.messageID, p.to, p.cc ?? [], p.text], p.attachmentId) }) as Promise<Outcome<ActionResult<"forward_email">>>)
+    const more = [...(p.bcc ? [["bcc", p.bcc]] : []), ...(p.attachmentIds ? [["files", p.attachmentIds]] : [])];
+    return (dedupe.run(key, run, { fingerprint: sendFingerprint([p.messageID, p.to, p.cc ?? [], p.text, ...more], p.attachmentId) }) as Promise<Outcome<ActionResult<"forward_email">>>)
       .then((r) => {
         // Replayed from the on-disk journal (ids only): a new thread's id is its first message's id.
         if (!r.ok || (r.data as { chatID?: string }).chatID !== undefined) return r;
@@ -441,14 +529,20 @@ export function createRouter(o: RouterOptions) {
       guarded(async (): Promise<Outcome<ActionResult<"compose_email">>> => {
         const file = emailFile(p.attachmentId);
         if (file && !file.ok) return file;
-        const r = await s.compose(p, ctx, file?.data);
-        if (!r.ok) return file ? fileRefused(r, "Gmail") : r;
-        if (p.attachmentId) o.uploads?.delete([p.attachmentId]);
+        const files = emailFiles(p.attachmentIds);
+        if (!files.ok) return files;
+        const uploads = [...(p.attachmentId ? [p.attachmentId] : []), ...(p.attachmentIds ?? [])];
+        // Task #356: a Gmail draft goes as that very draft (brought up to this send first); gone from Gmail, NOT_FOUND
+        // (sendDraftAs): never a new email without the owner's say, nor without the draft's own files.
+        const r = p.mailDraftId ? await s.sendDraftAs({ draftId: p.mailDraftId, to: p.to, cc: p.cc ?? [], bcc: p.bcc ?? [], subject: p.subject, text: p.text ?? "", ...(p.dropFiles ? { drop: p.dropFiles } : {}), files: [...(file ? [file.data] : []), ...files.data] }, ctx) : await s.compose(p, ctx, file?.data, files.data);
+        if (!r.ok) return uploads.length ? fileRefused(r, "Gmail") : r;
+        if (uploads.length) o.uploads?.delete(uploads);
         return { ok: true, data: { accountID: p.accountID, chatID: gmailChatID(email, r.data.threadId), pendingMessageID: r.data.id } };
       });
     if (!p.idempotencyKey) return run();
     const key = `compose_email\u0000${p.accountID}\u0000${p.idempotencyKey}`;
-    return (dedupe.run(key, run, { fingerprint: sendFingerprint([p.to, p.cc ?? [], p.subject, p.text], p.attachmentId) }) as Promise<Outcome<ActionResult<"compose_email">>>)
+    const more = [...(p.bcc ? [["bcc", p.bcc]] : []), ...(p.attachmentIds ? [["files", p.attachmentIds]] : []), ...(p.mailDraftId ? [["draft", p.mailDraftId, p.dropFiles ?? []]] : [])];
+    return (dedupe.run(key, run, { fingerprint: sendFingerprint([p.to, p.cc ?? [], p.subject, p.text, ...more], p.attachmentId) }) as Promise<Outcome<ActionResult<"compose_email">>>)
       .then((r) => {
         // Replayed from the on-disk journal (ids only): a new thread's id is its first message's id.
         if (!r.ok || (r.data as { chatID?: string }).chatID !== undefined) return r;
@@ -456,6 +550,81 @@ export function createRouter(o: RouterOptions) {
         return { ok: true as const, data: { accountID: p.accountID, chatID: gmailChatID(email, id), pendingMessageID: id } };
       })
       .catch(() => err("INTERNAL", "The connector could not record this write, so it was not sent."));
+  }
+
+  /**
+   * Task #356: a Gmail draft saved from the composer: a reply in a thread (chatID) or a new email (accountID). Its new files
+   * (attachmentIds) are the draft's from now on: their uploads are used up.
+   */
+  async function email_draft_save(p: ActionParams<"email_draft_save">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"email_draft_save">>> {
+    const where = p.chatID ? gmailChat(p.chatID, true) : gmailAccount(p.accountID!, true);
+    if ("ok" in where) return where;
+    const threadId = "threadId" in where ? where.threadId : undefined;
+    return guarded(async (): Promise<Outcome<ActionResult<"email_draft_save">>> => {
+      const files = emailFiles(p.attachmentIds);
+      if (!files.ok) return files;
+      const c: DraftContent = {
+        ...(threadId ? { threadId } : {}),
+        ...(p.draftId ? { draftId: p.draftId } : {}),
+        ...(p.replyToMessageID ? { replyTo: p.replyToMessageID } : {}),
+        all: p.replyAll !== false,
+        ...(p.to ? { to: p.to } : {}),
+        ...(p.cc ? { cc: p.cc } : {}),
+        ...(p.bcc ? { bcc: p.bcc } : {}),
+        ...(p.subject !== undefined ? { subject: p.subject } : {}),
+        text: p.text ?? "",
+        ...(p.dropFiles ? { drop: p.dropFiles } : {}),
+        files: files.data,
+      };
+      const r = await where.s.saveDraft(c, ctx);
+      if (!r.ok) return files.data.length ? fileRefused(r, "Gmail") : r;
+      if (p.attachmentIds) o.uploads?.delete(p.attachmentIds);
+      const { messageId: _m, ...view } = r.data;
+      return { ok: true, data: view };
+    });
+  }
+
+  /** Task #356: a Gmail draft as the composer resumes it, by id or a thread's newest. */
+  async function email_draft_get(p: ActionParams<"email_draft_get">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"email_draft_get">>> {
+    const where = p.chatID ? gmailChat(p.chatID) : gmailAccount(p.accountID!);
+    if ("ok" in where) return where;
+    return guarded(async (): Promise<Outcome<ActionResult<"email_draft_get">>> => {
+      let draftId = p.draftId;
+      if (!draftId) {
+        const d = await where.s.draftOfThread((where as { threadId: string }).threadId, ctx, o.mirrors ? (id) => o.mirrors!.isMirror(id) : undefined);
+        if (!d.ok) return d;
+        draftId = d.data;
+      }
+      return where.s.getDraft(draftId, ctx);
+    });
+  }
+
+  /** Task #356: a Gmail draft the owner discarded. */
+  async function email_draft_delete(p: ActionParams<"email_draft_delete">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"email_draft_delete">>> {
+    const a = gmailAccount(p.accountID, true);
+    if ("ok" in a) return a;
+    return guarded(async (): Promise<Outcome<ActionResult<"email_draft_delete">>> => {
+      const r = await a.s.deleteDraft(p.draftId, ctx);
+      return r.ok ? { ok: true, data: { accountID: p.accountID, draftId: p.draftId, deleted: r.data } } : r;
+    });
+  }
+
+  /** Task #356: recipient suggestions from every Gmail account here (or one), the best first. */
+  async function mail_recipients(p: ActionParams<"mail_recipients">, _ctx: RequestContext = {}): Promise<Outcome<ActionResult<"mail_recipients">>> {
+    const limit = p.limit ?? 8;
+    let sources = gmail ? gmail.sources() : [];
+    if (p.accountID) {
+      const a = gmailAccount(p.accountID);
+      if ("ok" in a) return a;
+      sources = [a.s];
+    }
+    const best = new Map<string, ReturnType<GmailSource["recipients"]>[number]>();
+    for (const s of sources) for (const r of s.recipients(p.query, limit)) {
+      const had = best.get(r.address);
+      if (!had || had.score < r.score) best.set(r.address, had?.name && !r.name ? { ...r, name: had.name } : r);
+    }
+    const items = [...best.values()].sort((a, b) => b.score - a.score || a.address.localeCompare(b.address)).slice(0, limit).map(({ score: _s, ...r }) => r);
+    return { ok: true, data: { items } };
   }
 
   async function gmail_connect(p: ActionParams<"gmail_connect">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"gmail_connect">>> {
@@ -488,7 +657,7 @@ export function createRouter(o: RouterOptions) {
     return { ok: true, data: { ...r.data, accounts: [...r.data.accounts.slice(0, 50 - Math.min(extra.length, 20)), ...extra.slice(0, 20)], networks: networks.slice(0, 50) } };
   }
 
-  return { status, list_chats, unread_summary, read_chat, search_messages, draft_reply, draft_recipient_preview, send_message, react, resolve_media, reel_stream, mark_read, archive, pin_chat, remove_account, set_account_paused, compose_email, forward_email, gmail_connect };
+  return { status, list_chats, unread_summary, read_chat, search_messages, draft_reply, draft_recipient_preview, send_message, react, resolve_media, reel_stream, mark_read, archive, pin_chat, email_label, email_unsubscribe, email_draft_save, email_draft_get, email_draft_delete, mail_recipients, remove_account, set_account_paused, compose_email, forward_email, gmail_connect };
 }
 
 export type Router = ReturnType<typeof createRouter>;

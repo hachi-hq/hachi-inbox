@@ -69,11 +69,13 @@ async function guard<T>(fn: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
 }
 
 /**
- * Results that prove nothing reached Beeper are not remembered, so the same key may run again.
+ * Results that prove nothing reached Beeper or Gmail are not remembered, so the same key may run again.
  * A write only answers TIMEOUT when it was never dispatched (deadline passed first); a write that
- * was in flight when time ran out is UNKNOWN_OUTCOME.
+ * was in flight when time ran out is UNKNOWN_OUTCOME. UPSTREAM_DOWN (task #374): Gmail was not reached,
+ * or no token for it was had, before the email went (gmail/client.ts: one Gmail took and then failed is
+ * UNKNOWN_OUTCOME); remembered, the page's Retry, and its tries by itself, got it back for an hour.
  */
-const NOT_DONE = new Set<ErrorCode>(["CHAT_SERVICE_DOWN", "CHAT_SERVICE_UNAUTHORIZED", "RATE_LIMITED", "TIMEOUT"]);
+const NOT_DONE = new Set<ErrorCode>(["CHAT_SERVICE_DOWN", "CHAT_SERVICE_UNAUTHORIZED", "RATE_LIMITED", "TIMEOUT", "UPSTREAM_DOWN"]);
 
 /**
  * Per-request context: one cancel/deadline signal shared by every Beeper call of the request, and

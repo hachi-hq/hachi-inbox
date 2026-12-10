@@ -143,3 +143,41 @@ func TestLinks(t *testing.T) {
 		t.Fatalf("a deleted message's links: %v", msgs[0].Links)
 	}
 }
+
+// Task #371: a chat that is a message request says so (isMessageRequest: true); any other has no such key, as Beeper's
+// chats have none.
+func TestChatMessageRequest(t *testing.T) {
+	ctx := context.Background()
+	v, st, r := setup(t, true)
+	keyOf := func() (bool, any) {
+		t.Helper()
+		r, err := st.GetRoom(ctx, "!r")
+		if err != nil {
+			t.Fatal(err)
+		}
+		c, err := v.Chat(ctx, r, 5, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(c)
+		var m map[string]any
+		_ = json.Unmarshal(raw, &m)
+		got, has := m["isMessageRequest"]
+		return has, got
+	}
+	if has, got := keyOf(); has {
+		t.Fatalf("not a request: isMessageRequest %v", got)
+	}
+	if err := st.SetRoomField(ctx, r.ID, "message_request", true); err != nil {
+		t.Fatal(err)
+	}
+	if has, got := keyOf(); !has || got != true {
+		t.Fatalf("a request: isMessageRequest %v (present %v)", got, has)
+	}
+	if err := st.SetRoomField(ctx, r.ID, "message_request", false); err != nil {
+		t.Fatal(err)
+	}
+	if has, got := keyOf(); has {
+		t.Fatalf("accepted: isMessageRequest %v", got)
+	}
+}

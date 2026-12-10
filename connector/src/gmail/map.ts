@@ -9,6 +9,11 @@
 // unread_summary ask Gmail (`category:primary`) and set it from the query, because Gmail shows
 // most CATEGORY_UPDATES mail in Primary; isPinned = STARRED; type = group when more than one other
 // person is on the thread; lastActivity = the newest message that is not a draft.
+// Task #356 (2026-12-06, Gmail parity): mailCategory = the category label of the thread's newest email from
+// someone else (else its newest email; CATEGORY_PERSONAL or none: primary); mailLabels = Gmail's system labels (protocol
+// mail.ts MAIL_LABELS) on any of its emails, but SPAM and TRASH only when every email has it (a thread with one email
+// put in the Trash from Gmail is still in the Inbox with the others) and DRAFT when it has a draft; an email's
+// `unsubscribe` = its List-Unsubscribe (parseListUnsubscribe), on someone else's email read in full only.
 import { isOwnAddress } from "./own.ts";
 import {
   GMAIL_ATTACHMENT_ID_RE,
@@ -22,14 +27,19 @@ import {
   gmailAccountID,
   gmailAssetURL,
   gmailChatID,
+  MAIL_LABELS,
+  mailCategoryOfLabels,
   mimeType as mimeTypeSchema,
   parse,
+  parseListUnsubscribe,
   sanitizeLine,
   sanitizeText,
   truncateText,
   type Attachment,
   type ChatSummary,
   type EmailHeaders,
+  type MailCategory,
+  type MailLabel,
   type MessageItem,
 } from "@j-inbox/protocol";
 import { b64urlToBytes, charsetOf, decodeCharset, decodeEntities, emailHtmlToText, hasVisibleText, headerText, parseAddressList, reflowPlain, splitQuoted } from "./mime.ts";
@@ -256,6 +266,9 @@ export function mapGmailMessage(raw: unknown, email: string, o: GmailMapOptions 
   }
   out.isUnread = has(m, "UNREAD");
   if (htmlParts(m.payload).length) out.hasHtml = true;
+  // Task #356: how to leave the list this email came from (someone else's, never a draft: drafts never get here).
+  const unsub = out.isSender ? null : parseListUnsubscribe(header(m.payload, "List-Unsubscribe"), header(m.payload, "List-Unsubscribe-Post"));
+  if (unsub) out.unsubscribe = { ...(unsub.oneClick ? { oneClick: true as const } : {}), ...(unsub.url ? { url: unsub.url } : {}), ...(unsub.mailto ? { mailto: unsub.mailto.address } : {}) };
   const atts = attachmentsOf(email, m.id, m.payload, o.onAsset);
   if (atts.length) {
     out.attachments = atts;
@@ -269,6 +282,43 @@ export function mapGmailMessage(raw: unknown, email: string, o: GmailMapOptions 
 export function threadMessages(t: GThread): GMessage[] {
   const list = Array.isArray(t.messages) ? t.messages.filter((m): m is GMessage => isObj(m) && dateOf(m) !== null) : [];
   return list.filter((m) => !isDraft(m)).sort((a, b) => dateOf(a)! - dateOf(b)! || (String(a.id) < String(b.id) ? -1 : 1));
+}
+
+/** Task #356: the email a thread's Gmail category is said from: its newest from someone else (or, none, its newest). */
+export function categoryMessage(msgs: GMessage[], all: GMessage[]): GMessage | undefined {
+  return [...msgs].reverse().find((m) => !has(m, "SENT")) ?? msgs.at(-1) ?? all.at(-1);
+}
+
+/**
+ * Task #356: a thread's Gmail category by its labels: categoryMessage's category label. Task #395: only a first answer; Gmail
+ * shows much CATEGORY_UPDATES mail in its Primary tab, and the source asks it (source.ts placePrimary).
+ */
+export function threadCategory(msgs: GMessage[], all: GMessage[]): MailCategory {
+  const from = categoryMessage(msgs, all);
+  return from ? mailCategoryOfLabels(labels(from)) : "primary";
+}
+
+/**
+ * Task #395: what the source asks Gmail about a thread whose label says a category other than Primary: the Message-ID of the
+ * email its category is said from (without <>), and that email's id and labels (what an answer is kept by). null: nothing
+ * to ask (no such email, or a Message-ID Gmail's search could not take as one word).
+ */
+export function primaryAsk(t: GThread): { messageID: string; key: string } | null {
+  const all = Array.isArray(t.messages) ? t.messages.filter(isObj) : [];
+  const m = categoryMessage(threadMessages(t), all as GMessage[]);
+  if (!m || typeof m.id !== "string") return null;
+  const id = header(m.payload, "Message-ID").trim().replace(/^<|>$/g, "");
+  if (!id || id.length > 250 || !/^[^\s<>(){}"',:\\]+@[^\s<>(){}"',:\\]+$/.test(id)) return null;
+  return { messageID: id, key: `${m.id}\u0000${labels(m).filter((l) => l === "INBOX" || l.startsWith("CATEGORY_")).sort().join(",")}` };
+}
+
+/** Task #356: a thread's system labels (mail.ts MAIL_LABELS): any email's, SPAM and TRASH only every email's, DRAFT when it has a draft. */
+export function threadLabels(msgs: GMessage[], all: GMessage[]): MailLabel[] {
+  const out = new Set<MailLabel>();
+  for (const m of msgs) for (const l of labels(m)) if (l === "INBOX" || l === "STARRED" || l === "SENT" || l === "IMPORTANT") out.add(l);
+  for (const l of ["SPAM", "TRASH"] as const) if (msgs.length ? msgs.every((m) => has(m, l)) : all.some((m) => has(m, l))) out.add(l);
+  if (all.some(isDraft)) out.add("DRAFT");
+  return MAIL_LABELS.filter((l) => out.has(l));
 }
 
 /** One Gmail thread as a ChatSummary, with its newest message as the preview. */
@@ -299,6 +349,8 @@ export function mapGmailThread(raw: unknown, email: string, o: GmailMapOptions =
     lastActivity: newest ? iso(newest) : null,
     participantCount: people.size + 1,
     hasDraft: all.some(isDraft),
+    mailCategory: threadCategory(msgs, all as GMessage[]),
+    mailLabels: threadLabels(msgs, all as GMessage[]),
     // A row's preview carries no sender picture (the row's own avatarURL is the one shown).
     preview: last ? mapGmailMessage(last, email, { onAsset: o.onAsset }) : null,
   };

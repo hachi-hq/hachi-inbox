@@ -24,6 +24,9 @@
 #   HACHI_DOWNLOAD_BASE   where latest.json and the archives are (default https://hachi.im/download)
 #   HACHI_INBOX_VERSION   install this version instead of the newest (e.g. to go back one)
 #   HACHI_REPLACE_MAC_APP=1   a Mac only: install although the Hachi Inbox app's inbox on this Mac is linked
+#   HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY (or lower case)   kept in the service's environment (HAC-170): the
+#                         inbox reaches Gmail, the chat apps and Hachi through it, where they are blocked. An http(s)
+#                         ALL_PROXY alone is also given as HTTPS_PROXY and HTTP_PROXY (Bun and Go do not read ALL_PROXY)
 #
 # Everything is in functions and the last line calls main: a download cut short runs nothing.
 set -eu
@@ -32,6 +35,8 @@ INSTALLER_VERSION=1
 DEFAULT_DOWNLOAD_BASE=https://hachi.im/download
 DEFAULT_CLOUD_URL=https://app.hachi.im
 SERVICE=hachi-inbox
+# HAC-170: the installer's own proxy settings, one KEY=VALUE a line (proxy_env), for the service's environment.
+PROXY_ENV=""
 # The Mac's launchd agent. Not the Hachi Inbox app's own name (im.hachi.inbox): the two can be on one Mac.
 LAUNCHD_LABEL=im.hachi.inbox.service
 SERVICE_USER=hachi-inbox
@@ -68,6 +73,9 @@ usage() {
   say ""
   say "  HACHI_CLOUD_URL (default $DEFAULT_CLOUD_URL), HACHI_DOWNLOAD_BASE (default $DEFAULT_DOWNLOAD_BASE),"
   say "  HACHI_INBOX_VERSION (a version to install instead of the newest)"
+  say "  HTTPS_PROXY, HTTP_PROXY, ALL_PROXY, NO_PROXY: kept for the inbox, which reaches Gmail and the chat apps through"
+  say "  them (where Google is blocked: ... | HTTPS_PROXY=http://127.0.0.1:7890 sh). An http:// ALL_PROXY alone is used as"
+  say "  HTTPS_PROXY and HTTP_PROXY; a socks5:// one is not relied on. Run it again without them to remove them."
   say "  On a Mac: run it as yourself, without sudo. HACHI_REPLACE_MAC_APP=1 installs although the Hachi Inbox app"
   say "  on this Mac already runs a linked inbox."
 }
@@ -407,6 +415,7 @@ env_lines() {
   say "HACHI_BRIDGED_BIN=$PREFIX/current/hachi-bridged"
   say "HACHI_SUPERVISE_BIN=$PREFIX/current/hachi-supervise"
   say "HACHI_CLOUD_URL=$CLOUD_URL"
+  [ -z "$PROXY_ENV" ] || printf '%s' "$PROXY_ENV"
   if [ "$OS" = Darwin ]; then
     say "J_INBOX_BRIDGED_URL=http://127.0.0.1:$BRIDGED_PORT"
     # Homebrew's folders first: its ffmpeg is used when it is there (as the Hachi Inbox app does).
@@ -959,6 +968,35 @@ wait_for_code() {
 
 # ---------- commands ----------
 
+# HAC-170: a proxy set for this command is the inbox's too (a machine where Google is blocked: Gmail is reached from the
+# inbox itself, and Bun and Go read these). Only characters a proxy address or a host list has: the values go into the
+# plist (not XML-escaped), a systemd Environment= line (no % specifiers) and a single-quoted start script. Never echoed:
+# a proxy address may hold a password.
+proxy_env() {
+  PROXY_ENV=""
+  for k in HTTPS_PROXY https_proxy HTTP_PROXY http_proxy ALL_PROXY all_proxy NO_PROXY no_proxy; do
+    eval "v=\${$k:-}"
+    [ -n "$v" ] || continue
+    case "$v" in *[!A-Za-z0-9:/._@,*+=~-]*) die "$k has a character a proxy address does not (a space, quote, &, <, >, % or the like); its value is not shown" ;; esac
+    PROXY_ENV="$PROXY_ENV$k=$v
+"
+  done
+  # Bun (the inbox, which reaches Gmail) and Go (the chat apps) read HTTPS_PROXY and HTTP_PROXY, not ALL_PROXY: an http(s)
+  # ALL_PROXY alone is given to them as those two. Another kind (socks5://) is kept but not relied on: say what works.
+  all="${ALL_PROXY:-${all_proxy:-}}"
+  if [ -n "$all" ] && [ -z "${HTTPS_PROXY:-}${https_proxy:-}" ]; then
+    case "$all" in
+      http://* | https://*)
+        PROXY_ENV="${PROXY_ENV}HTTPS_PROXY=$all
+"
+        [ -n "${HTTP_PROXY:-}${http_proxy:-}" ] || PROXY_ENV="${PROXY_ENV}HTTP_PROXY=$all
+"
+        ;;
+      *) warn "ALL_PROXY is not an http:// proxy: the inbox may not reach Gmail through it. Set HTTPS_PROXY=http://<proxy> too." ;;
+    esac
+  fi
+}
+
 do_install() {
   BASE="${HACHI_DOWNLOAD_BASE:-$DEFAULT_DOWNLOAD_BASE}"
   BASE="${BASE%/}"
@@ -969,6 +1007,7 @@ do_install() {
     *) die "HACHI_CLOUD_URL must be an https:// address (it is '$CLOUD_URL')" ;;
   esac
   case "$CLOUD_URL" in *[!A-Za-z0-9:/._-]*) die "HACHI_CLOUD_URL has characters a web address does not: '$CLOUD_URL'" ;; esac
+  proxy_env
 
   for c in tar gzip uname sed grep mkdir ln mv rm id; do has "$c" || die "$c is not installed"; done
   MAC_APP_NOTE=no

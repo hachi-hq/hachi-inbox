@@ -115,9 +115,10 @@ func (s *Store) MessagesChanged(chatID string, ids ...string) {
 	s.emit(Change{Kind: MessageUpserted, ChatID: chatID, MessageIDs: ids})
 }
 
-// schemaVersion 2 added receipts, 3 the media cache. A table added later is created by its CREATE ...
-// IF NOT EXISTS on the next start, so an older store.db upgrades in place.
-const schemaVersion = 3
+// schemaVersion 2 added receipts, 3 the media cache, 4 rooms.message_request. A table added later is created by its
+// CREATE ... IF NOT EXISTS on the next start, and a column added later by addedColumns, so an older store.db upgrades
+// in place.
+const schemaVersion = 4
 
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
@@ -135,7 +136,8 @@ var schema = []string{
 		read_only INTEGER NOT NULL DEFAULT 0,
 		power_levels TEXT NOT NULL DEFAULT '',
 		created_ms INTEGER NOT NULL,
-		last_activity_ms INTEGER NOT NULL
+		last_activity_ms INTEGER NOT NULL,
+		message_request INTEGER NOT NULL DEFAULT 0
 	)`,
 	`CREATE INDEX IF NOT EXISTS rooms_activity ON rooms (last_activity_ms DESC, room_id)`,
 	`CREATE TABLE IF NOT EXISTS members (
@@ -280,10 +282,29 @@ var schema = []string{
 	`CREATE VIRTUAL TABLE IF NOT EXISTS chats_fts USING fts5 (title, content='', contentless_delete=1, tokenize='trigram')`,
 }
 
+// addedColumns are columns added to a table after stores with that table were made: added to such a store at its next
+// start (a new store has them from its CREATE). Each with its type and default, as in the CREATE.
+var addedColumns = []struct{ table, column, def string }{
+	// Task #371: the chat is a message request on its network (localmatrix, the networks that say so).
+	{"rooms", "message_request", "INTEGER NOT NULL DEFAULT 0"},
+}
+
 func (s *Store) migrate(ctx context.Context) error {
 	for _, q := range schema {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
 			return fmt.Errorf("%w (%.60s)", err, q)
+		}
+	}
+	for _, c := range addedColumns {
+		var n int
+		if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM pragma_table_info(?) WHERE name = ?`, c.table, c.column).Scan(&n); err != nil {
+			return fmt.Errorf("%w (columns of %s)", err, c.table)
+		}
+		if n > 0 {
+			continue
+		}
+		if _, err := s.db.ExecContext(ctx, "ALTER TABLE "+c.table+" ADD COLUMN "+c.column+" "+c.def); err != nil {
+			return fmt.Errorf("%w (adding %s.%s)", err, c.table, c.column)
 		}
 	}
 	_, err := s.db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('schema_version', ?)

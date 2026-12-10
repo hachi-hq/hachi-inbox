@@ -88,7 +88,10 @@ type Chat struct {
 	IsMuted                bool         `json:"isMuted"`
 	IsPinned               bool         `json:"isPinned"`
 	IsLowPriority          bool         `json:"isLowPriority"`
-	Preview                *Message     `json:"preview,omitempty"`
+	// IsMessageRequest (task #371, not Beeper's): someone else started the chat and the owner has not accepted it on the
+	// network (X); replying accepts it. Only when true.
+	IsMessageRequest bool     `json:"isMessageRequest,omitempty"`
+	Preview          *Message `json:"preview,omitempty"`
 }
 
 type Size struct {
@@ -214,6 +217,7 @@ func (v *Views) Chat(ctx context.Context, r *store.Room, maxParticipants int, wi
 		IsMuted:             r.IsMuted(v.Now().UnixMilli()),
 		IsPinned:            r.Pinned,
 		IsLowPriority:       r.LowPriority,
+		IsMessageRequest:    r.MessageRequest,
 	}
 	// A chat with no messages yet has had no activity (Beeper's lastActivity is optional).
 	if r.LastActivityMS > 0 {

@@ -50,8 +50,8 @@ export type LinkStatus = "idle" | "connecting" | "connected" | "disconnected" | 
 export type StopReason = "shutdown" | "revoked" | "unauthenticated" | "replaced" | "version";
 export type LinkState = { status: LinkStatus; since: number; closeCode?: number; reason?: StopReason };
 
-/** Actions this computer never runs for an agent, whoever relays them (remove_account, chat_apps, chat_login_*, sync_pull: the replica is the owner's page's; pin_chat: where a chat sits is the owner's). */
-export const NEVER_FOR_AGENTS: ReadonlySet<string> = new Set(["remove_account", "set_account_paused", "chat_apps", "chat_login_start", "chat_login_poll", "chat_login_submit", "chat_login_website", "chat_login_request", "chat_login_cancel", "sync_pull", "resolve_media", "reel_stream", "pin_chat", "draft_recipient_preview"]);
+/** Actions this computer never runs for an agent, whoever relays them (remove_account, chat_apps, chat_login_*, sync_pull: the replica is the owner's page's; pin_chat: where a chat sits is the owner's; task #356 email_label and email_unsubscribe: the owner's mail is the owner's to file; the owner's Gmail drafts and their correspondents are the owner's). */
+export const NEVER_FOR_AGENTS: ReadonlySet<string> = new Set(["remove_account", "set_account_paused", "chat_apps", "chat_login_start", "chat_login_poll", "chat_login_submit", "chat_login_website", "chat_login_request", "chat_login_cancel", "sync_pull", "resolve_media", "reel_stream", "pin_chat", "draft_recipient_preview", "email_label", "email_unsubscribe", "email_draft_save", "email_draft_get", "email_draft_delete", "mail_recipients"]);
 
 /** Capabilities only hachi-bridged has the routes for (Beeper answers them 404): the hello says them only on it (`bridged`). */
 const BRIDGED_ONLY: ReadonlySet<string> = new Set([CAPABILITIES.mediaResolve, CAPABILITIES.reelStream, CAPABILITIES.pin, CAPABILITIES.chatLoginRequest]);
