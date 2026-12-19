@@ -3,15 +3,23 @@
 // into the same metadata-only events the Beeper source sends (`message` upserted/deleted, `chat`
 // upserted). The first poll of an account with no position kept (`stored`) only records where history
 // starts; one with a position kept (a restart, a reconnect) reads on from it. A 404 (history too old) re-syncs:
-// a fresh start point and a `chat` event for the newest threads, so open pages refetch. An account
+// a fresh start point and a `chat` event for the newest threads, so open pages refetch, and inbox.db reads the
+// account's threads again (historyLost: what changed meanwhile is in no history any more). An account
 // that needs reconnecting is skipped until it is reconnected. The position moves on only when
 // every event of the poll was handed to the cloud (send true); while the link is down (canSend
 // false) nothing is polled, and the poll after the next welcome reads from the last position that
-// was handed over, so a change is announced late rather than never. A poll reads at most
-// MAX_HISTORY_PAGES pages: with more history than that, the position moves to the last record read
+// was handed over, so a change is announced late rather than never. Task #499: handed over is not yet heard (a socket
+// takes frames for a while after the path to the cloud died, until the heartbeat notices). With `delivery`, the position
+// is kept on disk only once the cloud answered a ping sent right after the poll's events (a round trip later); if their
+// socket ended unheard first, the next poll reads again from the last position known delivered, once: lost again, or
+// refused by the cloud itself (it closes a connector that sends too many frames a minute, and the same burst would be
+// refused alike), it moves on as before. An event announced twice is mostly harmless (pages read the thread again), but
+// its new othersAt can end a snooze the owner set in between (the room's earlyReturn): hence kept at once when heard.
+// A poll reads at most MAX_HISTORY_PAGES pages: with more history than that, the position moves to the last record read
 // and the next poll reads on.
 import { hasOtherOwnAddresses } from "./own.ts";
 import { GMAIL_POLL_ACTIVE_INTERVAL_MS, GMAIL_POLL_INTERVAL_MS, MAX_EVENT_IDS, eventFrame, gmailChatID, parse, type EventFrame } from "@j-inbox/protocol";
+import type { DeliveryOutcome } from "../cloud-link.ts";
 import type { GmailSource } from "./source.ts";
 
 export type PollerOptions = {
@@ -31,17 +39,46 @@ export type PollerOptions = {
   /** An account's position as kept on disk (gmail.json), read when this process has none; `keep` writes it whenever it moves. Without them: memory only. */
   stored?: (email: string) => string | undefined;
   keep?: (email: string, historyId: string) => void;
+  /**
+   * Task #499: what became of what `send` handed over (CloudLink afterSent): called right after a poll's events, `done`
+   * once it is known (DeliveryOutcome). Without it: handed over counts as delivered.
+   */
+  delivery?: { afterSent: (done: (o: DeliveryOutcome) => void) => void };
+  /**
+   * An account's history expired, and its position is about to move to "now": what changed before is never listed. The
+   * resync's events name only the newest inbox threads (for open pages); inbox.db reads the account's threads again
+   * (Inbox.gmailHistoryLost). Called before the position moves, so a restart in between only re-syncs again.
+   */
+  historyLost?: (email: string) => void;
+  /** The clock of `current` (tests). */
+  now?: () => number;
 };
 
 const MAX_HISTORY_PAGES = 10;
+/** Task #508 (HAC-231): a read of an account's history that started at most this long before counts as now (`current`). */
+export const GMAIL_CURRENT_MS = 2_000;
+
+type Batch = { from: string; to: string };
+/** A poll's outcome: `n` events sent; `read`: its whole history was read, as of `from` (when the poll started). */
+type Read = { n: number; read: boolean; from: number };
 
 const SENDER_RANK = { self: 0, unknown: 1, others: 2 } as const;
 
 export class GmailPoller {
   private historyIds = new Map<string, string>();
+  /**
+   * Task #499: accounts whose position moved past events not known delivered yet: the last position known delivered (`from`)
+   * and where the last poll that sent events left it (`to`). One per account: the latest poll's, waiting for its outcome.
+   */
+  private unconfirmed = new Map<string, Batch>();
+  /** Task #499: the `from` an account's lost events were already read again from: lost again, it moves on. */
+  private replayed = new Map<string, string>();
   private timer?: ReturnType<typeof setInterval>;
   private running: Promise<void> | null = null;
   private active = false;
+  /** Task #508: an account's poll in progress (the timer's round and `current` share it), and when the last one that read its whole history started. */
+  private reads = new Map<string, Promise<Read>>();
+  private readAt = new Map<string, number>();
 
   constructor(private readonly o: PollerOptions) {}
 
@@ -78,7 +115,10 @@ export class GmailPoller {
 
   /** Forget an account's position (removed: what was kept on disk went with the account). */
   forget(email: string) {
+    this.readAt.delete(email);
     this.historyIds.delete(email);
+    this.unconfirmed.delete(email);
+    this.replayed.delete(email);
   }
 
   /**
@@ -93,9 +133,51 @@ export class GmailPoller {
     return id;
   }
 
-  private moveTo(email: string, historyId: string) {
+  /** `sent`: events went out for the changes up to historyId (with `delivery`, not kept on disk until they are known delivered). */
+  private moveTo(email: string, historyId: string, sent = false) {
+    const before = this.historyIds.get(email);
     this.historyIds.set(email, historyId);
-    this.o.keep?.(email, historyId);
+    const d = this.o.delivery;
+    if (!d) return void this.o.keep?.(email, historyId);
+    const u = this.unconfirmed.get(email);
+    if (sent && before !== undefined) {
+      const batch: Batch = { from: u?.from ?? before, to: historyId };
+      this.unconfirmed.set(email, batch);
+      d.afterSent((o) => this.settle(email, batch, o));
+    } else if (!u) this.o.keep?.(email, historyId);
+    // else: nothing to announce up to here, kept with the events still waiting.
+  }
+
+  /**
+   * Task #499: what became of a poll's events. Heard: the position is kept on disk now. Lost (their socket ended unheard):
+   * read again from the last position known delivered, once. Lost again, or refused (the cloud closed the socket refusing
+   * what it read, e.g. too many frames a minute: the same events again would only be refused again): kept, and on from there.
+   * A poll in progress meanwhile (started from the position this moves back) does not move on (poll's own check).
+   */
+  private settle(email: string, batch: Batch, o: DeliveryOutcome) {
+    const u = this.unconfirmed.get(email);
+    if (u !== batch) {
+      // An earlier poll's events, a later poll's still waiting on the same socket (pings are answered in order): heard, they
+      // are delivered; otherwise the later poll's outcome follows at once and says it all. Forgotten (u undefined): nothing.
+      if (u && o === "heard") {
+        u.from = batch.to;
+        this.replayed.delete(email);
+        this.o.keep?.(email, batch.to);
+      }
+      return;
+    }
+    this.unconfirmed.delete(email);
+    if (o === "heard") {
+      this.replayed.delete(email);
+      return void this.o.keep?.(email, this.historyIds.get(email)!);
+    }
+    if (o === "lost" && this.replayed.get(email) !== batch.from) {
+      this.replayed.set(email, batch.from);
+      this.historyIds.set(email, batch.from);
+      return void this.o.log?.("gmail: changes sent on a link that then dropped unheard; reading them again");
+    }
+    this.o.log?.(o === "refused" ? "gmail: the cloud refused the link after these changes; moving on without sending them again" : "gmail: changes read again were lost again; moving on");
+    this.o.keep?.(email, this.historyIds.get(email)!);
   }
 
   /** One round over every account (concurrent callers share it). */
@@ -124,6 +206,8 @@ export class GmailPoller {
   }
 
   private async resync(s: GmailSource) {
+    // Task #508: history lost: anything may have changed.
+    s.historyChanged?.();
     const p = await s.profile({});
     if (!p.ok) return;
     const r = await s.client.get(s.client.path(["threads"], { q: "in:inbox", maxResults: String(this.o.resyncThreads ?? 20) }));
@@ -132,15 +216,63 @@ export class GmailPoller {
     let all = true;
     for (const t of r.body.threads) if (typeof t?.id === "string" && /^[A-Za-z0-9]{1,64}$/.test(t.id)) all = this.emit({ type: "event", kind: "chat", op: "upserted", chatID: gmailChatID(s.email, t.id), ts }) && all;
     // Only once the cloud has heard: else the next poll finds the old position too old and re-syncs again.
-    if (all) this.moveTo(s.email, p.data.historyId);
+    if (!all) return;
+    // Archived, read or deleted elsewhere meanwhile, and new mail past those threads: never in history now.
+    // Task #499 review: trouble with inbox.db there must not stop this account's polling: the position moves on regardless.
+    try {
+      this.o.historyLost?.(s.email);
+    } catch {
+      this.o.log?.("gmail: could not start reading an account's threads again after its history expired");
+    }
+    this.moveTo(s.email, p.data.historyId, true);
+  }
+
+  /**
+   * Task #508 (HAC-231): whether nothing changed in an account's mail that was not heard of yet, asked now (agent-copy.ts,
+   * before an agent's repeat is answered from a copy: Gmail tells of nothing as it happens, a poll finds it). Its history is
+   * read at once, the poll's own way, so a change does what a poll's does (historyChanged, the events). The timer's poll and
+   * these share one read an account at a time; a read that started at most GMAIL_CURRENT_MS before the question counts
+   * (one in progress, or done). False when it cannot be known: an account not polled (reconnect required, paused: still
+   * listed, never polled), none read yet, the link down, or the read failed.
+   */
+  async current(email: string): Promise<boolean> {
+    const s = this.o.sources().find((x) => x.email === email);
+    if (!s || this.o.skip?.(email) || (this.o.canSend && !this.o.canSend()) || this.positionOf(email) === undefined) return false;
+    const asked = this.now();
+    const at = this.readAt.get(email);
+    if (at !== undefined && asked - at <= GMAIL_CURRENT_MS) return true;
+    try {
+      const r = await this.read(s);
+      return r.read && asked - r.from <= GMAIL_CURRENT_MS;
+    } catch {
+      return false;
+    }
+  }
+
+  private now(): number {
+    return (this.o.now ?? Date.now)();
   }
 
   async poll(s: GmailSource): Promise<number> {
+    return (await this.read(s)).n;
+  }
+
+  /** One poll of an account at a time: whoever asks meanwhile shares it. */
+  private read(s: GmailSource): Promise<Read> {
+    const have = this.reads.get(s.email);
+    if (have) return have;
+    const p = this.pollOnce(s).finally(() => this.reads.delete(s.email));
+    this.reads.set(s.email, p);
+    return p;
+  }
+
+  private async pollOnce(s: GmailSource): Promise<Read> {
+    const from = this.now();
     const start = this.positionOf(s.email);
     if (start === undefined) {
       const p = await s.profile({});
       if (p.ok) this.moveTo(s.email, p.data.historyId);
-      return 0;
+      return { n: 0, read: false, from };
     }
     const added = new Map<string, Set<string>>();
     // Per thread with added mail: someone else wrote (no SENT label), only the owner did, or unknown (no labels).
@@ -158,7 +290,7 @@ export class GmailPoller {
           this.o.log?.("gmail: history expired, re-syncing");
           await this.resync(s);
         }
-        return 0;
+        return { n: 0, read: false, from };
       }
       const body = r.body ?? {};
       if (typeof body.historyId === "string" && /^\d{1,20}$/.test(body.historyId)) latest = body.historyId;
@@ -198,6 +330,11 @@ export class GmailPoller {
     // the rest was never announced. Only as far as was read; the next poll reads on from there. Records always carry
     // their id; were one page ever without, the old jump stands rather than the same pages read again for ever.
     if (pageToken && last !== undefined) latest = last;
+    // Task #508 (hachi's review): the mail changed (here or anywhere): the Gmail listings kept for lists' next pages go.
+    if (latest !== start || touched.size) s.historyChanged?.();
+    // Task #508 (HAC-231): read to the end (no page left for the next poll): the mail as of `from` (current).
+    const whole = !pageToken;
+    if (whole && from > (this.readAt.get(s.email) ?? -Infinity)) this.readAt.set(s.email, from);
     const ts = new Date().toISOString();
     let n = 0;
     let all = true;
@@ -217,7 +354,7 @@ export class GmailPoller {
       else all = false;
     }
     // Handed over: next time from here. Not (the link dropped meanwhile): the same changes again next time.
-    if (all && this.historyIds.get(s.email) === start) this.moveTo(s.email, latest);
-    return n;
+    if (all && this.historyIds.get(s.email) === start) this.moveTo(s.email, latest, n > 0);
+    return { n, read: whole, from };
   }
 }

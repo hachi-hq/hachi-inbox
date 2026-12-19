@@ -1,14 +1,5 @@
-// Names for the numbers and addresses iMessage gives instead of names. Beeper's API has only the number, so they
-// come from the owner's Contacts: a small helper app (contacts-helper/), which has the Contacts permission and
-// nothing else, writes contacts.json next to the connector's other data. Without it, numbers stay numbers. The
-// names go where messages go: through the cloud in passing, never stored there.
-import { closeSync, openSync, readFileSync, statSync } from "node:fs";
-
-const MAX_FILE_BYTES = 8 * 1024 * 1024;
-const MAX_NAME = 200;
-const LOOK_EVERY_MS = 60_000;
-const ASK_HELPER_EVERY_MS = 60 * 60_000;
-
+// Names for the numbers and addresses iMessage gives instead of names, and the one form a number or address is compared
+// in. Nothing fills the book of names in this connector (no helper app reads the owner's Contacts any more), so numbers stay numbers.
 let book: ReadonlyMap<string, string> = new Map();
 
 // The invisible direction marks Contacts and iOS put around numbers.
@@ -44,58 +35,4 @@ export function contactName(s: unknown): string | undefined {
 
 export function setContacts(next: ReadonlyMap<string, string>): void {
   book = next;
-}
-
-/** contacts.json: {"names": {"<number or email>": "<name>"}}. Anything else in it is ignored. */
-export function parseContacts(text: string): Map<string, string> {
-  const out = new Map<string, string>();
-  const names = (JSON.parse(text) as { names?: unknown }).names;
-  if (typeof names !== "object" || names === null || Array.isArray(names)) return out;
-  for (const [address, name] of Object.entries(names)) {
-    const k = contactKey(address);
-    if (k && typeof name === "string" && name.trim() && !out.has(k)) out.set(k, name.trim().slice(0, MAX_NAME));
-  }
-  return out;
-}
-
-/** Reads the file if it changed. A file that is missing, too large or broken leaves the names as they are. */
-export function loadContacts(file: string, last: number): number {
-  try {
-    const st = statSync(file);
-    if (st.mtimeMs === last || st.size > MAX_FILE_BYTES) return last;
-    setContacts(parseContacts(readFileSync(file, "utf8")));
-    return st.mtimeMs;
-  } catch {
-    return last;
-  }
-}
-
-export type ContactsWatch = { stop(): void };
-
-/** Loads what is there, keeps it current, and has the helper (if installed) look at Contacts once an hour. */
-export function watchContacts(o: { file: string; helperApp: string; run: (argv: string[]) => unknown }): ContactsWatch {
-  let seen = loadContacts(o.file, -1);
-  const installed = () => {
-    try {
-      closeSync(openSync(`${o.helperApp}/Contents/Info.plist`, "r"));
-      return true;
-    } catch {
-      return false;
-    }
-  };
-  const ask = () => {
-    // -g -j: in the background, hidden. It writes the file and quits.
-    if (installed()) o.run(["/usr/bin/open", "-g", "-j", "-a", o.helperApp, "--args", o.file]);
-  };
-  ask();
-  const look = setInterval(() => (seen = loadContacts(o.file, seen)), LOOK_EVERY_MS);
-  const refresh = setInterval(ask, ASK_HELPER_EVERY_MS);
-  look.unref?.();
-  refresh.unref?.();
-  return {
-    stop() {
-      clearInterval(look);
-      clearInterval(refresh);
-    },
-  };
 }

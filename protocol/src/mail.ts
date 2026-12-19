@@ -64,7 +64,7 @@ export const mailInboxSettings = record(mailAccountKey, mailInboxShown, { max: 5
 export type MailInboxSettings = Infer<typeof mailInboxSettings>;
 
 /** What a page reads of a thread to place it (ChatSummary's fields). */
-export type MailThreadView = { mailLabels?: readonly string[]; mailCategory?: MailCategory; hasDraft?: boolean };
+export type MailThreadView = { outlookOther?: true; mailLabels?: readonly string[]; mailCategory?: MailCategory; hasDraft?: boolean };
 
 /** One message's category from its labels (CATEGORY_PERSONAL, or no category label: Primary). */
 export function mailCategoryOfLabels(labels: readonly string[]): MailCategory {
@@ -95,7 +95,7 @@ export function inMailFolder(c: MailThreadView, folder: MailFolder, shown: reado
     case "inbox":
       return inMailInbox(c, shown);
     case "other":
-      return has(c, "INBOX") && !away(c) && !shows(c, shown);
+      return has(c, "INBOX") && !away(c) && (c.outlookOther === true || !shows(c, shown));
     case "starred":
       return has(c, "STARRED") && !away(c);
     case "sent":

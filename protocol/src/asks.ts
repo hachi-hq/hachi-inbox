@@ -16,6 +16,11 @@
 // While a task is reported and no draft has come, the ask's draft half stays pending but is not shown
 // (shownAskDraft): a draft may still come (each working report gives it another DRAFT_DEADLINE_MS),
 // and the agent's last report (done, failed, or a Raft task's number) ends it quietly.
+// HAC-236 (2026-12-18): one id. After its task is reported the ask's id is the task's card, for every agent: the
+// agent never needs the dlg_. get_draft_request reads the card back (askCardState: what the owner sees, or who closed
+// it), submit_draft (submit_result) with an answer or a note alone is the task's done and closes the card, a text is a
+// reply draft that waits on the card, and report_progress done says what became of the card (done, or
+// done_waiting_owner while a draft of the agent's waits for the owner). A refusal on these says the next step.
 //
 // The Raft channel: the one form has no Channel field. A Raft agent that takes the ask on as a task
 // picks the channel itself, and is told the channel of the owner's last task as the one to prefer
@@ -34,10 +39,13 @@
 // says what each tool does and what the owner sees, never rules ("never send": sending waits for the owner's approval
 // anyway), coaching ("when in doubt, draft") or how to open a Raft task (raft task create). The agent picks: a draft,
 // an answer, a task, several, or "handled" (submit_draft / submit_result with only a note: nothing more is needed, the
-// chat leaves Needs you).
-import { isoDateTime, nullable, object, optional, parse, string, type Infer } from "./schema.ts";
-import { MAX_DRAFT_INSTRUCTION_LENGTH, RAFT_EVENT_SUMMARY_MAX, draftRequestID, openRequestCommand, ownerLabelForEvent, raftAgentID, type DraftMeta } from "./drafts.ts";
-import { delegationRequestID, delegationTask, type DelegationMeta } from "./delegations.ts";
+// chat leaves Needs you). HAC-126: a Raft agent's report_progress done on an ask it took on as a Raft task, with no draft
+// waiting, is handled too (its note on the chat, the chat out of Needs you); before, the task's line left without a word.
+import { enumOf, integer, isoDateTime, literal, nullable, object, optional, parse, string, type Infer } from "./schema.ts";
+import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN } from "./limits.ts";
+import { chatID } from "./model.ts";
+import { DRAFT_DEADLINE_MS, MAX_DRAFT_INSTRUCTION_LENGTH, RAFT_EVENT_SUMMARY_MAX, draftRequestID, openRequestCommand, ownerLabelForEvent, raftAgentID, type DraftMeta } from "./drafts.ts";
+import { delegationRequestID, delegationTask, raftChannel, type DelegationMeta } from "./delegations.ts";
 import { pupRef } from "./pup-ref.ts";
 
 /**
@@ -118,7 +126,7 @@ export function shownAskDraft<D extends Pick<DraftMeta, "requestId" | "status">>
 }
 
 /** A request id an agent may report a task for: a delegation's (dlg_) or an ask's (drq_). */
-export const taskReportID = string({ min: 8, max: 64, pattern: /^(?:dlg|drq)_[A-Za-z0-9_-]+$/, format: "task-report-id" });
+export const taskReportID = string({ min: AGENT_REQUEST_ID_MIN, max: AGENT_REQUEST_ID_MAX, pattern: /^(?:dlg|drq)_[A-Za-z0-9_-]+$/, format: "task-report-id" });
 
 /**
  * The Raft agent event's summary for an ask: who asked, the request id and the command that opens it
@@ -158,6 +166,7 @@ export function askNext(o: { own: boolean; channel?: string | null; channelFrom?
       "submit_result {requestId, answer}: for the owner only, shown at the top of the chat's card, never sent (text and answer may go together).",
       "report_task {requestId, status: working, done or failed, note}: work in your own workspace; Hachi shows its status and note on the chat.",
       "submit_result {requestId, note} with no text and no answer: handled, nothing more is needed; the note shows on the chat.",
+      "Once you reported a task, submit_result {requestId, answer} or {requestId, note} is its done (the card closes); once the ask no longer waits for your draft (after your done, or once the ask's own time is over), get_request shows the task's card.",
       "ask_owner: a question the owner answers in Hachi.",
     ].join(" ");
   // Ask agent again: the chat's earlier task of this agent, as a fact (as dynamic delegation's, delegations.ts delegationNext).
@@ -174,7 +183,93 @@ export function askNext(o: { own: boolean; channel?: string | null; channelFrom?
     `submit_draft {requestId, text}: a reply ${voice}; the owner sees it and decides whether to send it.`,
     "submit_draft {requestId, answer}: for the owner only, shown at the top of the chat's card, never sent (text and answer may go together).",
     `report_delegation {requestId, task: {number, channel}}: a Raft task you opened for it; Hachi shows it on the chat.${last} report_delegation {requestId, error}: you could not open the Raft task; the owner sees it as failed with your reason.`,
+    "After report_delegation this requestId is the task's card: get_draft_request shows it; submit_draft {requestId, answer} or {requestId, note}, or report_progress done, finishes the task and closes the card; a text still goes on it as a reply draft.",
     "submit_draft {requestId, note} with no text and no answer: handled, nothing more is needed; the note shows on the chat.",
-    "report_progress {requestId, note}: what you are doing, shown on the chat (each note restarts the ask's 30 minutes; done: true with no task: handled). ask_owner: a question the owner answers in Hachi.",
+    `report_progress {requestId, note}: what you are doing, shown on the chat (before a task, each note restarts the ask's ${DRAFT_DEADLINE_MS / 60_000} minutes; done: true with no draft: handled). ask_owner: a question the owner answers in Hachi.`,
   ].join(" ");
+}
+
+// ------------------------------------------------------------ HAC-236: the ask's card, by the ask's id
+
+/**
+ * What an ask's task card is now, as its agent reads it back with the ask's id (get_draft_request, MCP get_request):
+ * working (shown, the agent at it), question (shown, its question waits for the owner), draft_waiting (shown, a draft of
+ * the agent's for it waits for the owner's Send or Discard: the card closes then), done (closed by the agent's own done),
+ * closed_by_owner (the owner put it aside), replaced (a newer request for the chat took its place), draft_handled (the
+ * owner sent or discarded the agent's draft, which closed it), failed (shown as failed), expired (too old, no longer shown).
+ */
+export const ASK_CARD_STATES = ["working", "question", "draft_waiting", "done", "closed_by_owner", "replaced", "draft_handled", "failed", "expired"] as const;
+export type AskCardState = (typeof ASK_CARD_STATES)[number];
+/** The states in which the card is on the owner's chat (closing it is allowed). */
+export const SHOWN_ASK_CARD_STATES: readonly AskCardState[] = ["working", "question", "draft_waiting"];
+
+/**
+ * get_draft_request's answer for an ask whose task was reported (status "task"; the pending shape is agent.ts's): the card
+ * and what to do next. `line`: what the card shows the owner now (protocol stories.ts latestNoteEvent; the agent's done
+ * note once it is done). `task`: the task's delegation id and its Raft task (number and channel, when a Raft agent
+ * reported one). `at`: when the card last changed. Read only: nothing is marked or noted.
+ */
+export const askCardResult = object({
+  requestId: draftRequestID,
+  kind: literal("ask"),
+  status: literal("task"),
+  chatID,
+  task: object({ requestId: delegationRequestID, number: optional(integer({ min: 1, max: 1_000_000_000 })), channel: optional(raftChannel) }),
+  card: enumOf(ASK_CARD_STATES),
+  line: optional(string({ min: 1, max: 500 })),
+  reason: optional(string({ min: 1, max: 500 })),
+  at: isoDateTime(),
+  next: string({ min: 1, max: 2000 }),
+});
+export type AskCardResult = Infer<typeof askCardResult>;
+
+/** How the agent names its task in a sentence: "your task #12 in #GARAGE", or "your task" (an MCP agent's has no number). */
+function taskWords(task: { number?: number | null; channel?: string | null }): string {
+  return task.number ? `your task #${task.number}${task.channel ? ` in ${task.channel}` : ""}` : "your task";
+}
+
+/** Why the card is no longer shown, and that nothing more is to be done (a closed state), or null while it is shown. */
+export function askCardClosedWords(card: AskCardState, task: { number?: number | null; channel?: string | null } = {}): string | null {
+  const t = taskWords(task);
+  switch (card) {
+    case "done":
+      return `You closed this card (${t}) with your done. Nothing more to do for it.`;
+    case "closed_by_owner":
+      return `The owner closed this card (${t}). Nothing more to do or report on it.`;
+    case "replaced":
+      return `A newer request for this chat replaced this card (${t}). Nothing more to report on it.`;
+    case "draft_handled":
+      return `The owner sent or discarded your draft for this card (${t}), which closed it. Nothing more to do for it.`;
+    case "failed":
+      return `This card (${t}) shows the owner it failed; they may ask again. Nothing more to report on it.`;
+    case "expired":
+      return `This card (${t}) is too old and no longer shown. Nothing more to report on it.`;
+    default:
+      return null;
+  }
+}
+
+/**
+ * What an agent is told about its ask's card (the read-back's `next`, and the start of a refusal on it): where it stands,
+ * then each next step with the tools of its kind (`own`: connected over MCP: submit_result and report_task; else a Raft
+ * agent's submit_draft and report_progress).
+ */
+export function askCardNext(o: { own: boolean; card: AskCardState; task?: { number?: number | null; channel?: string | null } }): string {
+  const closed = askCardClosedWords(o.card, o.task);
+  if (closed) return closed;
+  const t = taskWords(o.task ?? {});
+  const lead = `This ask is ${t} now, and this requestId is its card on the owner's chat.`;
+  if (o.card === "draft_waiting") return `${lead} Your draft for it waits for the owner: the card closes when they send or discard it. Nothing more is needed unless the owner asks.`;
+  const asked = o.card === "question" ? (o.own ? " Your question to the owner is open: wait for Hachi to wake you with the answer." : " Your question to the owner is open: a Raft event comes when they answer, and get_answer has it then. Unanswered 12 hours after your last report, it lapses and no answer comes: then finish the card.") : "";
+  const steps = o.own
+    ? "Finish it (the card closes): submit_result {requestId, answer} (for the owner) or {requestId, note}, or report_task {requestId, status: done, note}. On the way: report_task {requestId, status: working, note}. A reply for the other side: submit_result {requestId, text}; it waits on the card for the owner."
+    : "Finish it (the card closes): submit_draft {requestId, answer} (for the owner) or {requestId, note}, or report_progress {requestId, note, done: true}. On the way: report_progress {requestId, note}. A reply for the other side: submit_draft {requestId, text}; it waits on the card for the owner.";
+  return `${lead}${asked} ${steps}`;
+}
+
+/** What an agent is told with a done's status (submit_draft, report_progress; HAC-236). */
+export function askDoneNext(status: "done" | "done_waiting_owner" | "done_task_not_reported"): string {
+  if (status === "done") return "The card is closed: nothing more to do for it.";
+  if (status === "done_waiting_owner") return "Your done is kept. Your draft for it waits for the owner: the card closes when they send or discard it. Nothing more to do for it.";
+  return "Your done is kept. Report the Raft task with report_delegation {requestId, task: {number, channel}}: the card closes then.";
 }

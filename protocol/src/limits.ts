@@ -67,8 +67,16 @@ export const MAX_TITLE_LENGTH = 500;
 export const MAX_NAME_LENGTH = 200;
 export const MAX_REACTION_KEY_LENGTH = 256;
 export const MAX_PAGE_LIMIT = 50;
+/**
+ * Task #508 (HAC-231): the most chats a list_chats page the cloud asks for itself may have (pageLimit, a cloudParam: its walk
+ * of an agent's unread chats, room-read-marks.ts walkUnread). A page costs the computer about the same for 5 chats as for 50
+ * (a request to the chat bridge and to Gmail each), so fewer, bigger pages make the walk shorter.
+ */
+export const MAX_WALK_PAGE_LIMIT = 200;
 export const MAX_ERROR_MESSAGE_LENGTH = 500;
 export const MAX_ACCOUNTS = 50;
+/** Outlook mailboxes one connector keeps (outlook_connect): one more is refused before its token exchange (OUTLOOK_LIMIT_MESSAGE). */
+export const MAX_OUTLOOK_ACCOUNTS = 20;
 export const MAX_FILTER_IDS = 20;
 export const MAX_ATTACHMENTS_PER_MESSAGE = 20;
 export const MAX_REACTIONS_PER_MESSAGE = 50;
@@ -80,17 +88,22 @@ export const MAX_TYPING_PEOPLE = 10;
 /** The longest one `typing` event holds (its `until` at most this long after its `ts`): a page hides it then. */
 export const TYPING_MAX_MS = 30_000;
 export const MAX_SEARCH_LIMIT = 20;
-/** @deprecated HAC-63 (2026-11-19): To do is gone. Was: to do's first run takes a source's unread chats active this many days before it was first seen (the owner's decision, 2026-11-05). */
-export const TODO_FIRST_RUN_DAYS = 7;
 
 /** Pairing (device-code flow). */
 export const PAIRING_CODE_TTL_SECONDS = 600;
 export const PAIRING_POLL_INTERVAL_SECONDS = 5;
+/**
+ * A paired computer's name, at most (pairing.ts deviceName, web.ts deviceView and meResponse's device). The computer cuts
+ * its name to this before it asks to pair, the cloud cuts what it keeps, and the pair page shows no more of it.
+ */
+export const MAX_DEVICE_NAME_LENGTH = 64;
 /** An approval or a denial runs (and counts) this long after the owner's click; until then Undo takes it back (task #62). Requests themselves never expire. */
 export const APPROVAL_UNDO_MS = 5_000;
 /** Decided approvals stay listed (Done) this long, and at most APPROVAL_DONE_MAX of them; waiting ones are never dropped. */
 export const APPROVAL_DONE_KEEP_MS = 7 * 24 * 3600_000;
 export const APPROVAL_DONE_MAX = 100;
+/** Approvals waiting in one room at most (a looping or prompt-injected agent must not flood the owner or the room). */
+export const MAX_PENDING_APPROVALS_PER_ROOM = 200;
 /** The most approvals one batch decision names. */
 export const MAX_APPROVAL_BATCH = 50;
 /** Connector remembers write results by idempotency key this long. */
@@ -119,3 +132,222 @@ export const HUMAN_SESSION_IDLE_SECONDS = 30 * 24 * 3600;
 export const HUMAN_SESSION_ABSOLUTE_SECONDS = 365 * 24 * 3600;
 /** Human login-init state (state, nonce, PKCE verifier) lives this long in its cookie. */
 export const LOGIN_INIT_TTL_SECONDS = 600;
+/** A request's Cookie header, characters at most: a longer one is read as no cookie at all (shapes-fn.ts readCookie). */
+export const COOKIE_HEADER_MAX = 16_384;
+
+// ---------- Hachi's own agent: its chat, its pups, its skills, its memory ----------
+// These limits are read by the cloud, the pages and Hachi's agent Worker (agent/). The Worker takes this file and no
+// other file of the protocol: this file imports nothing, so it brings no code with it. Each number is written here
+// only; the file it belongs to (named in its comment) exports it again under the same name.
+
+/** The most one answer of Hachi's says in the owner's chat with it (hachi-chat.ts: HACHI_CHAT_MESSAGE_MAX's comment says why, task #275). */
+export const HACHI_CHAT_ANSWER_MAX = 32_000;
+/**
+ * The most of an answer shown while it is written (the live frame hachi_writing, which a client from before parses
+ * strictly too): the first part of a longer one; the whole answer comes with the chat when it is handed in. (hachi-chat.ts)
+ */
+export const HACHI_CHAT_WRITING_MAX = 32_000;
+/** The most Hachi's summary of the earlier conversation says. (hachi-chat.ts) */
+export const HACHI_CHAT_SUMMARY_MAX = 3000;
+/**
+ * Task #510: the most pieces one answer of Hachi's is kept in (each of the turn's messages with the time it began:
+ * hachi-chat.ts hachiChatMessage.parts, web.ts hachi_part), and the most a turn on the company's machine sends
+ * (hachi-hub.ts HUB_PARTS_MAX: the daemon puts every message past the last slot into it).
+ */
+export const HACHI_CHAT_PARTS_MAX = 64;
+
+/** A pup's name, at most. (pup-ref.ts pupName) */
+export const PUP_NAME_MAX = 60;
+/** What the owner wrote for a pup to follow (a whole procedure fits); none is the empty text. (hachi-chat.ts pupInstructions) */
+export const PUP_INSTRUCTIONS_MAX = 20_000;
+
+// A pup's files (hachi-chat.ts list_pup_files, task #262).
+/** The most entries one answer lists (`more` says the folder has more). */
+export const MAX_PUP_FILES = 500;
+/** The computer stops reading a folder here (a huge folder costs no more than this). */
+export const MAX_PUP_FILES_SCAN = 5000;
+export const PUP_FILE_PATH_MAX = 1024;
+export const PUP_FILE_PATH_PARTS_MAX = 16;
+/** A name's limit in UTF-8 bytes, as Linux's. */
+export const PUP_FILE_NAME_MAX_BYTES = 255;
+
+// What a pup really gets on a run (hachi-chat.ts get_pup_config, Pup Tests). The agent Worker makes the answer.
+/** The longest system prompt answered (a pup's prompt with a full Memory and the longest instructions is far less). */
+export const PUP_CONFIG_PROMPT_MAX = 100_000;
+/** A tool's description, cut to this. */
+export const PUP_CONFIG_TOOL_TEXT_MAX = 8_000;
+/** A skill file's text, cut to this (a built-in skill's files are at most 64 KiB). */
+export const PUP_CONFIG_FILE_TEXT_MAX = 65_536;
+/** At most this many of the Worker's tools, skills, and files of one skill. */
+export const PUP_CONFIG_TOOLS_MAX = 64;
+export const PUP_CONFIG_SKILLS_MAX = 64;
+export const PUP_CONFIG_SKILL_FILES_MAX = 64;
+
+/** A step's detail, at most: a few words on a line of a request's story (stories.ts), and on a hub turn's step (hachi-hub.ts). */
+export const STEP_DETAIL_MAX = 120;
+/** A request's plan (stories.ts storyPlan, task #202): its items at most, and the characters of one item's text. */
+export const PLAN_ITEMS_MAX = 12;
+export const PLAN_ITEM_TEXT_MAX = 80;
+
+// A skill's limits (custom-skills.ts): the owner's own skills, and Hachi's own (agent/build-runner.ts, the guard's skill-install).
+/** The most skills of their own one owner can have. */
+export const CUSTOM_SKILLS_MAX = 20;
+/** UTF-8 bytes per file. */
+export const SKILL_FILE_MAX = 64 * 1024;
+/** UTF-8 bytes per skill, all its files. */
+export const SKILL_MAX = 256 * 1024;
+/** Files per skill. */
+export const SKILL_FILES_MAX = 64;
+/** Characters of a file's path inside its skill. */
+export const SKILL_PATH_MAX = 200;
+/** Characters of a skill's name as shown (front matter metadata.title, else name). */
+export const SKILL_NAME_MAX = 64;
+/** Characters of a skill's sentence (front matter description; the Agent Skills format's own maximum). */
+export const SKILL_SENTENCE_MAX = 1024;
+
+// Hachi's memory of its owner (mcp-agents.ts hachiMemory, task #56).
+/** Entries in the shared memory at most. */
+export const MAX_HACHI_MEMORY_ENTRIES = 120;
+/** Characters of an entry's key, and of its text. */
+export const MAX_HACHI_MEMORY_KEY = 80;
+export const MAX_HACHI_MEMORY_TEXT = 500;
+/** Hachi's nightly look back (mcp-agents.ts hachiDreams, task #130): the dreams kept, and the characters of one's summary. */
+export const HACHI_DREAMS_KEPT = 30;
+export const MAX_HACHI_DREAM_SUMMARY = 300;
+/** The owner's scheduled tasks (mcp-agents.ts hachiRoutine, task #130): how many at most, and the characters of what one says to do. */
+export const MAX_HACHI_ROUTINES = 10;
+export const MAX_HACHI_ROUTINE_TEXT = 500;
+
+/** Task #130 (plan §3.1): the most of the owner's sent text (mark_draft_sent `final`) Hachi's own agent keeps. (drafts.ts) */
+export const MAX_DRAFT_FINAL_LENGTH = 1000;
+
+/** Largest file J-Inbox sends (the same cap as files it relays, get_media). (uploads.ts) */
+export const MAX_UPLOAD_BYTES = MAX_MEDIA_BYTES;
+/**
+ * upload_file (an agent's small file in one call). 512 KiB raw is about 700,000 base64 characters:
+ * it stays well under macOS's 1 MiB limit for a command line (`raft integration invoke --data-json`). (uploads.ts)
+ */
+export const AGENT_UPLOAD_FILE_MAX_BYTES = 512 * 1024;
+/**
+ * An upload not attached to a draft (the owner's, or an agent's not used yet) is forgotten this long after it began: one
+ * hour, in milliseconds. The runner's upload_local_file text says it in minutes. (uploads.ts)
+ */
+export const UPLOAD_TTL_MS = 3_600_000;
+
+/**
+ * The agent Worker's own words for the owner's answer to a sign-in question (what happened, never anything the owner
+ * typed): one short line. The Worker cuts its words to this, and the cloud takes no longer one.
+ */
+export const SIGN_IN_ANSWER_MAX = 300;
+
+// The owner's turn in Hachi's browser (web-apps.ts, the hand-off card, task #368).
+/** The agent's one sentence for the owner, as the card shows it. */
+export const HACHI_HANDOFF_MESSAGE_MAX = 200;
+/**
+ * The least time a browser must have left to be handed to the owner (2 minutes, in milliseconds): with less, the owner
+ * would find it closing. The agent Worker's handoff_browser reads it, and the cloud's for a turn on the company's machine.
+ */
+export const HANDOFF_MIN_MS = 120_000;
+/**
+ * How old the lock of a turn of the owner's chat with Hachi may be (25 minutes, in milliseconds): after that the next
+ * turn takes the session over. The runner reads it for the lock; the agent Worker reads it so a hand-off ends before then.
+ */
+export const HACHI_CHAT_TURN_LOCK_MS = 1_500_000;
+/** The preview's picture at most (its JPEG's bytes): a bigger one is left out (image null), never cut. */
+export const HACHI_HANDOFF_PREVIEW_MAX_BYTES = 200_000;
+
+// ---------- Numbers that code outside the protocol checks too (the cloud, the pages, the owner's computer) ----------
+// Each one is written here only (task #489): the schema in the file its comment names reads it, and so does the code
+// that cuts or checks a value before the schema sees it.
+
+// A link's preview (web.ts linkPreview and xPost). The cloud cuts each text to its number (cloud unfurl.ts), then parses the result.
+/** The site's name, at most. */
+export const LINK_PREVIEW_SITE_MAX = 80;
+/** The page's title, at most. */
+export const LINK_PREVIEW_TITLE_MAX = 200;
+/** The page's description, at most. */
+export const LINK_PREVIEW_DESCRIPTION_MAX = 300;
+/** An X post: its writer's name at most, and its words. */
+export const X_POST_NAME_MAX = 80;
+export const X_POST_TEXT_MAX = 1000;
+
+/**
+ * The most an agent may send as a delegation's reason or note (delegations.ts delegationReason). It is cleaned and cut to
+ * MAX_DELEGATION_REASON_LENGTH before it is kept. The cloud cuts a task's handed-back text to this (cloud mcp.ts).
+ */
+export const MAX_DELEGATION_REASON_INPUT = 2000;
+
+/**
+ * Task #510: the owner's lines the room steers into one running turn on the company's machine, at most (hachi-hub.ts
+ * `steer`; turn_end.given lists at most this many). The room holds every line after them for the next turn; the daemon
+ * answers one more too_many.
+ */
+export const HUB_STEERS_MAX = 64;
+
+/** A snooze ends at most this far ahead: 7 days, in milliseconds. (snooze.ts; its words, i18n/snooze.ts, read it here.) */
+export const MAX_SNOOZE_MS = 604_800_000;
+
+// Task #489: numbers a sentence says, moved here from the file whose check reads them. The sentence is in a file that could
+// not import that one (the protocol, or a catalogue that file loads), so now the check and the sentence read one number.
+// The file each one came from imports it from here.
+/** A gift plan's "ends in 7 days" email goes this long before the gift ends: 7 days, in milliseconds. (cloud fleet.ts; its words, cloud i18n/accounts.ts) */
+export const GIFT_WARN_MS = 604_800_000;
+/** An agent's sign-in code (OAuth's device grant) works this long, in seconds: 10 minutes. (cloud oauth.ts; its words, cloud i18n/oauth.ts) */
+export const OAUTH_DEVICE_CODE_SECONDS = 600;
+/** After a pre-wake, Hachi's computer pauses again this long later if no work came: 15 minutes, in milliseconds. (the agent Worker, agent/src/index.ts; HAC-207: wake_hachi no longer wakes it) */
+export const PREWAKE_AWAKE_MS = 900_000;
+/** DocuSign is read live at most this often for one draft: 10 seconds, in milliseconds. (cloud timing.ts docusignRingGapMs; get_docusign_draft's words, actions.ts) */
+export const DOCUSIGN_READ_GAP_MS = 10_000;
+/** An answer of Google's MCP servers is read up to this size when the call names no other: 1 MiB. (cloud google-mcp.ts; its words, sheets.ts answerTooLarge) */
+export const MCP_DEFAULT_MAX_BYTES = 1_048_576;
+/** A category's count of the chats it caught looks this far back: 7 days, in milliseconds. (cloud room-triage.ts caughtWeek; list_triage_categories' words, actions.ts) */
+export const TRIAGE_CAUGHT_WEEK_MS = 604_800_000;
+/** draft_triage_category: Hachi drafts at most this many categories a day for one owner. (cloud room-triage.ts; its words, actions.ts) */
+export const TRIAGE_DRAFTS_PER_DAY = 20;
+
+// A chat app's sign-in (chat-login.ts). The owner's computer checks both before it sends a step (connector chat-login.ts).
+/** A step's picture (an emoji picture, a form's captcha), base64 characters at most: a bigger one is left out. */
+export const SIGNIN_STEP_IMAGE_MAX = 350_000;
+/** The bridge's helper script as a step carries it to the iPhone app (signinRequest extractJS), characters at most: a longer one is left out. */
+export const SIGNIN_EXTRACT_JS_MAX = 20_000;
+/** The same script as the connector gives it to the sign-in window on the Mac (the self-hosted `j-inbox hosted run`, task #414; signin-window.ts reads it on stdin, no schema checks it), characters at most: a longer one is left out. Its own value, not SIGNIN_EXTRACT_JS_MAX: the window took this much before task #489 (round 3), and X's scripts come close to the iPhone app's. */
+export const SIGNIN_WINDOW_EXTRACT_JS_MAX = 100_000;
+
+// Feedback (Settings > Feedback, cloud feedback.ts and the page's web/src/feedback). These are Hands' limits and
+// Cloudflare's; no schema of the protocol reads them. The page checks first, the cloud refuses more.
+// The two sizes are written as whole numbers, not as 10 * 1024 * 1024: the build of the agent's runner
+// (agent/build-runner.ts) copies every product in this file into the runner's source, used there or not, and a new one
+// would change the runner's version for nothing.
+/** Files on one ticket or reply, at most. */
+export const FEEDBACK_MAX_FILES = 3;
+/** One file in the ticket's own request, at most (a picture): 10 MiB. */
+export const FEEDBACK_MAX_ATTACHMENT_BYTES = 10_485_760;
+/** A file sent on its own first (a screen recording), at most: 90 MiB (Cloudflare takes 100 MB in one request). Not MAX_UPLOAD_BYTES: that is a file J-Inbox sends in a chat. */
+export const FEEDBACK_MAX_UPLOAD_BYTES = 94_371_840;
+/** The words of a ticket or a reply, at most. */
+export const FEEDBACK_MAX_MESSAGE_CHARS = 10_000;
+/** Task:#8: the feedback drafts a turn's story keeps (stories.ts storyFeedbackDraft), at most: the newest. */
+export const FEEDBACK_DRAFTS_MAX = 3;
+
+// ---------- The lengths of the ids the cloud makes and Hachi's agent Worker checks (task #489) ----------
+// Each is an id's whole length, its prefix too. The id's schema reads them, and so does every check outside the schemas
+// (shapes-fn.ts, with the id's pattern from shapes.ts), so the cloud, the agent Worker and the protocol take the same ids.
+// The ids the cloud makes are well inside them: a request's, a generation's and a message's have 22 characters after the
+// prefix, a delivery's 16 or 24.
+/** A request to an agent: drq_, dlg_, tst_ or hch_ (stories.ts storyRequestID, mcp-agents.ts get_request, hachi-chat.ts hachiChatRequestID). */
+export const AGENT_REQUEST_ID_MIN = 8;
+export const AGENT_REQUEST_ID_MAX = 64;
+/** A generation of a chat with Hachi, hce_ (hachi-hub.ts hubEpoch): a clear makes a new one. */
+export const HACHI_CHAT_EPOCH_MIN = 12;
+export const HACHI_CHAT_EPOCH_MAX = 64;
+/** One wake-up of a run of Hachi's own agent, hdl_ (hachi-hub.ts hubDeliveryID). */
+export const HACHI_DELIVERY_ID_MIN = 12;
+export const HACHI_DELIVERY_ID_MAX = 64;
+/** A message of a chat with Hachi, hcm_ (hachi-chat.ts hachiChatMessage). Its pattern needs one character after the prefix, so 5 in fact. */
+export const HACHI_CHAT_MESSAGE_ID_MIN = 4;
+export const HACHI_CHAT_MESSAGE_ID_MAX = 40;
+/** A question to the owner, qst_ (stories.ts questionID). */
+export const QUESTION_ID_MIN = 8;
+export const QUESTION_ID_MAX = 40;
+/** A question of its own kind that a page draws as its own card, a sign-in (qst_si_) or a hand-off (qst_hb_), at least (at most QUESTION_ID_MAX). */
+export const CARD_QUESTION_ID_MIN = 12;

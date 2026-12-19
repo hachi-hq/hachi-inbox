@@ -1,6 +1,8 @@
 // Catalogue actions implemented against the Beeper Client API. Callers pass params already checked
 // with parseActionParams; every result is built from mapped data and shrunk to fit one frame.
 import {
+  BEEPER_MESSAGES_PAGE,
+  MAX_PAGE_LIMIT,
   READ_CHAT_DEFAULT_LIMIT,
   isBeeperOwnAccount,
   makeError,
@@ -12,13 +14,16 @@ import {
   type ChatSummary,
   type ErrorBody,
   type ErrorCode,
+  type ListReadMark,
   type MessageItem,
   type UploadInfo,
 } from "@j-inbox/protocol";
 import type { BeeperCall, BeeperClient, CallOptions } from "./beeper-client.ts";
+import { skipChats, skipRead, skipScope, type SkipChats, type SkipRead } from "./skip-read.ts";
 import { UploadError } from "./uploads.ts";
 import { avatarsIn, chatPeople, mapAccount, mapChat, mapDraftChatRecipient, mapMessage, namesIn, selfAddressesIn, selfAvatarIn, selfIDsIn, type MapOptions } from "./beeper-map.ts";
 import { createPreviewFiller } from "./preview-fill.ts";
+import { activityMs } from "./gmail/map.ts";
 import type { AssetAllowlist } from "./assets.ts";
 import { IdempotencyCache, hashKey, type IdempotencyJournal } from "./idempotency.ts";
 import { CursorExpired, CursorTooLong, RequestAborted, collect, decodePagerCursor, finishPage, fitToFrame, type BeeperPage, type PagerCursor } from "./pager.ts";
@@ -50,6 +55,17 @@ function beeperPage(body: unknown): BeeperPage<any> {
   return { items: body.items.filter(isObj), hasMore: body.hasMore === true, oldestCursor: typeof body.oldestCursor === "string" && body.oldestCursor ? body.oldestCursor : null };
 }
 
+/**
+ * A Beeper chat a list may return: one that maps, and (task #508) that the list marks given (skipReadUpTo) do not leave out,
+ * nor its own mark (skipReadChats, cloud-1). Read as the chat service gave it: a preview only the connector knows to be the
+ * owner's (their other ids, a preview filled from history) is not taken for theirs here, so such a chat is listed and the cloud
+ * leaves it out, as before.
+ */
+function listable(raw: unknown, skip: SkipRead | null, chats: SkipChats | null = null): boolean {
+  const c = mapChat(raw);
+  return c !== null && !skip?.skips(c) && !chats?.skips(c);
+}
+
 function cursorParam(raw: string | undefined, scope: string): PagerCursor | null | "bad" {
   if (raw === undefined) return null;
   return decodePagerCursor(raw, scope) ?? "bad";
@@ -74,14 +90,23 @@ async function guard<T>(fn: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
  * was in flight when time ran out is UNKNOWN_OUTCOME. UPSTREAM_DOWN (task #374): Gmail was not reached,
  * or no token for it was had, before the email went (gmail/client.ts: one Gmail took and then failed is
  * UNKNOWN_OUTCOME); remembered, the page's Retry, and its tries by itself, got it back for an hour.
+ * REAUTH_REQUIRED: Google refused J-Inbox's access before anything went (a 401, or no access token); remembered, the owner's
+ * Retry after reconnecting Gmail got the old refusal back for an hour.
  */
-const NOT_DONE = new Set<ErrorCode>(["CHAT_SERVICE_DOWN", "CHAT_SERVICE_UNAUTHORIZED", "RATE_LIMITED", "TIMEOUT", "UPSTREAM_DOWN"]);
+const NOT_DONE = new Set<ErrorCode>(["CHAT_SERVICE_DOWN", "CHAT_SERVICE_UNAUTHORIZED", "RATE_LIMITED", "TIMEOUT", "UPSTREAM_DOWN", "REAUTH_REQUIRED"]);
+/**
+ * Refusals that prove nothing went and that the owner can mend, under a code that is otherwise remembered (hachi-bridged's
+ * 409 for a chat whose account is not connected or is paused: CONFLICT, or NOT_SUPPORTED with a file). Not remembered, so
+ * the owner's Retry with the same key runs again once the account is linked again. Only marked here, never on the wire.
+ */
+const UNSENT = new WeakSet<object>();
+const unsent = <T extends object>(r: T): T => (UNSENT.add(r), r);
 
 /**
  * Per-request context: one cancel/deadline signal shared by every Beeper call of the request, and
  * ("sync.v1") the page's opId for it (reqFrame.opId): the changes the request causes in inbox.db carry it.
  */
-export type RequestContext = { signal?: AbortSignal; deadline?: number; opId?: string };
+export type RequestContext = { signal?: AbortSignal; deadline?: number; opId?: string; requestID?: string; outlookVersion?: string };
 
 /**
  * Context for one `req`: aborted on the cloud's `cancel` (pass its signal) and `marginMs` before
@@ -105,7 +130,7 @@ export function createWriteDedupe(o: { journal?: IdempotencyJournal; now?: () =>
   return new IdempotencyCache<Outcome<unknown>>({
     now: o.now,
     journal: o.journal,
-    remember: (r) => r.ok || !NOT_DONE.has(r.error.code),
+    remember: (r) => r.ok || !(NOT_DONE.has(r.error.code) || UNSENT.has(r)),
     conflict: () => err("CONFLICT", "This idempotencyKey was already used with different parameters. Use a new key for a different message."),
     interrupted: () => err("UNKNOWN_OUTCOME", "The connector restarted while this write was running. It may or may not have happened; check before trying again."),
     // Only ids and error codes go to disk; send/react results carry no message text, and the chat
@@ -183,6 +208,8 @@ export type ActionsOptions = {
    * they are, instead of a scan of every chat for them that gives up after LIST_SCAN_MAX_PAGES pages.
    */
   bridged?: boolean;
+  /** Task #508 (HAC-231): a list's bare preview found out after it went (preview-fill.ts late): agent-copy.ts keeps no copy of it. */
+  listsChanged?: () => void;
 };
 
 /** A big group's whole participant list is read at most this often per chat (read_chat, wholeList). */
@@ -223,6 +250,17 @@ function tracked<T>(map: (raw: unknown, o: MapOptions & { onAsset: (u: string) =
   const value = map(raw, { ...extra, onAsset: (u) => urls.push(u) });
   return value === null ? null : { value, urls };
 }
+
+/** Task #508 (HAC-231): the most chats hachi-bridged's GET /v1/chats gives a call (bridged/internal/api/chats.go, chatPage). */
+const BRIDGED_CHATS_PER_CALL = 200;
+/** The most messages hachi-bridged's /v1/chats/{id}/messages answers in one call (its `limit`, 1 to 100; 20 without one). */
+const BRIDGED_MESSAGES_PER_CALL = 100;
+/**
+ * Task #508 (HAC-231, review): how long a page bigger than a caller's goes on reading the chat app's pages past a caller's most
+ * (collect's enough). Review of audit inbox-1: and how long a page with the chats' own marks (skipReadChats) goes on past where
+ * it would have stopped without them, here and in Gmail's lists (gmail/source.ts listThreads).
+ */
+export const WALK_PAGE_MORE_MS = 1_000;
 
 export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
   const dedupe = opts.idempotency ?? createWriteDedupe();
@@ -304,6 +342,7 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
   // Previews Beeper sends with only who and when (a reaction, a photo, an unsent message): what they were, from the chat's history.
   const previews = createPreviewFiller({
     ...mine,
+    late: opts.listsChanged,
     history: async (chatID, signal) => {
       const r = await client.get(client.chatPath(chatID, "messages"), { signal });
       if (!r.ok || !isObj(r.body) || !Array.isArray(r.body.items)) return null;
@@ -322,8 +361,12 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
     // primary inbox (with or without unreadOnly) is read from /v1/chats and filtered here, so the
     // default lists show the last message. Text queries, chat types and the other inboxes need search.
     const primary = p.inbox === "primary" && p.query === undefined && (p.type === undefined || p.type === "any");
-    // The endpoint is part of the scope: a cursor from the other endpoint is not resumable here.
-    const scope = `list_chats\u0000${JSON.stringify([p.network?.toLowerCase() ?? null, p.accountIDs ?? null, p.unreadOnly ?? null, p.pinnedOnly ?? null, p.inbox ?? null, p.type ?? null, p.query ?? null])}${primary ? "\u0000chats" : ""}`;
+    // Task #508: the chats the owner's list marks already read are left out here (keep), never asked of Beeper or hachi-bridged.
+    const skip = skipRead(p.skipReadUpTo);
+    // Task #508 (cloud-1): and the chats their own marks read (skipReadChats), likewise; never part of the scope (skip-read.ts).
+    const chats = skipChats(p.skipReadChats);
+    // The endpoint is part of the scope: a cursor from the other endpoint is not resumable here. So are the list marks (task #508).
+    const scope = `list_chats\u0000${JSON.stringify([p.network?.toLowerCase() ?? null, p.accountIDs ?? null, p.unreadOnly ?? null, p.pinnedOnly ?? null, p.inbox ?? null, p.type ?? null, p.query ?? null])}${primary ? "\u0000chats" : ""}${skipScope(skip)}`;
     const cursor = cursorParam(p.cursor, scope);
     if (cursor === "bad") throw new BeeperFailure(makeError("BAD_PARAMS", "cursor is not from this list (other filters or another action)."));
     const limit = p.limit ?? 25;
@@ -334,30 +377,56 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
     // for them (keep, below). An older hachi-bridged ignores the parameter, as any it does not know: the same scan, whose
     // answer says it did not reach the end (hasMore, with a cursor that goes on) when the pins are further down than it looked.
     const pinFilter = p.pinnedOnly === true && opts.bridged === true;
-    const r = await collect({
-      cursor,
-      limit,
-      fetchPage: async (b) => {
-        const q = chatsQuery({
-          limit: "50",
-          accountIDs: p.accountIDs,
-          ...(search ? { query: p.query, inbox: p.inbox, type: p.type, unreadOnly: p.unreadOnly ? "true" : undefined } : {}),
-          ...(pinFilter ? { pinnedOnly: "true" } : {}),
-          ...(b ? { cursor: b, direction: "before" } : {}),
-        });
-        return beeperPage(must(await client.get(`/v1/chats${search ? "/search" : ""}?${q}`, callOpts(ctx))));
-      },
-      keep: (c) =>
-        (!network || String(c.network ?? "").toLowerCase() === network) &&
-        (!p.pinnedOnly || c.isPinned === true) &&
-        (!primary || (c.isArchived !== true && c.isLowPriority !== true)) &&
-        (!unreadOnly || Number(c.unreadCount) > 0 || c.isMarkedUnread === true) &&
-        mapChat(c) !== null,
-      keyOf: (c) => String(c.id),
-      // Beeper lists chats newest activity first: a scan cut short knows how far back it looked.
-      timeOf: (c) => (typeof c.lastActivity === "string" ? Date.parse(c.lastActivity) : Number.NaN),
-      ...scan,
-      ...ctx,
+    // Likewise the main inbox and its unread chats (task #508): hachi-bridged takes search's inbox and unreadOnly on /v1/chats
+    // too, meaning what keep (below) does, so they come alone, paged by it, instead of every chat read to find them. Beeper is
+    // never sent them; an older hachi-bridged ignores them, and keep filters its pages as ever.
+    const inboxFilter = primary && opts.bridged === true;
+    // Task #508 (HAC-231, review): a page bigger than a caller's (pageLimit: the cloud's walk of an agent's unread chats) asks
+    // hachi-bridged for up to that many chats a call (it takes up to BRIDGED_CHATS_PER_CALL), not 50: one call for a page of 200
+    // it filters itself. Beeper is asked 50 as ever. A page it does not filter (Beeper, an older hachi-bridged) goes on past a
+    // caller's most only within WALK_PAGE_MORE_MS (collect's enough): the cloud waits only a few seconds for such a page.
+    const big = limit > MAX_PAGE_LIMIT;
+    const perCall = big && opts.bridged === true ? String(Math.min(limit, BRIDGED_CHATS_PER_CALL)) : "50";
+    const fits = (c: any) =>
+      (!network || String(c.network ?? "").toLowerCase() === network) &&
+      (!p.pinnedOnly || c.isPinned === true) &&
+      (!primary || (c.isArchived !== true && c.isLowPriority !== true)) &&
+      (!unreadOnly || Number(c.unreadCount) > 0 || c.isMarkedUnread === true);
+    // Task #508 (review of audit inbox-1): a chat its own mark left out (skipReadChats) counts as kept for when the page stops
+    // (collect's enough), so a page with the marks stops at the chat app's page a page without them stops at, and only has
+    // fewer chats (the room waits only a few seconds for its walk's pages). Past WALK_PAGE_MORE_MS, a caller's page too (an
+    // agent's unread list): within it, the page goes on to fill itself with chats unread in HACHI.
+    const markedOut = chats ? { also: (c: any) => fits(c) && listable(c, skip) && !listable(c, skip, chats) } : null;
+    const enough = big ? { items: MAX_PAGE_LIMIT, ms: WALK_PAGE_MORE_MS, ...markedOut } : markedOut ? { items: limit, ms: WALK_PAGE_MORE_MS, ...markedOut } : null;
+    const scanWith = (filtered: boolean) =>
+      collect({
+        cursor,
+        limit,
+        ...(enough ? { enough } : {}),
+        fetchPage: async (b) => {
+          const q = chatsQuery({
+            limit: perCall,
+            accountIDs: p.accountIDs,
+            ...(search ? { query: p.query, inbox: p.inbox, type: p.type, unreadOnly: p.unreadOnly ? "true" : undefined } : {}),
+            ...(filtered ? { inbox: "primary", unreadOnly: unreadOnly ? "true" : undefined } : {}),
+            ...(pinFilter ? { pinnedOnly: "true" } : {}),
+            ...(b ? { cursor: b, direction: "before" } : {}),
+          });
+          return beeperPage(must(await client.get(`/v1/chats${search ? "/search" : ""}?${q}`, callOpts(ctx))));
+        },
+        keep: (c) => fits(c) && listable(c, skip, chats),
+        keyOf: (c) => String(c.id),
+        // Beeper lists chats newest activity first: a scan cut short knows how far back it looked.
+        timeOf: (c) => (typeof c.lastActivity === "string" ? Date.parse(c.lastActivity) : Number.NaN),
+        ...scan,
+        ...ctx,
+      });
+    // The chat a cursor from the newest page ends on may have left the filter since (read or archived, as an agent does with
+    // the chats of an Unread page before it asks for the next one): the filtered list no longer has it to go on after, and the
+    // cursor would expire. The whole list still has it, where it was: that scan goes on after it, as before the filter.
+    const r = await scanWith(inboxFilter).catch((e) => {
+      if (!inboxFilter || !(e instanceof CursorExpired)) throw e;
+      return scanWith(false);
     });
     for (const c of r.items) learn(c);
     const mapped = r.items.map((c) => tracked(mapChat, c, mine)!);
@@ -376,29 +445,43 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
     });
   }
 
-  /** The Beeper part of unread_summary: every unread chat of the main inbox found within the scan budget. */
-  async function unreadCollect(ctx: RequestContext = {}) {
+  /**
+   * The Beeper part of unread_summary: every unread chat of the main inbox found within the scan budget, the previews of the
+   * `shown` an answer can return filled. Task #508: without those its list marks (`skipReadUpTo`) already read.
+   */
+  async function unreadCollect(shown: number, ctx: RequestContext = {}, skipReadUpTo?: readonly ListReadMark[]) {
+    const skip = skipRead(skipReadUpTo);
     // /v1/chats carries `preview` (the latest message); /v1/chats/search does not.
+    // hachi-bridged takes search's inbox and unreadOnly on /v1/chats too (task #508), meaning what keep (below) does: there
+    // the main inbox's unread chats come alone, paged by it, instead of every chat read to find them (a scan that, past
+    // LIST_SCAN_MAX_PAGES pages or its time, left the older unread chats out). Beeper's /v1/chats has neither parameter and
+    // is never sent them (opts.bridged, as pinnedOnly); an older hachi-bridged ignores them, and keep filters its pages as ever.
+    const unreadOnly = opts.bridged === true ? { inbox: "primary", unreadOnly: "true" } : {};
     const r = await collect({
       cursor: null,
       limit: Number.MAX_SAFE_INTEGER,
-      fetchPage: async (b) => beeperPage(must(await client.get(`/v1/chats?${chatsQuery({ limit: "50", ...(b ? { cursor: b, direction: "before" } : {}) })}`, callOpts(ctx)))),
+      fetchPage: async (b) => beeperPage(must(await client.get(`/v1/chats?${chatsQuery({ limit: "50", ...unreadOnly, ...(b ? { cursor: b, direction: "before" } : {}) })}`, callOpts(ctx)))),
       // Beeper's inbox view: archived and low-priority chats are not "unread" for the owner.
-      keep: (c) => (Number(c.unreadCount) > 0 || c.isMarkedUnread === true) && c.isArchived !== true && c.isLowPriority !== true && mapChat(c) !== null,
+      keep: (c) => (Number(c.unreadCount) > 0 || c.isMarkedUnread === true) && c.isArchived !== true && c.isLowPriority !== true && listable(c, skip),
       keyOf: (c) => String(c.id),
       ...scan,
       ...ctx,
     });
     for (const c of r.items) learn(c);
     const all = r.items.map((c) => tracked(mapChat, c, mine)!);
-    await previews.fill(all, ctx);
+    // A bare preview is filled from its chat's history, a read each, and the answer waits up to 1.5 s for them: only for the
+    // chats an answer can return (task #508 brings every unread chat, hundreds in a full inbox, and an answer shows `shown`
+    // at most). Those are the first `shown` in this order (unread_summary) and the first `shown` newest first (sources.ts,
+    // merged with mail by activityMs in a stable sort, so ties keep this order); in practice the same chats.
+    const newest = [...all].sort((a, c) => activityMs(c.value) - activityMs(a.value));
+    await previews.fill([...new Set([...all.slice(0, shown), ...newest.slice(0, shown)])], ctx);
     return { all, hasMore: r.hasMore };
   }
 
   async function unread_summary(p: Partial<ActionParams<"unread_summary">>, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"unread_summary">>> {
     return guard(async () => {
       const limit = p.limit ?? 50;
-      const { all, hasMore } = await unreadCollect(ctx);
+      const { all, hasMore } = await unreadCollect(limit, ctx, p.skipReadUpTo);
       const totalUnreadMessages = all.reduce((sum, c) => sum + c.value.unreadCount, 0);
       const build = (n: number) => ({
         totalUnreadChats: all.length,
@@ -418,19 +501,28 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
       const cursor = cursorParam(p.cursor, scope);
       if (cursor === "bad") return err("BAD_PARAMS", "cursor is not from this chat.");
       const base = client.chatPath(p.chatID, "messages");
-      const fetchPage = async (b: string | null) => {
-        const page = beeperPage(must(await client.get(b ? `${base}?${chatsQuery({ cursor: b, direction: "before" })}` : base, callOpts(ctx))));
+      const wanted = p.limit ?? READ_CHAT_DEFAULT_LIMIT;
+      // Task #508 (audit inbox-5): hachi-bridged's /messages takes `limit` (1 to 100, since its first version), so there the
+      // first call asks for the page a caller wants: one local call, not two for the default 30 or three for the inbox's 50.
+      // Never fewer than Beeper's 20, and a call after it (hidden messages left the page short) is 20 as ever. A cursor that
+      // points into a page (k) reads that page whole: its message is then in it whatever size the page was read with (20
+      // before this, a caller's other limit since), so nothing is repeated. Beeper's /messages has no such parameter,
+      // answers 20 a call, and is never sent one (opts.bridged, as pinnedOnly).
+      const firstSize = typeof cursor?.k === "string" ? BRIDGED_MESSAGES_PER_CALL : Math.min(BRIDGED_MESSAGES_PER_CALL, Math.max(BEEPER_MESSAGES_PAGE, wanted));
+      const fetchPage = async (b: string | null, size = BEEPER_MESSAGES_PAGE) => {
+        const q = chatsQuery({ ...(opts.bridged === true ? { limit: String(size) } : {}), ...(b ? { cursor: b, direction: "before" } : {}) }).toString();
+        const page = beeperPage(must(await client.get(q ? `${base}?${q}` : base, callOpts(ctx))));
         // Page order is unspecified: walk newest first.
         return { ...page, items: [...page.items].sort(sortKeyDesc) };
       };
       // The chat and the first history page at once: one round trip to Beeper instead of two.
       const firstB = cursor?.b ?? null;
-      let first: Promise<BeeperPage<any>> | null = fetchPage(firstB);
+      let first: Promise<BeeperPage<any>> | null = fetchPage(firstB, firstSize);
       first.catch(() => {});
       const chatCall = client.get(client.chatPath(p.chatID), callOpts(ctx));
       const collected = collect({
         cursor,
-        limit: p.limit ?? READ_CHAT_DEFAULT_LIMIT,
+        limit: wanted,
         fetchPage: (b) => {
           const f = first;
           first = null;
@@ -512,6 +604,8 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
         if (file && !file.ok) return file;
         const payload = { ...(p.text !== undefined ? { text: p.text } : {}), ...(p.replyToMessageID ? { replyToMessageID: p.replyToMessageID } : {}), ...(file ? { attachment: file.data } : {}) };
         const sent = await client.write("POST", client.chatPath(p.chatID, "messages"), payload, callOpts(ctx));
+        // Not the file's fault, with one or without: said as hachi-bridged said it (PAUSED in the owner's words), never as a file refused.
+        if (!sent.ok && sent.accountUnavailable) return unsent({ ok: false as const, error: sent.error });
         if (!sent.ok && file) return fileRefused(sent);
         const body = must(sent);
         const result = parseActionResult("send_message", { chatID: isObj(body) && typeof body.chatID === "string" ? body.chatID : p.chatID, pendingMessageID: isObj(body) ? body.pendingMessageID : undefined });

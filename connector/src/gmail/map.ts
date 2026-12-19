@@ -100,6 +100,17 @@ export function messageBody(payload: GPart | undefined): string | null {
   return null;
 }
 
+/** Task #507: the first HTML part's HTML (no file), or null: a draft's, to take the signature block out of (mime.ts withoutSignatureBlock). */
+export function messageHtml(payload: GPart | undefined): string | null {
+  let html: string | null = null;
+  walk(payload, (p) => {
+    if (isFile(p)) return;
+    if (String(p.mimeType ?? "").toLowerCase() === "text/html") html = partText(p);
+    if (html !== null) return true;
+  });
+  return html;
+}
+
 /** Task #181: a message's files to forward (attachments with a name; not its text parts): name, type, size, where its bytes are. */
 export function forwardParts(payload: GPart | undefined): GPart[] {
   const out: GPart[] = [];
@@ -310,6 +321,21 @@ export function primaryAsk(t: GThread): { messageID: string; key: string } | nul
   const id = header(m.payload, "Message-ID").trim().replace(/^<|>$/g, "");
   if (!id || id.length > 250 || !/^[^\s<>(){}"',:\\]+@[^\s<>(){}"',:\\]+$/.test(id)) return null;
   return { messageID: id, key: `${m.id}\u0000${labels(m).filter((l) => l === "INBOX" || l.startsWith("CATEGORY_")).sort().join(",")}` };
+}
+
+/**
+ * Task #508 (audit inbox-7): whether a list of Gmail's Primary tab (`in:inbox category:primary`, whatever else its query
+ * asks) that has this thread has answered what primaryAsk would ask of it. Gmail matches a query per email, so the list
+ * says only that some email of the thread is in the Inbox and in Primary; that email is the one the thread's category is
+ * said from (categoryMessage) for sure when no other could be: the thread has exactly one email not sent by the owner, and
+ * no other email of it is in the Inbox (the owner's own, sent to themselves, would be: read or unread).
+ */
+export function primaryListAnswersAsk(t: GThread): boolean {
+  const all = Array.isArray(t.messages) ? (t.messages.filter(isObj) as GMessage[]) : [];
+  const others = threadMessages(t).filter((m) => !has(m, "SENT"));
+  if (others.length !== 1) return false;
+  const m = others[0]!;
+  return has(m, "INBOX") && all.every((x) => x === m || !has(x, "INBOX"));
 }
 
 /** Task #356: a thread's system labels (mail.ts MAIL_LABELS): any email's, SPAM and TRASH only every email's, DRAFT when it has a draft. */

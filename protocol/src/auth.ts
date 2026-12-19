@@ -21,6 +21,8 @@
 import { AGENT_ACTION_PATH_PREFIX, RAFT_CALLBACK_PATH, RAFT_CONNECT_PATH, authorizeRoomAccess, canonicalOrigin, type AccessDecision, type AgentPrincipal, type Principal, type RaftLinkRef, type RaftPrincipal } from "./agent.ts";
 import { AGENT_SESSION_MAX_AGE_SECONDS, HUMAN_SESSION_ABSOLUTE_SECONDS, HUMAN_SESSION_IDLE_SECONDS, LOGIN_INIT_TTL_SECONDS } from "./limits.ts";
 import { PAIR_PATHS } from "./pairing.ts";
+import { MICROSOFT_PATHS } from "./outlook.ts";
+import { readCookie } from "./shapes-fn.ts";
 import { GOOGLE_PATHS } from "./gmail.ts";
 import { AUTH_LOGOUT, LIVE_PATH, sessionCookie, type SessionKind } from "./web.ts";
 import { m } from "./i18n/auth.ts";
@@ -90,16 +92,6 @@ function loginInitCookie(origin: string, value: string, maxAge: number): string 
   const secure = canonicalOrigin(origin).startsWith("https:");
   // SameSite=Lax: Raft's redirect back is a top-level GET navigation, which carries Lax cookies.
   return `${loginInitCookieName(origin)}=${value}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}; Max-Age=${maxAge}`;
-}
-
-function readCookie(req: Request, name: string): string | null {
-  const header = req.headers.get("cookie");
-  if (!header || header.length > 16_384) return null;
-  for (const part of header.split(";")) {
-    const i = part.indexOf("=");
-    if (i > 0 && part.slice(0, i).trim() === name) return part.slice(i + 1).trim();
-  }
-  return null;
 }
 
 /** GET /auth/raft/connect (a signed-in person): set the login-init cookie and redirect to Raft's OIDC authorize endpoint. `bind` names the account (the cloud's keyed hash of it). */
@@ -255,8 +247,8 @@ export type Surface = "web" | "agent" | "connector" | "public";
 
 export function surfaceForPath(pathname: string): Surface {
   if (pathname.startsWith(AGENT_ACTION_PATH_PREFIX)) return "agent";
-  if (pathname === PAIR_PATHS.start || pathname === PAIR_PATHS.poll || pathname === "/connect" || pathname === GOOGLE_PATHS.token) return "connector";
-  if (pathname.startsWith("/api/") || pathname === LIVE_PATH || pathname === AUTH_LOGOUT.path || pathname === RAFT_CONNECT_PATH || pathname === GOOGLE_PATHS.start || pathname === GOOGLE_PATHS.callback) return "web";
+  if (pathname === PAIR_PATHS.start || pathname === PAIR_PATHS.poll || pathname === "/connect" || pathname === MICROSOFT_PATHS.token || pathname === MICROSOFT_PATHS.authorizeSend || pathname === GOOGLE_PATHS.token) return "connector";
+  if (pathname.startsWith("/api/") || pathname === LIVE_PATH || pathname === AUTH_LOGOUT.path || pathname === RAFT_CONNECT_PATH || pathname === MICROSOFT_PATHS.start || pathname === MICROSOFT_PATHS.callback || pathname === MICROSOFT_PATHS.finish || pathname === GOOGLE_PATHS.start || pathname === GOOGLE_PATHS.callback) return "web";
   return "public";
 }
 

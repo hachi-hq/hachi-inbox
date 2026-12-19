@@ -25,7 +25,7 @@
 //
 // Urgency and the wait before drafting (added 2026-11-17): the same call also scores how urgent the new
 // message is, 1 (can wait indefinitely) to 5 (needs the owner right now): triageView.urgency, absent when
-// unknown. And a chat triage would hand to an agent waits draftDelayMin minutes first (0, 10 or 30; absent:
+// unknown. And a chat triage would hand to an agent waits draftDelayMin minutes first (0, 5 or 10; absent:
 // DEFAULT_TRIAGE_DRAFT_DELAY_MIN): while it waits, triageView.draftAt says when. The owner writing in the
 // chat, reading it in HACHI, relabelling it, turning triage off or removing that agent cancels the wait.
 //
@@ -62,9 +62,13 @@
 // legacy field the cloud always answers empty and set_triage_routing ignores). MAX_TRIAGE_CATEGORIES is 12 (was 6), and
 // TRIAGE_CATEGORY_PRESETS are the quick-fill examples of a new category (English: what the classifier reads).
 //
-// New people (HAC-118 phase 2, chalk 2026-12-03): triageRouting.newPeople ("Let new people through", absent = off) lets a chat
-// app's message from someone the owner never wrote to go to its helper (Gmail still needs DMARC; suspicious still wins). A
-// chat whose newest route says "stranger" (a helper was picked, the known-sender rule failed) gets the header's "Auto-delegate?"
+// New people (HAC-118 phase 2, chalk 2026-12-03; task #26, 2026-12-16): no gate for Hachi and pups any more. A message
+// from someone the owner never wrote to goes to Hachi or a pup like any other, as a restricted hand-off (restricted-tier.ts);
+// suspicious still wins. An external agent (a Raft or MCP agent: kind agent) cannot be tiered, so a stranger's message whose
+// helper is one is never handed over automatically (reason "stranger", it stays with the owner; Send to… still hands it over).
+// triageRouting.newPeople ("Let new people through") is gone: still accepted from an older app, ignored, never answered.
+// A chat whose newest route says "stranger" (a stranger's message for an external agent, or Outlook mail on dev; never handed
+// over automatically) got an older app's "Auto-delegate?"
 // ✓ / ✕: approve_triage_person (the person counts as known from now on, not an Override, and this chat goes to the helper
 // Auto-sort picked through Send to…'s path: sendToCheck, SEND_TO_DELAY_MS, delete_triage_approval its Undo) or
 // save_triage_override {chatID, to: you, now: true, keep: true} (Keep with me: the chat's own hand-off, if any, is left alone;
@@ -86,7 +90,8 @@ export const triageLabel = enumOf(TRIAGE_LABELS);
 
 /**
  * Why a chat was (or was not) handed to an agent:
- * stranger (not a known sender), suspicious (the message tries to instruct an agent), no_agent (no
+ * stranger (not a known sender, and its helper an external agent: Hachi and pups get a stranger's message as a restricted
+ * hand-off, task #26; or Outlook mail on dev), suspicious (the message tries to instruct an agent), no_agent (no
  * agent for work, or it is no longer allowed), off (dynamic delegation is off), error (the
  * classifier or the delegation failed), delegated (sent to the work agent, or it already has a
  * request), too_long (more text than the classifier reads, so it could not all be checked for
@@ -231,16 +236,21 @@ export const ROUTABLE_PROVIDERS = ["raft", "grok", "hermes"] as const;
 export const isRoutableAgent = (a: { provider?: string | null }): boolean => !a.provider || (ROUTABLE_PROVIDERS as readonly string[]).includes(a.provider);
 
 /** The minutes a chat may wait before triage hands it to an agent (draftDelayMin). */
-export const TRIAGE_DRAFT_DELAYS = [0, 10, 30] as const;
+export const TRIAGE_DRAFT_DELAYS = [0, 5, 10] as const;
 export type TriageDraftDelay = (typeof TRIAGE_DRAFT_DELAYS)[number];
 /** The wait when the setting names none. */
-export const DEFAULT_TRIAGE_DRAFT_DELAY_MIN: TriageDraftDelay = 10;
-export const triageDraftDelay = refine(integer({ min: 0, max: 30 }), (v) => ((TRIAGE_DRAFT_DELAYS as readonly number[]).includes(v) ? null : "must be 0, 10 or 30")) as Schema<TriageDraftDelay>;
+export const DEFAULT_TRIAGE_DRAFT_DELAY_MIN: TriageDraftDelay = 5;
+/** A choice until 2026-12-16 (task #502): a setting kept from then and a page open since then still carry it. Read as 10 (draftDelayOf). */
+const OLD_TRIAGE_DRAFT_DELAY = 30;
+export const triageDraftDelay = refine(integer({ min: 0, max: 30 }), (v) => ((TRIAGE_DRAFT_DELAYS as readonly number[]).includes(v) || v === OLD_TRIAGE_DRAFT_DELAY ? null : "must be 0, 5 or 10")) as Schema<TriageDraftDelay | typeof OLD_TRIAGE_DRAFT_DELAY>;
+/** The wait a setting means: the default when it names none, and 10 for the old 30. */
+export const draftDelayOf = (s: { draftDelayMin?: TriageDraftDelay | typeof OLD_TRIAGE_DRAFT_DELAY }): TriageDraftDelay => (s.draftDelayMin === OLD_TRIAGE_DRAFT_DELAY ? 10 : (s.draftDelayMin ?? DEFAULT_TRIAGE_DRAFT_DELAY_MIN));
 
 /**
  * The owner's setting. Work and (since 2026-11-16) personal and info may have an agent; noise is always hidden
  * (null). draftDelayMin (added 2026-11-17): minutes a chat waits before it is handed over (0: at once;
- * absent: DEFAULT_TRIAGE_DRAFT_DELAY_MIN).
+ * absent: DEFAULT_TRIAGE_DRAFT_DELAY_MIN; read it with draftDelayOf). The cloud leaves it out when it is 5: apps from before
+ * 2026-12-16 (iPhone 1.0.3) know 0, 10 and 30 alone and drop the whole setting for any other number.
  */
 export const triageSettings = object({
   enabled: boolean(),
@@ -326,7 +336,7 @@ export const MAX_TRIAGE_EXAMPLE_TEXT = 240;
 export const MAX_TRIAGE_DRAFT_EXAMPLES = 5;
 export const MAX_TRIAGE_DRAFT_PREVIEW = 5;
 /**
- * draft_triage_category and save_triage_category wait this long (their ActionDef timeoutMs): a draft reads the
+ * The page waits this long (and a little more) for draft_triage_category and save_triage_category: a draft reads the
  * picked messages, has Hachi's writer write, tests and previews it; a save reads and checks each new example.
  */
 export const TRIAGE_CATEGORY_TIMEOUT_MS = 60_000;
@@ -516,15 +526,14 @@ export const triageRouting = object({
   personal: triageSensitivity,
   noise: triageSensitivity,
   /**
-   * "Let new people through" (HAC-118 phase 2, chalk 2026-12-03; Settings > Dynamic delegation). Absent = false (off, the
-   * default). On: a chat app's message skips the known-sender rule; a Gmail one still needs its DMARC to pass; the inject
-   * check (suspicious) is unchanged and still wins. set_triage_routing without it turns it off. The cloud's answer carries
-   * it only when on (a page from before parses the routing strictly), so read it as `newPeople === true`.
+   * Gone (task #26, 2026-12-16): was "Let new people through". Kept optional only so an older app's set_triage_routing that
+   * sends it still parses; the cloud ignores it and never answers it (a stranger's message goes to Hachi or a pup restricted,
+   * and never to an external agent).
    */
   newPeople: optional(boolean()),
 });
 export type TriageRouting = Infer<typeof triageRouting>;
-/** Off by default: newPeople absent (= false). */
+/** newPeople never set (gone: task #26). */
 export const DEFAULT_TRIAGE_ROUTING: TriageRouting = Object.freeze({ agents: [], personal: "normal", noise: "normal" }) as TriageRouting;
 export const triageRoutingView = object({
   ...triageRouting.shape,

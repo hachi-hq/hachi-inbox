@@ -64,7 +64,7 @@ func (s *Store) SetReceipt(ctx context.Context, roomID, userID string, sortKey, 
 
 // Receipts lists the receipts of a room that cover sortKey minSort or later, newest first.
 func (s *Store) Receipts(ctx context.Context, roomID string, minSort int64) ([]Receipt, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT user_id, sort_key, ts_ms FROM receipts WHERE room_id = ? AND sort_key >= ? ORDER BY sort_key DESC, user_id`, roomID, minSort)
+	rows, err := s.read(ctx, `SELECT user_id, sort_key, ts_ms FROM receipts WHERE room_id = ? AND sort_key >= ? ORDER BY sort_key DESC, user_id`, roomID, minSort)
 	if err != nil {
 		return nil, err
 	}

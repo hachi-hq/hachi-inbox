@@ -307,7 +307,8 @@ func (s *Store) ListEvents(ctx context.Context, roomID string, cursor *int64, af
 		args = append(args, *cursor)
 	}
 	args = append(args, limit+1)
-	rows, err := s.db.QueryContext(ctx, "SELECT "+eventCols+" FROM events WHERE "+where+" ORDER BY "+order+" LIMIT ?", args...)
+	// One of six texts (hidden or not; no cursor, before it, after it).
+	rows, err := s.read(ctx, "SELECT "+eventCols+" FROM events WHERE "+where+" ORDER BY "+order+" LIMIT ?", args...)
 	if err != nil {
 		return nil, false, err
 	}
@@ -337,7 +338,7 @@ func (s *Store) ListEvents(ctx context.Context, roomID string, cursor *int64, af
 
 // LastEvent is the newest visible event of a room (the chat preview), or nil.
 func (s *Store) LastEvent(ctx context.Context, roomID string) (*Event, error) {
-	e, err := scanEvent(s.db.QueryRowContext(ctx, "SELECT "+eventCols+" FROM events WHERE room_id = ? AND hidden = 0 ORDER BY sort_key DESC LIMIT 1", roomID))
+	e, err := scanEvent(s.readRow(ctx, "SELECT "+eventCols+" FROM events WHERE room_id = ? AND hidden = 0 ORDER BY sort_key DESC LIMIT 1", roomID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

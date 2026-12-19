@@ -71,6 +71,9 @@ export const ACCOUNT_STATUSES = [
   "unknown",
 ] as const;
 
+/** A recipient J-Inbox sends to: a plain address (no display name, no list syntax). */
+export const emailRecipient = string({ min: 3, max: 254, pattern: /^[^\s@<>",;:()\[\]\\]{1,64}@[^\s@<>",;:()\[\]\\.]+(?:\.[^\s@<>",;:()\[\]\\.]+)+$/, format: "email" });
+
 export const account = object({
   accountID,
   network: networkName,
@@ -86,6 +89,12 @@ export const account = object({
    * Settings offers a reconnect, never forced (task #23, phase 3). Only `true`; the cloud must know it before a connector sends it.
    */
   photosReconnect: optional(literal(true)),
+  /**
+   * The address Microsoft sends an Outlook mailbox's replies and forwards from, when it is not `name` (a Microsoft account
+   * made with another provider's address). The cloud must know it before a connector sends it. A later key
+   * (LATER_ACCOUNT_KEYS): a page or app that does not name it gets its accounts without it.
+   */
+  replyFrom: optional(emailRecipient),
 });
 export type Account = Infer<typeof account>;
 export type AccountStatus = (typeof ACCOUNT_STATUSES)[number];
@@ -153,9 +162,6 @@ export const emailHeaders = object({
 });
 export type EmailHeaders = Infer<typeof emailHeaders>;
 
-/** A recipient J-Inbox sends to: a plain address (no display name, no list syntax). */
-export const emailRecipient = string({ min: 3, max: 254, pattern: /^[^\s@<>",;:()\[\]\\]{1,64}@[^\s@<>",;:()\[\]\\.]+(?:\.[^\s@<>",;:()\[\]\\.]+)+$/, format: "email" });
-
 /**
  * The preview a network sent with a message for the link in it (Beeper's Message.links: WhatsApp, Instagram, Messenger, X
  * and LinkedIn give the one the sender's app made), so the page needs no site of its own: plain text, its picture an
@@ -207,6 +213,9 @@ export const messageItem = object({
   linkPreview: optional(messageLinkPreview),
   /** Email headers (Gmail chats only). `text` is the plain-text body. */
   email: optional(emailHeaders),
+  /** Outlook reply audience, when different from From. */
+  mailSelf: optional(array(emailRecipient, { max: MAX_EMAIL_PEOPLE })),
+  mailReplyTo: optional(array(emailPerson, { max: MAX_EMAIL_PEOPLE })),
   /** Email only: the quoted history of a reply (attribution line and ">" lines), apart from `text`. Truncated. */
   quotedText: optional(text({ max: MAX_EMAIL_TEXT_LENGTH })),
   /** Email only: it has an HTML part, which the owner's page can show (get_email_html). Never the HTML itself; `text` stays the plain text. */
@@ -284,6 +293,10 @@ export const chatSummary = object({
    * DRAFT: it has a draft). Which folders and which Inbox it is in: mail.ts inMailFolder. Absent: an older connector (the
    * page then goes by isArchived and isLowPriority, as before).
    */
+  /** Outlook Other is a filter within Inbox, never a lower-priority inbox. */
+  outlookOther: optional(literal(true)),
+  /** Sent copies and drafts stay in place. */
+  outlookCanMove: optional(boolean()),
   mailCategory: optional(enumOf(MAIL_CATEGORIES)),
   mailLabels: optional(array(enumOf(MAIL_LABELS), { max: MAIL_LABELS.length })),
   /**

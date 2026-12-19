@@ -215,15 +215,12 @@ export type RaftConnectError = (typeof RAFT_CONNECT_ERRORS)[number];
 export const RAFT_NOT_CONNECTED_MESSAGE = m.raftNotConnected;
 
 // ---- per-account flags ----
-// Set only by the operator (POST /fleet/admin/users/<userID>/flags, HOSTING_ADMIN_TOKEN).
 
 export const userFlags = object({
-  /** Install J-Inbox on a Mac (pairing). Off by default: pairing answers NOT_ALLOWED with MAC_CONNECTOR_OFF_MESSAGE and the page shows nothing of it. */
+  /** Always false: installing on a Mac is gone (pairing as a Mac answers NOT_ALLOWED with MAC_CONNECTOR_OFF_MESSAGE). Kept for the iPhone app's older builds, which read it. */
   macConnector: boolean(),
 });
 export const MAC_CONNECTOR_OFF_MESSAGE = m.macConnectorOff;
-/** Task #121 (2026-11-23, HAC-72): a Free account never installs Hachi on a Mac, whatever its flag says. */
-export const MAC_CONNECTOR_FREE_MESSAGE = m.macConnectorFree;
 /**
  * Task #293 (2026-12-01): what /api/hosted/start answers (NOT_ALLOWED) to a Free account that has no cloud inbox, or
  * whose cloud inbox's end came: Free runs its inbox itself (a self-hosted inbox); the cloud inbox comes with a plan.

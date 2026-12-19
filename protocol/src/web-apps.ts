@@ -4,9 +4,12 @@
 // v1 exposes preset IDs only (starting with SingleKey) and the server resolves loginUrl/host from this list.
 import { array, boolean, enumOf, integer, isoDateTime, nullable, number, object, optional, refine, string, text, type Infer } from "./schema.ts";
 import { hachiBrowserLiveURL } from "./textutil.ts";
+import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, CARD_QUESTION_ID_MIN, HACHI_HANDOFF_MESSAGE_MAX, HACHI_HANDOFF_PREVIEW_MAX_BYTES, QUESTION_ID_MAX } from "./limits.ts";
+import { HACHI_HANDOFF_OPS, HACHI_HANDOFF_PREVIEW_PREFIX, HACHI_HANDOFF_STATES, HANDOFF_QUESTION_ID_RE, WEB_APP_IDS, WEB_APP_PRESET_ROWS } from "./shapes.ts";
+import { HACHI_HANDOFF_WORKER_OPS } from "./shapes-made.ts";
 
-/** Stable preset IDs (additive only). */
-export const WEB_APP_IDS = ["singlekey"] as const;
+/** Stable preset IDs (additive only). The list: shapes.ts. */
+export { WEB_APP_IDS } from "./shapes.ts";
 export type WebAppID = (typeof WEB_APP_IDS)[number];
 export type WebAppIcon = "singlekey" | "globe";
 
@@ -20,17 +23,8 @@ export type WebAppPreset = {
   readonly icon: WebAppIcon;
 };
 
-export const WEB_APP_PRESETS: readonly WebAppPreset[] = [
-  {
-    id: "singlekey",
-    name: "SingleKey",
-    host: "app.singlekey.com",
-    loginUrl: "https://app.singlekey.com/login",
-    loggedInPath: "/l/",
-    proxyCountry: null,
-    icon: "singlekey",
-  },
-];
+/** The presets. Their rows are written in shapes.ts (WEB_APP_PRESET_ROWS), which the agent Worker reads too. */
+export const WEB_APP_PRESETS: readonly WebAppPreset[] = WEB_APP_PRESET_ROWS;
 
 export const isWebAppID = (v: unknown): v is WebAppID => typeof v === "string" && (WEB_APP_IDS as readonly string[]).includes(v);
 export const webAppPreset = (id: WebAppID): WebAppPreset => WEB_APP_PRESETS.find((w) => w.id === id)!;
@@ -77,18 +71,18 @@ export type WebAppFinishResult = Infer<typeof webAppFinishResult>;
 /**
  * card ops: read it (and, on a tested page, check whether the step is done), the owner is done, or skips it. `preview`
  * (the product owner's feedback on task #368, 2026-12-07): read it with a small picture of the page as it is now
- * (hachiHandoffPreview), for the card while it waits; it changes nothing.
+ * (hachiHandoffPreview), for the card while it waits; it changes nothing. The list: shapes.ts.
  */
-export const HACHI_HANDOFF_OPS = ["status", "done", "skip", "preview"] as const;
+export { HACHI_HANDOFF_OPS } from "./shapes.ts";
 export type HachiHandoffOp = (typeof HACHI_HANDOFF_OPS)[number];
-/** The agent Worker's own op too: the cloud says the question is over (answered from an old app, replaced, request ended). */
-export const HACHI_HANDOFF_WORKER_OPS = [...HACHI_HANDOFF_OPS, "release"] as const;
+/** The agent Worker's own op too: the cloud says the question is over (answered from an old app, replaced, request ended). The list is made in shapes-made.ts; the agent Worker reads it. */
+export { HACHI_HANDOFF_WORKER_OPS } from "./shapes-made.ts";
 export type HachiHandoffWorkerOp = (typeof HACHI_HANDOFF_WORKER_OPS)[number];
-/** waiting: the owner may act; done: Done pressed, or a tested page showed its result; skipped; timeout: the time ran out. */
-export const HACHI_HANDOFF_STATES = ["waiting", "done", "skipped", "timeout"] as const;
+/** waiting: the owner may act; done: Done pressed, or a tested page showed its result; skipped; timeout: the time ran out. The list: shapes.ts. */
+export { HACHI_HANDOFF_STATES } from "./shapes.ts";
 export type HachiHandoffState = (typeof HACHI_HANDOFF_STATES)[number];
-/** The agent's one sentence for the owner, as the card shows it. */
-export const HACHI_HANDOFF_MESSAGE_MAX = 200;
+/** The agent's one sentence for the owner, as the card shows it, at most: limits.ts. */
+export { HACHI_HANDOFF_MESSAGE_MAX } from "./limits.ts";
 /**
  * The answer that closes a hand-off question, by how it ended (fixed words: the page maps them back to its own words, and
  * Hachi reads them in get_request). Not "waiting": an open question has no answer.
@@ -97,9 +91,10 @@ export const HACHI_HANDOFF_ANSWERS = { done: "Done", skipped: "Skipped", timeout
 /** An app from before the card: its two choices (the first is Done). */
 export const HANDOFF_CHOICES = ["Done", "Skip"] as const;
 
-/** The preview's picture at most (its JPEG's bytes): a bigger one is left out (image null), never cut. */
-export const HACHI_HANDOFF_PREVIEW_MAX_BYTES = 200_000;
-export const HACHI_HANDOFF_PREVIEW_PREFIX = "data:image/jpeg;base64,";
+/** The preview's picture at most (its JPEG's bytes): a bigger one is left out (image null), never cut. The number: limits.ts. */
+export { HACHI_HANDOFF_PREVIEW_MAX_BYTES } from "./limits.ts";
+/** How the picture's data: URL starts: shapes.ts. */
+export { HACHI_HANDOFF_PREVIEW_PREFIX } from "./shapes.ts";
 /** The preview's picture as a data: URL at most: HACHI_HANDOFF_PREVIEW_MAX_BYTES in base64, with its prefix. */
 export const HACHI_HANDOFF_PREVIEW_MAX = HACHI_HANDOFF_PREVIEW_PREFIX.length + Math.ceil(HACHI_HANDOFF_PREVIEW_MAX_BYTES / 3) * 4;
 /** A place on the page in its CSS pixels (a field scrolled above the window is above 0). */
@@ -125,8 +120,8 @@ export const hachiHandoffPreview = object({
 export type HachiHandoffPreview = Infer<typeof hachiHandoffPreview>;
 
 export const hachiHandoffView = object({
-  requestId: string({ min: 8, max: 64, pattern: /^(?:drq|dlg|hch)_[A-Za-z0-9_-]+$/ }),
-  questionId: string({ min: 12, max: 40, pattern: /^qst_hb_[A-Za-z0-9_-]+$/ }),
+  requestId: string({ min: AGENT_REQUEST_ID_MIN, max: AGENT_REQUEST_ID_MAX, pattern: /^(?:drq|dlg|hch)_[A-Za-z0-9_-]+$/ }),
+  questionId: string({ min: CARD_QUESTION_ID_MIN, max: QUESTION_ID_MAX, pattern: HANDOFF_QUESTION_ID_RE }),
   state: enumOf(HACHI_HANDOFF_STATES),
   message: text({ min: 1, max: HACHI_HANDOFF_MESSAGE_MAX }),
   /** The live view of Hachi's browser, while waiting only (checked: hachiBrowserLiveURL). */

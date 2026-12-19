@@ -2,7 +2,7 @@
 // 8-letter code and the verification URL (the owner types the code; no link carries it), poll
 // POST /pair/poll every `interval` seconds, honour slow_down, stop on approved/denied/expired.
 // The device token is returned to the caller once and never logged.
-import { PAIR_PATHS, isSameOriginVerificationURL, pairPollResponse, pairRevokeResponse, pairStartResponse, parse, sanitizeLine, type PairableKind, type PairPollResponse } from "@j-inbox/protocol";
+import { PAIR_PATHS, isSameOriginVerificationURL, pairPollResponse, pairStartResponse, parse, type PairableKind, type PairPollResponse } from "@j-inbox/protocol";
 
 export type PairResult =
   | { ok: true; deviceID: string; deviceToken: string; owner: { name: string | null; serverSlug: string } }
@@ -10,6 +10,7 @@ export type PairResult =
 
 export type PairOptions = {
   cloudURL: string;
+  /** Sent as it is (task #489): the caller cleans it with commands/context.ts cleanDeviceName (self-hosted.ts selfHostedDeviceName, test/helpers/pair.ts). */
   deviceName: string;
   connectorVersion: string;
   platform: { os: string; arch: string };
@@ -31,10 +32,6 @@ function unwrap(body: unknown): unknown {
 function errorCodeOf(body: unknown): string | null {
   const code = (body as any)?.error?.code;
   return typeof code === "string" && /^[A-Z_]{2,32}$/.test(code) ? code : null;
-}
-
-export function cleanDeviceName(name: string): string {
-  return sanitizeLine(name, 64) || "Mac";
 }
 
 export async function pairDevice(o: PairOptions): Promise<PairResult> {
@@ -65,7 +62,7 @@ export async function pairDevice(o: PairOptions): Promise<PairResult> {
     }
   };
 
-  const asked = { deviceName: cleanDeviceName(o.deviceName), connectorVersion: o.connectorVersion, platform: o.platform };
+  const asked = { deviceName: o.deviceName, connectorVersion: o.connectorVersion, platform: o.platform };
   let started = await post(PAIR_PATHS.start, o.kind ? { ...asked, kind: o.kind } : asked);
   // A cloud from before kinds (task #293) refuses the field: asked again as every connector asked it (it takes this for a Mac).
   if (o.kind && started?.status === 400 && errorCodeOf(started.body) === "BAD_PARAMS" && !o.signal?.aborted) started = await post(PAIR_PATHS.start, asked);
@@ -124,36 +121,5 @@ export async function pairDevice(o: PairOptions): Promise<PairResult> {
       case "expired":
         return fail("expired", lostBefore ? LOST : "The code expired. Run `j-inbox pair` again.");
     }
-  }
-}
-
-/**
- * POST /pair/revoke with the device's own token: the cloud forgets this computer and closes its
- * /connect socket (4403). Used by unpair and uninstall before the token is deleted locally.
- */
-export async function revokeDevice(o: { cloudURL: string; deviceToken: string; fetchImpl?: typeof fetch }): Promise<{ ok: true } | { ok: false; message: string }> {
-  const doFetch = o.fetchImpl ?? fetch;
-  let origin: string;
-  try {
-    origin = new URL(o.cloudURL).origin;
-  } catch {
-    return { ok: false, message: "The cloud URL is not valid." };
-  }
-  try {
-    const res = await doFetch(new URL(PAIR_PATHS.revoke, origin), {
-      method: "POST",
-      headers: { authorization: `Bearer ${o.deviceToken}`, accept: "application/json" },
-      redirect: "error",
-      signal: AbortSignal.timeout(15_000),
-    });
-    const text = await res.text();
-    let body: unknown = null;
-    try {
-      body = text.length <= 64 * 1024 ? JSON.parse(text) : null;
-    } catch {}
-    if (res.ok && parse(pairRevokeResponse, unwrap(body)).ok) return { ok: true };
-    return { ok: false, message: `The cloud refused (${errorCodeOf(body) ?? `HTTP ${res.status}`}).` };
-  } catch {
-    return { ok: false, message: `Could not reach ${origin}.` };
   }
 }

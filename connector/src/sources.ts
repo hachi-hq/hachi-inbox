@@ -9,7 +9,9 @@
 // With no Gmail account on this computer everything is the Beeper path, unchanged.
 import {
   APP_PAUSED_MESSAGE,
+  OUTLOOK_NETWORK, isOutlookID, isMailID, parseOutlookChatID,
   GMAIL_NETWORK,
+  MAX_MAIL_SIGNATURE_TEXT,
   MAX_MEDIA_BYTES,
   READ_CHAT_DEFAULT_LIMIT,
   gmailAccountID,
@@ -18,6 +20,8 @@ import {
   parseGmailAccountID,
   parseGmailChatID,
   sanitizeLine,
+  sanitizeText,
+  truncateText,
   type ActionParams,
   type ActionResult,
   type ChatSummary,
@@ -28,11 +32,13 @@ import { createWriteDedupe, fileRefused, sendFingerprint, type BeeperActions, ty
 import { UploadError } from "./uploads.ts";
 import type { AssetAllowlist } from "./assets.ts";
 import { hashKey, type IdempotencyCache } from "./idempotency.ts";
-import { SourceFailure, mergeCollect, type FailedSource, type MergeItem, type MergeSource, type Merged } from "./merge.ts";
+import { MergeCursorStore, SourceFailure, mergeCollect, type FailedSource, type MergeItem, type MergeSource, type Merged } from "./merge.ts";
 import { CursorExpired, CursorTooLong, RequestAborted, fitToFrame } from "./pager.ts";
+import { skipRead, skipScope } from "./skip-read.ts";
 import { activityMs } from "./gmail/map.ts";
-import { listFilterFor, type DraftContent, type GmailSource } from "./gmail/source.ts";
+import { compactGmailCursor, listFilterFor, type DraftContent, type GmailSource } from "./gmail/source.ts";
 import type { OutgoingFile } from "./gmail/mime.ts";
+import type { OutlookService, OutlookSource } from "./outlook/service.ts";
 import type { GmailService } from "./gmail/service.ts";
 
 const err = (code: ErrorBody["code"], message: string): Outcome<never> => ({ ok: false, error: makeError(code, message) });
@@ -44,10 +50,11 @@ const withoutMail = <P extends { mailFolder?: unknown; mailInbox?: unknown }>(p:
   return rest;
 };
 
-type Selection = { beeper: boolean; gmail: GmailSource[]; beeperAccountIDs?: string[]; beeperChatIDs?: string[]; gmailThreads?: Set<string> };
+type Selection = { beeper: boolean; gmail: GmailSource[]; outlook: OutlookSource[]; beeperAccountIDs?: string[]; beeperChatIDs?: string[]; gmailThreads?: Set<string> };
 
 export type RouterOptions = {
   beeper: BeeperActions;
+  outlook?: OutlookService | null;
   gmail: GmailService | null;
   assets?: AssetAllowlist;
   /** The same write-dedupe the Beeper actions use (createWriteDedupe with the on-disk journal). */
@@ -78,6 +85,17 @@ async function guarded<T>(fn: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
 const PAUSED_MESSAGE = APP_PAUSED_MESSAGE;
 
 export function createRouter(o: RouterOptions) {
+  const outlook = o.outlook;
+  // Replace the store when a reader is replaced or removed so an old in-flight
+  // page cannot repopulate it with positions from that reader.
+  let mergeCursors = new MergeCursorStore();
+  const mail = <T>(id: string, fn: (s: OutlookSource) => T | Promise<T>): Promise<Outcome<T>> =>
+    guarded(async () => outlook ? { ok: true, data: await fn(outlook.source(id)) } : err("NOT_SUPPORTED", "Outlook is unavailable on this connector."));
+  const outlookAction = <T>(id: string, ctx: RequestContext, action: (s: OutlookSource) => Promise<T>) =>
+    mail(id, (s) => s.account.write(async () => {
+      await s.ready(ctx);
+      return action(s);
+    }, ctx.signal));
   const b = o.beeper;
   const gmail = o.gmail;
   const dedupe = o.idempotency ?? createWriteDedupe();
@@ -87,15 +105,17 @@ export function createRouter(o: RouterOptions) {
 
   /** Which sources a list asks. accountIDs / chatIDs split by namespace; `network` picks one side. */
   function select(p: { network?: string; accountIDs?: string[]; chatIDs?: string[] }): Selection {
-    const all = gmail ? gmail.sources() : [];
-    if (p.network !== undefined) {
-      if (!isGmailNetwork(p.network)) return { beeper: true, gmail: [] };
-    }
-    let sel: Selection = { beeper: !isGmailNetwork(p.network), gmail: all };
+    const gOnly = isGmailNetwork(p.network);
+    const outOnly = p.network?.toLowerCase() === OUTLOOK_NETWORK.toLowerCase();
+    let sel: Selection = {
+      beeper: !gOnly && !outOnly,
+      gmail: (!p.network || gOnly) && gmail ? gmail.sources() : [],
+      outlook: (!p.network || outOnly) && outlook ? outlook.sources() : [],
+    };
     if (p.accountIDs) {
       const g = new Set(p.accountIDs.map(parseGmailAccountID).filter((x): x is string => x !== null));
-      const others = p.accountIDs.filter((id) => !id.startsWith("gmail:"));
-      sel = { ...sel, beeper: sel.beeper && others.length > 0, gmail: sel.gmail.filter((s) => g.has(s.email)), beeperAccountIDs: others };
+      const others = p.accountIDs.filter((id) => !isMailID(id));
+      sel = { ...sel, beeper: sel.beeper && others.length > 0, gmail: sel.gmail.filter((s) => g.has(s.email)), beeperAccountIDs: others, outlook: sel.outlook.filter((s) => p.accountIDs!.includes(s.box.accountID)) };
     }
     if (p.chatIDs) {
       const threads = new Set<string>();
@@ -104,13 +124,13 @@ export function createRouter(o: RouterOptions) {
         const g = parseGmailChatID(id);
         if (g) threads.add(id), emails.add(g.email);
       }
-      const others = p.chatIDs.filter((id) => !id.startsWith("gmail:"));
-      sel = { ...sel, beeper: sel.beeper && others.length > 0, gmail: sel.gmail.filter((s) => emails.has(s.email)), beeperChatIDs: others, gmailThreads: threads };
+      const others = p.chatIDs.filter((id) => !isMailID(id));
+      sel = { ...sel, beeper: sel.beeper && others.length > 0, gmail: sel.gmail.filter((s) => emails.has(s.email)), beeperChatIDs: others, gmailThreads: threads, outlook: sel.outlook.filter((s) => p.chatIDs!.some((id) => parseOutlookChatID(id)?.accountID === s.box.accountID)) };
     }
     return sel;
   }
 
-  const beeperOnly = (sel: Selection) => sel.beeper && sel.gmail.length === 0;
+  const beeperOnly = (sel: Selection) => sel.beeper && !sel.gmail.length && !sel.outlook.length;
 
   function wrapBeeper<T>(fn: () => Promise<{ items: MergeItem<T>[]; hasMore: boolean; cursorAfter: (n: number) => string | null }>): () => Promise<{ items: MergeItem<T>[]; hasMore: boolean; cursorAfter: (n: number) => string | null }> {
     return async () => {
@@ -143,24 +163,24 @@ export function createRouter(o: RouterOptions) {
    * cursor (the merged list is paged instead).
    */
   async function list_chats(p0: Partial<ActionParams<"list_chats">>, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"list_chats">>> {
-    const { source, ...p } = p0;
-    if (source !== undefined && p.cursor !== undefined) return err("BAD_PARAMS", "source is for the first page only: page the merged list with its cursor.");
-    // Task #356: a Gmail folder is Gmail's alone (Beeper is never asked); mailInbox is Gmail's to read, never Beeper's.
-    if (p.mailFolder !== undefined) {
-      if (!gmail) return { ok: true, data: { items: [], hasMore: false, nextCursor: null } };
-      const sel = { ...select(p), beeper: false };
-      if (!sel.gmail.length) return { ok: true, data: { items: [], hasMore: false, nextCursor: null } };
-      return mergedList(p, sel, ctx);
-    }
-    const picked = select(p);
-    const sel: Selection = source === "beeper" ? { ...picked, gmail: [] } : source === "gmail" ? { ...picked, beeper: false } : picked;
-    if (source && !sel.beeper && (!gmail || !sel.gmail.length)) return { ok: true, data: { items: [], hasMore: false, nextCursor: null } };
+    const { source, pageLimit, ...p1 } = p0;
+    if (source !== undefined && p1.cursor !== undefined) return err("BAD_PARAMS", "source is for the first page only: page the merged list with its cursor.");
+    const sel = select(p1);
+    if (source === "beeper" || source === "outlook" || p1.outlookFolder) sel.gmail = [];
+    if (source === "beeper" || source === "gmail") sel.outlook = [];
+    if (p1.mailFolder || p1.outlookFolder || source === "gmail" || source === "outlook") sel.beeper = false;
+    // Task #508 (HAC-231): a page the cloud asks for itself (pageLimit, up to MAX_WALK_PAGE_LIMIT) is that many chats, asked of
+    // every source as `limit` is. Not part of any cursor's scope (as limit is not): a next page may be asked either way. An
+    // Outlook account too, since task #475's reader fix (every row built again after each Graph page).
+    const p = pageLimit !== undefined ? { ...p1, limit: pageLimit } : p1;
     const firstOnly = (r: Outcome<ActionResult<"list_chats">>): Outcome<ActionResult<"list_chats">> => (source && r.ok ? { ok: true, data: { ...r.data, nextCursor: null } } : r);
-    if (beeperOnly(sel) || !gmail) return firstOnly(await b.list_chats({ ...withoutMail(p), ...(sel.beeperAccountIDs ? { accountIDs: sel.beeperAccountIDs } : {}) }, ctx));
-    return firstOnly(await mergedList(p, sel, ctx));
+    if (beeperOnly(sel)) return firstOnly(await b.list_chats({ ...withoutMail(p), ...(sel.beeperAccountIDs ? { accountIDs: sel.beeperAccountIDs } : {}) }, ctx));
+    // Task #508 ("outlook-unread-list.v1"): a page with pageLimit is the cloud's own (its walk of the unread list): an Outlook
+    // mailbox's unread list then ends where unread_summary's count does (outlook/reader.ts list `walk`).
+    return firstOnly(await mergedList(p, sel, ctx, pageLimit !== undefined));
   }
 
-  async function mergedList(p: Partial<ActionParams<"list_chats">>, sel: Selection, ctx: RequestContext): Promise<Outcome<ActionResult<"list_chats">>> {
+  async function mergedList(p: Partial<ActionParams<"list_chats">>, sel: Selection, ctx: RequestContext, walk = false): Promise<Outcome<ActionResult<"list_chats">>> {
     return guarded(async (): Promise<Outcome<ActionResult<"list_chats">>> => {
       const limit = p.limit ?? 25;
       const beeperParams = { ...withoutMail(p), ...(sel.beeperAccountIDs ? { accountIDs: sel.beeperAccountIDs } : {}) };
@@ -184,13 +204,24 @@ export function createRouter(o: RouterOptions) {
         });
       sel.gmail.forEach((s, i) => {
         const filter = listFilterFor(p, s.email);
-        sources.push({ id: shortId(s.email), rank: 1 + i, failure: { source: "gmail", accountID: gmailAccountID(s.email) }, fetch: (cursor, n) => s.listThreads(filter, cursor, n, ctx) });
+        sources.push({ id: shortId(s.email), rank: 1 + i, failure: { source: "gmail", accountID: gmailAccountID(s.email) }, fetch: (cursor, n) => s.listThreads(filter, cursor, n, ctx), compact: compactGmailCursor });
       });
+      // Task #508 (cloud-1): an Outlook mailbox is never given the chats' own marks (skipReadChats). Its list asks Microsoft
+      // Graph for more whenever what it has kept is fewer than a page (reader.ts page), so leaving chats out there would cost
+      // Graph pages a list without the marks never asks for; and its cursor's scope is all its params. It lists as before,
+      // and the cloud leaves those chats out itself. Its unread list in the cloud's walk ("outlook-unread-list.v1") asks Graph
+      // for nothing, and is not given them either: it stays the chats unread_summary counts.
+      const { skipReadChats: _chats, ...forOutlook } = p;
+      sel.outlook.forEach((s, i) => sources.push({
+        id: "o" + hashKey(s.box.accountID).slice(0, 10), rank: 1 + sel.gmail.length + i, failure: { source: "outlook", accountID: s.box.accountID },
+        fetch: (cursor, n) => s.list(forOutlook, cursor, n, ctx, walk),
+      }));
       if (!sources.length) return { ok: true, data: { items: [], hasMore: false, nextCursor: null } };
       // Task #356: a Gmail folder, and the Inbox setting it was read with, are the list too (as before without them).
-      const mail = p.mailFolder !== undefined || p.mailInbox !== undefined ? [p.mailFolder ?? null, p.mailInbox ?? null] : [];
-      const scope = `merged\u0000list_chats\u0000${JSON.stringify([p.network?.toLowerCase() ?? null, p.accountIDs ?? null, p.unreadOnly ?? null, p.pinnedOnly ?? null, p.inbox ?? null, p.type ?? null, p.query ?? null, ...mail])}`;
-      const m = await mergeCollect(sources, p.cursor ?? null, limit, scope);
+      const mail = p.outlookFolder ? ["outlook", p.outlookFolder] : p.mailFolder !== undefined || p.mailInbox !== undefined ? [p.mailFolder ?? null, p.mailInbox ?? null] : [];
+      // Task #508: the list marks it was read with are the list too (each source leaves out what they read: skip-read.ts).
+      const scope = `merged\u0000list_chats\u0000${JSON.stringify([p.network?.toLowerCase() ?? null, p.accountIDs ?? null, p.unreadOnly ?? null, p.pinnedOnly ?? null, p.inbox ?? null, p.type ?? null, p.query ?? null, ...mail])}${skipScope(skipRead(p.skipReadUpTo))}`;
+      const m = await mergeCollect(sources, p.cursor ?? null, limit, scope, sel.outlook.length ? mergeCursors : undefined);
       if (m === "bad") return err("BAD_PARAMS", "cursor is not from this list (other filters or another action).");
       const all = failuresOrError(m, sources.length);
       if (all) return { ok: false, error: all };
@@ -203,7 +234,7 @@ export function createRouter(o: RouterOptions) {
   }
 
   async function unread_summary(p: Partial<ActionParams<"unread_summary">>, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"unread_summary">>> {
-    const sources = gmail ? gmail.sources() : [];
+    const sources = [...(gmail?.sources() ?? []), ...(outlook?.sources() ?? [])];
     if (!sources.length) return b.unread_summary(p, ctx);
     return guarded(async () => {
       const limit = p.limit ?? 50;
@@ -211,7 +242,7 @@ export function createRouter(o: RouterOptions) {
       const parts = await Promise.all([
         (async () => {
           try {
-            const r = await b.internals.unreadCollect(ctx);
+            const r = await b.internals.unreadCollect(limit, ctx, p.skipReadUpTo);
             return { rank: 0, items: r.all.map((x) => ({ value: x.value, time: activityMs(x.value), key: x.value.id, urls: x.urls })), truncated: r.hasMore };
           } catch (e) {
             if (e instanceof RequestAborted) throw e;
@@ -221,11 +252,12 @@ export function createRouter(o: RouterOptions) {
         })(),
         ...sources.map(async (s, i) => {
           try {
-            const r = await s.unread(limit, ctx);
+            // Task #508: each without the chats the list marks already read (Gmail: not even listed, after: in its query).
+            const r = await s.unread(limit, ctx, p.skipReadUpTo);
             return { rank: 1 + i, items: r.items, truncated: r.truncated };
           } catch (e) {
             if (e instanceof RequestAborted) throw e;
-            failed.push({ source: "gmail", accountID: gmailAccountID(s.email), error: e instanceof SourceFailure ? e.body : makeError("INTERNAL", "Gmail failed while listing.") });
+            failed.push({ ...("box" in s ? { source: "outlook" as const, accountID: s.box.accountID } : { source: "gmail" as const, accountID: gmailAccountID(s.email) }), error: e instanceof SourceFailure ? e.body : makeError("INTERNAL", "Email failed while listing.") });
             return null;
           }
         }),
@@ -250,7 +282,7 @@ export function createRouter(o: RouterOptions) {
 
   async function search_messages(p: ActionParams<"search_messages">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"search_messages">>> {
     const sel = select(p);
-    if (beeperOnly(sel) || !gmail) return b.search_messages({ ...p, ...(sel.beeperAccountIDs ? { accountIDs: sel.beeperAccountIDs } : {}), ...(sel.beeperChatIDs ? { chatIDs: sel.beeperChatIDs } : {}) }, ctx);
+    if (beeperOnly(sel)) return b.search_messages({ ...p, ...(sel.beeperAccountIDs ? { accountIDs: sel.beeperAccountIDs } : {}), ...(sel.beeperChatIDs ? { chatIDs: sel.beeperChatIDs } : {}) }, ctx);
     return guarded(async (): Promise<Outcome<ActionResult<"search_messages">>> => {
       const limit = p.limit ?? 20;
       const chats = new Map<string, { chat: ChatSummary; urls: string[] }>();
@@ -276,12 +308,18 @@ export function createRouter(o: RouterOptions) {
       if (p.dateBefore) terms.push(`before:${Math.ceil(Date.parse(p.dateBefore) / 1000)}`);
       const q = terms.join(" ");
       const threadKeep = sel.gmailThreads && sel.gmailThreads.size ? (m: MessageItem) => sel.gmailThreads!.has(m.chatID) : () => true;
+      // Task #508 (audit inbox-3): a search in given Gmail threads reads those threads only (gmail/source.ts search).
+      const threadsKept = sel.gmailThreads && sel.gmailThreads.size ? (chatID: string) => sel.gmailThreads!.has(chatID) : undefined;
       sel.gmail.forEach((s, i) =>
-        sources.push({ id: shortId(s.email), rank: 1 + i, failure: { source: "gmail", accountID: gmailAccountID(s.email) }, fetch: (cursor, n) => s.search(q, threadKeep, cursor, n, ctx, chats) }),
+        sources.push({ id: shortId(s.email), rank: 1 + i, failure: { source: "gmail", accountID: gmailAccountID(s.email) }, fetch: (cursor, n) => s.search(q, threadKeep, cursor, n, ctx, chats, threadsKept) }),
       );
+      sel.outlook.forEach((s, i) => sources.push({
+        id: "o" + hashKey(s.box.accountID).slice(0, 10), rank: 1 + sel.gmail.length + i, failure: { source: "outlook", accountID: s.box.accountID },
+        fetch: (cursor, n) => s.search(p, cursor, n, ctx, chats),
+      }));
       if (!sources.length) return { ok: true, data: { items: [], chats: {}, hasMore: false, nextCursor: null } };
       const scope = `merged\u0000search_messages\u0000${JSON.stringify([p.query, p.chatIDs ?? null, p.accountIDs ?? null, p.network?.toLowerCase() ?? null, p.sender ?? null, p.dateAfter ?? null, p.dateBefore ?? null])}`;
-      const m = await mergeCollect(sources, p.cursor ?? null, limit, scope);
+      const m = await mergeCollect(sources, p.cursor ?? null, limit, scope, sel.outlook.length ? mergeCursors : undefined);
       if (m === "bad") return err("BAD_PARAMS", "cursor is not from this search.");
       const all = failuresOrError(m, sources.length);
       if (all) return { ok: false, error: all };
@@ -323,7 +361,7 @@ export function createRouter(o: RouterOptions) {
     for (const id of new Set(ids)) {
       const f = o.uploads.read(id);
       total += f.bytes.length;
-      if (total > MAX_MEDIA_BYTES) return err("TOO_LARGE", "These files are larger than an email may carry (25 MiB all together).");
+      if (total > MAX_MEDIA_BYTES) return err("TOO_LARGE", `These files are larger than an email may carry (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB all together).`);
       out.push({ fileName: f.fileName, mimeType: f.mimeType, bytes: f.bytes });
     }
     return { ok: true, data: out };
@@ -348,7 +386,12 @@ export function createRouter(o: RouterOptions) {
   }
 
   async function read_chat(p: ActionParams<"read_chat">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"read_chat">>> {
-    if (!p.chatID.startsWith("gmail:")) return b.read_chat(p, ctx);
+    if (isOutlookID(p.chatID)) return mail(p.chatID, async (s) => {
+      const page = await s.read(p, ctx);
+      for (const m of page.items) for (const a of m.attachments ?? []) if (a.url) o.assets?.add(a.url);
+      return page;
+    });
+    if (!isMailID(p.chatID)) return b.read_chat(p, ctx);
     const g = gmailChat(p.chatID);
     if ("ok" in g) return g;
     return guarded(async () => {
@@ -372,7 +415,8 @@ export function createRouter(o: RouterOptions) {
   }
 
   async function mark_read(p: Partial<ActionParams<"mark_read">> & { chatID: string }, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"mark_read">>> {
-    if (!p.chatID.startsWith("gmail:")) return b.mark_read(p, ctx);
+    if (isOutlookID(p.chatID)) return outlookAction(p.chatID, ctx, (s) => s.actions.markRead(p, ctx.signal));
+    if (!isMailID(p.chatID)) return b.mark_read(p, ctx);
     const g = gmailChat(p.chatID, true);
     if ("ok" in g) return g;
     const read = p.read !== false;
@@ -383,7 +427,8 @@ export function createRouter(o: RouterOptions) {
   }
 
   async function archive(p: Partial<ActionParams<"archive">> & { chatID: string }, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"archive">>> {
-    if (!p.chatID.startsWith("gmail:")) return b.archive(p, ctx);
+    if (isOutlookID(p.chatID)) return outlookAction(p.chatID, ctx, (s) => s.actions.archive(p, ctx.signal));
+    if (!isMailID(p.chatID)) return b.archive(p, ctx);
     const g = gmailChat(p.chatID, true);
     if ("ok" in g) return g;
     const archived = p.archived !== false;
@@ -395,6 +440,7 @@ export function createRouter(o: RouterOptions) {
 
   /** Task #356: star, trash, spam and their way back, on a Gmail thread. */
   async function email_label(p: ActionParams<"email_label">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"email_label">>> {
+    if (isOutlookID(p.chatID)) return outlookAction(p.chatID, ctx, (s) => s.actions.label(p, ctx.signal));
     if (!p.chatID.startsWith("gmail:")) return err("NOT_SUPPORTED", "Only email threads have Gmail labels.");
     const g = gmailChat(p.chatID, true);
     if ("ok" in g) return g;
@@ -416,12 +462,17 @@ export function createRouter(o: RouterOptions) {
   }
 
   async function pin_chat(p: ActionParams<"pin_chat">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"pin_chat">>> {
-    if (!p.chatID.startsWith("gmail:")) return b.pin_chat(p, ctx);
+    if (!isMailID(p.chatID)) return b.pin_chat(p, ctx);
     return err("NOT_SUPPORTED", "Email threads cannot be pinned.");
   }
 
   async function draft_reply(p: ActionParams<"draft_reply">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"draft_reply">>> {
-    if (!p.chatID.startsWith("gmail:")) return b.draft_reply(p, ctx);
+    if (isOutlookID(p.chatID)) return mail(p.chatID, async (s) => {
+      const { messageID } = await s.drafts.prepare({ accountID: s.box.accountID, chatID: p.chatID }, ctx);
+      await s.drafts.save({ chatID: p.chatID, replyToMessageID: messageID, text: p.text }, ctx);
+      return { chatID: p.chatID, draftSet: true as const };
+    });
+    if (!isMailID(p.chatID)) return b.draft_reply(p, ctx);
     const g = gmailChat(p.chatID, true);
     if ("ok" in g) return g;
     return guarded(async () => {
@@ -431,14 +482,19 @@ export function createRouter(o: RouterOptions) {
   }
 
   async function draft_recipient_preview(p: ActionParams<"draft_recipient_preview">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"draft_recipient_preview">>> {
-    if (!p.chatID.startsWith("gmail:")) return b.draft_recipient_preview(p, ctx);
+    if (isOutlookID(p.chatID)) return mail(p.chatID, (s) => s.preview(p.chatID, ctx));
+    if (!isMailID(p.chatID)) return b.draft_recipient_preview(p, ctx);
     const g = gmailChat(p.chatID);
     if ("ok" in g) return { ok: true, data: { recipient: null, app: null } };
     return { ok: true, data: await g.s.draftRecipientPreview(g.threadId, ctx) };
   }
 
   async function send_message(p: ActionParams<"send_message">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"send_message">>> {
-    if (!p.chatID.startsWith("gmail:")) {
+    if (isOutlookID(p.chatID)) return mail(p.chatID, async (s) => {
+      const { chatID, pendingMessageID } = await s.drafts.send("send_message", p, ctx);
+      return { chatID, pendingMessageID };
+    });
+    if (!isMailID(p.chatID)) {
       // Task #356: an email's own (Bcc, a reply's recipients, a Gmail draft, several files): no chat app has them.
       if (p.to || p.cc || p.bcc || p.mailDraftId || p.dropFiles || p.attachmentIds) return err("NOT_SUPPORTED", "Only an email has recipients, Bcc, drafts in Gmail or several files.");
       return b.send_message(p, ctx, o.uploads);
@@ -475,22 +531,24 @@ export function createRouter(o: RouterOptions) {
   }
 
   async function react(p: ActionParams<"react">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"react">>> {
-    if (!p.chatID.startsWith("gmail:")) return b.react(p, ctx);
+    if (!isMailID(p.chatID)) return b.react(p, ctx);
     return err("NOT_SUPPORTED", "Email has no reactions. Reply instead.");
   }
 
   async function resolve_media(p: ActionParams<"resolve_media">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"resolve_media">>> {
-    if (!p.chatID.startsWith("gmail:")) return b.resolve_media(p, ctx);
+    if (!isMailID(p.chatID)) return b.resolve_media(p, ctx);
     return err("NOT_SUPPORTED", "Email has no shared posts to fetch.");
   }
 
   async function reel_stream(p: ActionParams<"reel_stream">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"reel_stream">>> {
-    if (!p.chatID.startsWith("gmail:")) return b.reel_stream(p, ctx);
+    if (!isMailID(p.chatID)) return b.reel_stream(p, ctx);
     return err("NOT_SUPPORTED", "Email has no reels.");
   }
 
   /** Task #181: forward one email of a thread as a new email (its files go along). */
   async function forward_email(p: ActionParams<"forward_email">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"forward_email">>> {
+    if (isOutlookID(p.chatID)) return mail(p.chatID, (s) => s.drafts.send("forward_email", p, ctx));
+    if (p.mailDraftId) return err("NOT_SUPPORTED", "This draft is not an Outlook forward.");
     const g = gmailChat(p.chatID, true);
     if ("ok" in g) return g;
     const email = parseGmailChatID(p.chatID)!.email;
@@ -521,6 +579,7 @@ export function createRouter(o: RouterOptions) {
   }
 
   async function compose_email(p: ActionParams<"compose_email">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"compose_email">>> {
+    if (isOutlookID(p.accountID)) return mail(p.accountID, (s) => s.drafts.send("compose_email", p, ctx));
     const email = parseGmailAccountID(p.accountID);
     const s = email && gmail ? gmail.source(email) : null;
     if (!email || !s) return err("NOT_FOUND", "No such Gmail account on this computer. Use an accountID from status.accounts (gmail:<address>).");
@@ -557,6 +616,7 @@ export function createRouter(o: RouterOptions) {
    * (attachmentIds) are the draft's from now on: their uploads are used up.
    */
   async function email_draft_save(p: ActionParams<"email_draft_save">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"email_draft_save">>> {
+    if (isOutlookID(p.accountID ?? p.chatID!)) return mail(p.accountID ?? p.chatID!, (s) => s.drafts.save(p, ctx));
     const where = p.chatID ? gmailChat(p.chatID, true) : gmailAccount(p.accountID!, true);
     if ("ok" in where) return where;
     const threadId = "threadId" in where ? where.threadId : undefined;
@@ -586,6 +646,7 @@ export function createRouter(o: RouterOptions) {
 
   /** Task #356: a Gmail draft as the composer resumes it, by id or a thread's newest. */
   async function email_draft_get(p: ActionParams<"email_draft_get">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"email_draft_get">>> {
+    if (isOutlookID(p.accountID ?? p.chatID!)) return mail(p.accountID ?? p.chatID!, (s) => s.drafts.get(p, ctx));
     const where = p.chatID ? gmailChat(p.chatID) : gmailAccount(p.accountID!);
     if ("ok" in where) return where;
     return guarded(async (): Promise<Outcome<ActionResult<"email_draft_get">>> => {
@@ -601,6 +662,7 @@ export function createRouter(o: RouterOptions) {
 
   /** Task #356: a Gmail draft the owner discarded. */
   async function email_draft_delete(p: ActionParams<"email_draft_delete">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"email_draft_delete">>> {
+    if (isOutlookID(p.accountID)) return mail(p.accountID, (s) => s.drafts.delete(p, ctx));
     const a = gmailAccount(p.accountID, true);
     if ("ok" in a) return a;
     return guarded(async (): Promise<Outcome<ActionResult<"email_draft_delete">>> => {
@@ -609,11 +671,22 @@ export function createRouter(o: RouterOptions) {
     });
   }
 
+  /** Task #507: an email account's signature as text, for the page to show before a send. Gmail's own; Outlook has none to read. */
+  async function mail_signature(p: ActionParams<"mail_signature">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"mail_signature">>> {
+    if (isOutlookID(p.accountID)) return outlook?.has(p.accountID) ? { ok: true, data: { accountID: p.accountID, text: "" } } : err("NOT_FOUND", "No such Outlook mailbox.");
+    const a = gmailAccount(p.accountID);
+    if ("ok" in a) return a;
+    return guarded(async (): Promise<Outcome<ActionResult<"mail_signature">>> => ({ ok: true, data: { accountID: p.accountID, text: truncateText(sanitizeText(await a.s.signatureWords(ctx)), MAX_MAIL_SIGNATURE_TEXT).text } }));
+  }
+
   /** Task #356: recipient suggestions from every Gmail account here (or one), the best first. */
   async function mail_recipients(p: ActionParams<"mail_recipients">, _ctx: RequestContext = {}): Promise<Outcome<ActionResult<"mail_recipients">>> {
     const limit = p.limit ?? 8;
-    let sources = gmail ? gmail.sources() : [];
-    if (p.accountID) {
+    let sources: (GmailSource | OutlookSource)[] = [...(gmail?.sources() ?? []), ...(outlook?.sources() ?? [])];
+    if (p.accountID && isOutlookID(p.accountID)) {
+      if (!outlook?.has(p.accountID)) return err("NOT_FOUND", "No such Outlook mailbox.");
+      sources = [outlook.source(p.accountID)];
+    } else if (p.accountID) {
       const a = gmailAccount(p.accountID);
       if ("ok" in a) return a;
       sources = [a.s];
@@ -627,12 +700,32 @@ export function createRouter(o: RouterOptions) {
     return { ok: true, data: { items } };
   }
 
+  const outlook_connect = (p: ActionParams<"outlook_connect">, ctx: RequestContext = {}) => guarded(async () => {
+    if (!outlook) return err("NOT_SUPPORTED", "Outlook needs protected storage.");
+    const previous = outlook.statusAccounts();
+    const data = await outlook.connect(p, ctx);
+    if (previous.some((a) => a.accountID === data.accountID)) mergeCursors = new MergeCursorStore();
+    return { ok: true, data };
+  });
+
+  const outlook_prepare = (p: ActionParams<"outlook_prepare">, ctx: RequestContext = {}) =>
+    mail(p.accountID, (s) => s.drafts.prepare(p, ctx));
+  const outlook_folders = (p: ActionParams<"outlook_folders">, ctx: RequestContext = {}) =>
+    mail(p.accountID, async (s) => { await s.ready(ctx); return s.sync.folders(); });
+  const outlook_move = (p: ActionParams<"outlook_move">, ctx: RequestContext = {}) =>
+    outlookAction(p.chatID, ctx, (s) => s.actions.move(p, ctx.signal));
+
   async function gmail_connect(p: ActionParams<"gmail_connect">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"gmail_connect">>> {
     if (!gmail) return err("NOT_ALLOWED", "This connector cannot run Gmail accounts.");
     return guarded(() => gmail.connect(p.email, p.refreshToken, ctx));
   }
 
   async function remove_account(p: ActionParams<"remove_account">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"remove_account">>> {
+    if (isOutlookID(p.accountID)) return mail(p.accountID, () => {
+      const data = outlook!.remove(p.accountID, ctx.opId);
+      mergeCursors = new MergeCursorStore();
+      return data;
+    });
     const email = parseGmailAccountID(p.accountID);
     if (!email) return b.remove_account(p, ctx);
     if (!gmail) return err("NOT_FOUND", "No such Gmail account on this computer.");
@@ -643,6 +736,11 @@ export function createRouter(o: RouterOptions) {
   }
 
   async function set_account_paused(p: ActionParams<"set_account_paused">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"set_account_paused">>> {
+    if (isOutlookID(p.accountID)) return mail(p.accountID, () => {
+      const data = outlook!.pause(p.accountID, p.paused);
+      mergeCursors = new MergeCursorStore();
+      return data;
+    });
     const email = parseGmailAccountID(p.accountID);
     if (!email) return b.set_account_paused(p, ctx);
     if (!gmail?.setPaused(email, p.paused)) return err("NOT_FOUND", "No such Gmail account on this computer.");
@@ -651,13 +749,14 @@ export function createRouter(o: RouterOptions) {
 
   async function status(p: Partial<ActionParams<"status">> = {}, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"status">>> {
     const r = await b.status(p, ctx);
-    const extra = gmail ? gmail.statusAccounts() : [];
-    if (!r.ok || !extra.length) return r;
-    const networks = [...new Set([...(r.data.networks ?? []), GMAIL_NETWORK])].map((n) => sanitizeLine(n, 64)).sort();
-    return { ok: true, data: { ...r.data, accounts: [...r.data.accounts.slice(0, 50 - Math.min(extra.length, 20)), ...extra.slice(0, 20)], networks: networks.slice(0, 50) } };
+    const extra = [...(gmail?.statusAccounts() ?? []), ...(outlook?.statusAccounts() ?? [])];
+    if (!extra.length) return r;
+    if (!r.ok) return { ok: true, data: { online: true, connectorVersion: null, lastSeenAt: new Date().toISOString(), beeper: { reachable: false, version: null }, accounts: extra, networks: [...new Set(extra.map((a) => a.network))] } };
+    const networks = [...new Set([...(r.data.networks ?? []), ...extra.map((a) => a.network)])].map((n) => sanitizeLine(n, 64)).sort();
+    return { ok: true, data: { ...r.data, accounts: [...r.data.accounts.slice(0, 50 - extra.length), ...extra], networks: networks.slice(0, 50) } };
   }
 
-  return { status, list_chats, unread_summary, read_chat, search_messages, draft_reply, draft_recipient_preview, send_message, react, resolve_media, reel_stream, mark_read, archive, pin_chat, email_label, email_unsubscribe, email_draft_save, email_draft_get, email_draft_delete, mail_recipients, remove_account, set_account_paused, compose_email, forward_email, gmail_connect };
+  return { status, list_chats, unread_summary, read_chat, search_messages, draft_reply, draft_recipient_preview, send_message, react, resolve_media, reel_stream, mark_read, archive, pin_chat, email_label, email_unsubscribe, email_draft_save, email_draft_get, email_draft_delete, mail_recipients, mail_signature, remove_account, set_account_paused, compose_email, forward_email, gmail_connect, outlook_connect, outlook_prepare, outlook_move, outlook_folders };
 }
 
 export type Router = ReturnType<typeof createRouter>;

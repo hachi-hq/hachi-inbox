@@ -6,18 +6,22 @@
 // Task #201 (2026-11-26): Google Calendar and Google Drive, two more sign-in tools run by the cloud (google-tools.ts),
 // listed only to the accounts in GOOGLE_AGENT_TEAM (gated); and the confirm card (qst_ok_): a Calendar write Hachi
 // proposed, which the cloud makes only when the owner taps its first choice.
-// It imports only ./schema.ts and its words (./i18n/tools.ts): the agent's parity test reads this file as text.
-// Task #200: the words people read come from the catalog (inWords); the literals below are the same English, the
-// agent's mirror's (agent/src/tool-switches.ts).
+// Contract B (2026-12-11): Google Sheets, a third gated Google sign-in tool (google-tools.ts, sheets.ts). Its proposals
+// are no confirm card: they wait in the workspace's list for anyone's tap, and the agent's turn ends as usual.
+// The ids (TOOL_IDS) and the catalogue's rows (TOOL_ROWS: names, sentences, which agent tools a switch holds) are written
+// in ./shapes.ts, which the agent Worker reads too (task #489): its switches (agent/src/tool-switches.ts) are made from
+// the same rows.
+// Task #200: the words people read come from the catalog (inWords); the rows hold the same English.
 import { array, boolean, enumOf, object, optional, string, text, type Infer } from "./schema.ts";
+import { TOOL_IDS, TOOL_QUESTION_PREFIX, TOOL_ROWS } from "./shapes.ts";
 import { m } from "./i18n/tools.ts";
 
 export const TOOL_KINDS = ["switch", "signin"] as const;
 export type ToolKind = (typeof TOOL_KINDS)[number];
-/** Stable forever (additive only). Order = catalogue order. */
-export const TOOL_IDS = ["web_search", "web_pages", "news", "places", "weather", "lookups", "docusign", "google_calendar", "google_drive"] as const;
+/** Stable forever (additive only). Order = catalogue order. The list: shapes.ts. */
+export { TOOL_IDS } from "./shapes.ts";
 export type ToolID = (typeof TOOL_IDS)[number];
-export type ToolIcon = "search" | "globe" | "newspaper" | "map-pin" | "cloud-sun" | "database" | "docusign" | "google-calendar" | "google-drive";
+export type ToolIcon = "search" | "globe" | "newspaper" | "map-pin" | "cloud-sun" | "database" | "docusign" | "google-calendar" | "google-drive" | "google-sheets";
 export type ToolEntry = {
   readonly id: ToolID;
   readonly name: string;
@@ -52,72 +56,16 @@ function inWords(entries: readonly ToolEntry[]): readonly ToolEntry[] {
   });
 }
 
-export const TOOLS: readonly ToolEntry[] = /* @__PURE__ */ inWords([
-  { id: "web_search", name: "Web search", sentence: "Search the web", icon: "search", kind: "switch", defaultOn: true, agentTools: ["web_search"], where: "worker", want: "Hachi wants to search the web.", steps: { web_search: "Searched the web" } },
-  { id: "web_pages", name: "Web pages", sentence: "Read a page you or a result points to", icon: "globe", kind: "switch", defaultOn: true, agentTools: ["read_page"], where: "worker", want: "Hachi wants to read a web page.", steps: { read_page: "Read a web page" } },
-  { id: "news", name: "News", sentence: "Search recent news", icon: "newspaper", kind: "switch", defaultOn: true, agentTools: ["news_search"], where: "worker", want: "Hachi wants to search the news.", steps: { news_search: "Searched the news" } },
-  { id: "places", name: "Places and directions", sentence: "Find places, travel time", icon: "map-pin", kind: "switch", defaultOn: true, agentTools: ["find_places", "directions"], where: "worker", want: "Hachi wants to look up places and travel times.", steps: { find_places: "Looked up places", directions: "Looked up places" } },
-  { id: "weather", name: "Weather", sentence: "Forecasts", icon: "cloud-sun", kind: "switch", defaultOn: true, agentTools: ["weather"], where: "worker", want: "Hachi wants to check the forecast.", steps: { weather: "Checked the weather" } },
-  { id: "lookups", name: "More lookups", sentence: "Hachi finds a data source when no tool here fits", icon: "database", kind: "switch", defaultOn: true, agentTools: ["find_data_tool", "use_data_tool"], where: "worker", want: "Hachi wants to look this up in another data source.", steps: { find_data_tool: "Looked it up", use_data_tool: "Looked it up" } },
-  {
-    id: "docusign",
-    name: "DocuSign",
-    sentence: "Drafts envelopes for you to send",
-    icon: "docusign",
-    kind: "signin",
-    defaultOn: false,
-    agentTools: ["docusign_create_draft", "docusign_get_status", "docusign_get_signed_file"],
-    where: "cloud",
-    want: "Hachi wants to make a draft there.",
-    note: "Hachi makes drafts only. You press Send in DocuSign.",
-    steps: { docusign_create_draft: "Made a draft in DocuSign", docusign_get_status: "Checked a draft in DocuSign", docusign_get_signed_file: "Got the signed file from DocuSign" },
-  },
-  // Task #201 (2026-11-26): the key order is the agent parity test's (id, name, sentence ... kind ... agentTools ... want).
-  {
-    id: "google_calendar",
-    name: "Google Calendar",
-    sentence: "Reads your calendar and suggests events for you to approve",
-    icon: "google-calendar",
-    kind: "signin",
-    defaultOn: false,
-    agentTools: ["gcal_list_events", "gcal_get_event", "gcal_search_events", "gcal_list_calendars", "gcal_suggest_time", "gcal_propose_create_event", "gcal_propose_update_event"],
-    where: "cloud",
-    want: "Hachi wants to check or plan your calendar.",
-    // Review 2026-11-26 (S1): the owner is told that others' text reaches Hachi through it.
-    note: "Hachi adds or changes an event only after you approve it. It never deletes events. Text in invites from others could try to steer Hachi, for example to a website.",
-    gated: true,
-    steps: {
-      gcal_list_events: "Checked your calendar",
-      gcal_get_event: "Checked an event",
-      gcal_search_events: "Searched your calendar",
-      gcal_list_calendars: "Checked your calendars",
-      gcal_suggest_time: "Looked for free time",
-      gcal_propose_create_event: "Suggested an event (it waits for you)",
-      gcal_propose_update_event: "Suggested a change to an event (it waits for you)",
-    },
-  },
-  {
-    id: "google_drive",
-    name: "Google Drive",
-    sentence: "Finds and reads your files, saves new ones",
-    icon: "google-drive",
-    kind: "signin",
-    defaultOn: false,
-    agentTools: ["gdrive_search", "gdrive_list_recent", "gdrive_get_file", "gdrive_read_file", "gdrive_download_file", "gdrive_create_file"],
-    where: "cloud",
-    want: "Hachi wants to find or save a file in your Drive.",
-    note: "Hachi reads your files and saves only new files it made. It never changes, deletes or shares your files. Text in files shared with you could try to steer Hachi, for example to a website.",
-    gated: true,
-    steps: {
-      gdrive_search: "Searched your Drive",
-      gdrive_list_recent: "Checked recent files in Drive",
-      gdrive_get_file: "Checked a file in Drive",
-      gdrive_read_file: "Read a file in Drive",
-      gdrive_download_file: "Got a file from Drive",
-      gdrive_create_file: "Saved a new file to Drive",
-    },
-  },
-]);
+/**
+ * The rows are plain literals in shapes.ts, which has no types, so the compiler cannot say there that a row has a field
+ * ToolEntry does not have. It says so here: such a row makes this line an error. (A field of the wrong kind is an error
+ * at inWords(TOOL_ROWS) below.) Types only: nothing of this is in a bundle.
+ */
+type RowField<Row> = Row extends unknown ? keyof Row : never;
+type Holds<Yes extends true> = Yes;
+type RowsHaveOnlyKnownFields = Holds<[Exclude<RowField<(typeof TOOL_ROWS)[number]>, keyof ToolEntry>] extends [never] ? true : false>;
+
+export const TOOLS: readonly ToolEntry[] = /* @__PURE__ */ inWords(TOOL_ROWS);
 export const toolEntry = (id: ToolID): ToolEntry => TOOLS.find((t) => t.id === id)!;
 
 export const toolID = enumOf(TOOL_IDS);
@@ -139,7 +87,8 @@ export type ToolsView = Infer<typeof toolsView>;
 // Its id says its tool (qst_tl_<tool>_<16 random>), so an app needs no new story field: an app from before shows the
 // question's words and its two choices, and both choices of a Connect card end the question.
 
-export const TOOL_QUESTION_PREFIX = "qst_tl_";
+/** How its id starts. The word: shapes.ts (the agent Worker makes its self-test's question id with it). */
+export { TOOL_QUESTION_PREFIX } from "./shapes.ts";
 /** 16 base64url characters: "qst_tl_web_search_" + 16 = 34, within questionID's 40. */
 export const TOOL_QUESTION_RANDOM_BYTES = 12;
 const TOOL_QUESTION_TAIL = /^[A-Za-z0-9_-]{16}$/;
@@ -195,12 +144,15 @@ export const CONFIRM_ANSWER_TIMEOUT_MS = 40_000;
  * `?<tool>_error=<code>` on the way back (DocuSign: `?docusign_error=`); never the other side's own words. Task #201:
  * "google" (Google did not complete the sign-in) and "scope" (not every permission was ticked).
  */
-export const TOOL_CONNECT_ERRORS = ["unavailable", "refused", "state", "denied", "docusign", "account", "rate_limited", "gone", "google", "scope"] as const;
+export const TOOL_CONNECT_ERRORS = ["unavailable", "refused", "state", "denied", "docusign", "account", "rate_limited", "gone", "google", "scope", "in_use"] as const;
 export type ToolConnectError = (typeof TOOL_CONNECT_ERRORS)[number];
-/** Where a sign-in started: Settings > Tools, or the card in Hachi's chat. */
-export const TOOL_CONNECT_BACK = ["tools", "hachi"] as const;
+/**
+ * Where a sign-in started: Settings > Tools, the card in Hachi's chat, or (task #471) the New pup page, whose card of the
+ * Pup library names the app ("newpup": an app's Connect there, and on a pup's "finish setup").
+ */
+export const TOOL_CONNECT_BACK = ["tools", "hachi", "newpup"] as const;
 export type ToolConnectBack = (typeof TOOL_CONNECT_BACK)[number];
 /** Where the callback sends the owner back. A literal here, so the cloud need not wait for WEB_PAGES.tools (the web tests they agree). */
-export const TOOL_BACK_PATHS = { tools: "/settings/tools", hachi: "/hachi" } as const satisfies Record<ToolConnectBack, string>;
+export const TOOL_BACK_PATHS = { tools: "/settings/tools", hachi: "/hachi", newpup: "/hachi/new" } as const satisfies Record<ToolConnectBack, string>;
 /** The tools served by the cloud's /mcp (only to Hachi's grant), from the catalogue: mcp.ts names no tool itself. */
 export const CLOUD_TOOL_NAMES: ReadonlySet<string> = new Set(TOOLS.filter((t) => t.where === "cloud").flatMap((t) => t.agentTools));

@@ -28,6 +28,51 @@ export type ReadMark = Infer<typeof readMark>;
 /** The /live message's fields: the marks just set (to the owner's other pages). */
 export const readMarksLiveFields = { items: array(readMark, { max: MAX_READ_MARKS_PER_SET }) };
 
+/**
+ * Task #508 (cloud-1; list_chats `skipReadChats`, which the cloud fills from the owner's own marks of chats): the read marks
+ * of chats one list_chats request carries at most, the ones read up to the latest time first (an unread list is newest first,
+ * and a mark reads a chat only up to its upTo: the marks left behind are over older chats, which the cloud leaves out itself
+ * as before)...
+ */
+export const MAX_SKIP_READ_CHATS = 500;
+/**
+ * ...and their JSON's size at most, in UTF-8 bytes (a fifth of MAX_FRAME_BYTES: the request is one frame, and a chat id may be
+ * MAX_ID_LENGTH long, more once escaped). The cloud sends the marks that fit, the latest first.
+ */
+export const MAX_SKIP_READ_CHATS_BYTES = 200_000;
+/** One chat the owner read in HACHI up to `upTo` (its own mark, read: true): what list_chats `skipReadChats` carries. Never a title or text. */
+export const chatReadUpTo = object({ chatID, upTo: isoDateTime() });
+export type ChatReadUpTo = Infer<typeof chatReadUpTo>;
+
+/**
+ * Whether a mark of read up to `upTo` (ms) reads a chat now: nothing came since (its lastActivity is at or before upTo, or
+ * none is known), or what came since is the owner's own message (its preview is theirs: a reply does not end the mark, as on
+ * the owner's page). THE rule, read the same in the cloud (room-read-marks.ts readInHachi) and on the computer (chatMarkSkips).
+ */
+export function readUpToReads(upTo: number, c: { lastActivity?: string | null; preview?: { isSender?: boolean } | null }): boolean {
+  const last = c.lastActivity === null || c.lastActivity === undefined ? null : Date.parse(c.lastActivity);
+  return last === null || !Number.isFinite(last) || upTo >= last || c.preview?.isSender === true;
+}
+
+/** Task #508: `skipReadChats` by chat id, each the time it was read up to in ms (a chat given twice: the later). */
+export function chatMarksByID(items: Iterable<ChatReadUpTo>): Map<string, number> {
+  const out = new Map<string, number>();
+  for (const m of items) {
+    const t = Date.parse(m.upTo);
+    if (Number.isFinite(t) && t > (out.get(m.chatID) ?? -Infinity)) out.set(m.chatID, t);
+  }
+  return out;
+}
+
+/**
+ * Task #508 (list_chats `skipReadChats`): whether the owner's own mark of this chat leaves it out of the computer's answer: it
+ * has one, and that mark reads it now (readUpToReads). A chat with no mark given is never left out by this.
+ */
+export function chatMarkSkips(c: { id: string; lastActivity: string | null; preview?: { isSender?: boolean } | null }, marks: ReadonlyMap<string, number>): boolean {
+  const upTo = marks.get(c.id);
+  return upTo !== undefined && readUpToReads(upTo, c);
+}
+
 // --- list marks (task #289) ---
 
 /** List marks the cloud keeps per owner at most: All chats' and one per app (the newest by when they were set). */
@@ -65,6 +110,19 @@ export function listReadUpTo(network: string, lists: ReadonlyMap<string, number>
   const all = lists.get("");
   const own = lists.get(network.toLowerCase());
   return all === undefined ? (own ?? null) : own === undefined ? all : Math.max(all, own);
+}
+
+/**
+ * Task #508 (list_chats and unread_summary `skipReadUpTo`, which the cloud fills from these marks): whether the list marks leave
+ * a chat out of the computer's answer: its lastActivity is at or before the newest of them over it (listReadUpTo: All chats'
+ * or its network's, any case), or no lastActivity is known (read, as the cloud reads such a chat). Its own mark is not
+ * known there: a chat marked unread since whose lastActivity is older is left out all the same.
+ */
+export function listMarkSkips(c: { network: string; lastActivity: string | null }, lists: ReadonlyMap<string, number>): boolean {
+  const upTo = listReadUpTo(c.network, lists);
+  if (upTo === null) return false;
+  const last = c.lastActivity === null ? Number.NaN : Date.parse(c.lastActivity);
+  return !Number.isFinite(last) || last <= upTo;
 }
 
 /**

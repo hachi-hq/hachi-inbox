@@ -42,8 +42,12 @@ export const PLAN_OWN_SORTING_KEY: Record<Plan, boolean> = { free: false, plus: 
 export const PLAN_CHAT_APPS: Record<Plan, number | null> = { free: null, plus: null, pro: null, max: null };
 /** Agents of the owner's own (Raft agents, Grok Bot, Hermes, any connected over MCP) allowed to read the chats; null: no limit. None since 2026-12-01 (Free's was 1). */
 export const PLAN_OWN_AGENTS: Record<Plan, number | null> = { free: null, plus: null, pro: null, max: null };
-/** Task #123 (2026-11-23, as hachi.im/pricing says): the plans whose accounts may turn on Hachi's own agent. */
-export const PLAN_HACHI_AGENT: Record<Plan, boolean> = { free: false, plus: false, pro: true, max: true };
+/**
+ * Task #123 (2026-11-23): the plans whose accounts may turn on Hachi's own agent. HAC-207 (founder 2026-12-17): none;
+ * Hachi's agent is Enterprise-only, which is not a plan (enterprise.ts; the cloud's hachiAgentOpen takes it apart from the
+ * plan, as effectivePlan says Max while Enterprise counts). The pages read /api/me's hachiAgent, never this alone.
+ */
+export const PLAN_HACHI_AGENT: Record<Plan, boolean> = { free: false, plus: false, pro: false, max: false };
 
 /** What a refusal at a plan's limit says (an error's message: NOT_ALLOWED). */
 export function planLimitWords(kind: "apps" | "agents", plan: Plan, limit: number): string {

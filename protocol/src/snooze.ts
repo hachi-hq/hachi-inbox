@@ -4,10 +4,11 @@
 // network, Gmail too.
 import { isoDateTime, object, optional, parse, type Infer } from "./schema.ts";
 import { chatID, chatSummary } from "./model.ts";
+import { MAX_SNOOZE_MS } from "./limits.ts";
 import { m } from "./i18n/snooze.ts";
 
-/** A snooze ends at most this far ahead. */
-export const MAX_SNOOZE_MS = 7 * 24 * 3600_000;
+/** A snooze ends at most this far ahead (7 days): limits.ts. */
+export { MAX_SNOOZE_MS } from "./limits.ts";
 /** ...and at least this far ahead. */
 export const MIN_SNOOZE_MS = 60_000;
 /** Accepted beyond MAX_SNOOZE_MS: the browser computes "In 7 days" with its own clock. */
@@ -42,6 +43,6 @@ export function snoozeUntilProblem(until: unknown, now: number): string | null {
   const at = Date.parse(until as string);
   if (!Number.isFinite(at)) return m.notValidTime;
   if (at - now < MIN_SNOOZE_MS) return m.tooSoon;
-  if (at - now > MAX_SNOOZE_MS + SNOOZE_CLOCK_SLACK_MS) return m.tooLong;
+  if (at - now > MAX_SNOOZE_MS + SNOOZE_CLOCK_SLACK_MS) return m.tooLong();
   return null;
 }

@@ -1,9 +1,9 @@
-// The request store (file drafts.json): the owner's instructions for agents stay on this computer,
-// never in the cloud (protocol drafts.ts, delegations.ts). For "ask an agent to draft a reply" it
-// keeps the instruction and the agent's draft (drq_ ids); for "delegate to an agent as a Raft task"
-// the instruction only (dlg_ ids, since "delegations.v1"). The cloud keeps only the requests'
-// metadata and asks for the texts with the cloud-only draft_store_* actions when the owner's page or
-// the agent that was asked needs them. One JSON file, mode 0600 in a 0700 directory, written
+// The request store (file drafts.json) (protocol drafts.ts, delegations.ts). For "ask an agent to
+// draft a reply" it keeps a copy of the instruction and the agent's draft (drq_ ids), which the cloud
+// keeps sealed too and reads from its own copy; this one makes the Gmail Drafts mirror and holds the
+// draft's file. For "delegate to an agent as a Raft task" it keeps the instruction, which stays on this
+// computer only (dlg_ ids, since "delegations.v1"): the cloud keeps that request's metadata and asks
+// for it with the cloud-only draft_store_* actions when the owner's page or the agent needs it. One JSON file, mode 0600 in a 0700 directory, written
 // atomically on every change; bounded in count and size; a request is forgotten when the cloud says
 // it was handled, or DRAFT_KEEP_MS (7 days) after it was made, whatever happened.
 import { readFileSync } from "node:fs";
@@ -170,6 +170,10 @@ export class DraftStore {
     return out;
   }
 
+  requestsWhere(matches: (chatID: string) => boolean): string[] {
+    return [...this.entries.values()].filter((e) => matches(e.chatID)).map((e) => e.requestId);
+  }
+
   /** The uploads these requests carry (to forget them with the requests). */
   attachmentsOf(ids: readonly string[]): string[] {
     const out: string[] = [];
@@ -216,10 +220,25 @@ export class DraftStore {
   }
 
   /** Forget requests; how many were here. */
-  delete(ids: readonly string[]): number {
+  delete(ids: readonly string[], retainOnFailure?: (chatID: string) => boolean): number {
+    const retry: Entry[] = [];
     let n = 0;
-    for (const id of new Set(ids)) if (this.entries.delete(id)) n++;
-    if (n || this.purge()) this.save();
+    for (const id of new Set(ids)) {
+      const entry = this.entries.get(id);
+      if (!entry) continue;
+      if (retainOnFailure?.(entry.chatID)) retry.push(entry);
+      this.entries.delete(id);
+      n++;
+    }
+    if (n || this.purge()) {
+      try {
+        this.save();
+      } catch (e) {
+        // A pending mailbox purge needs the same request IDs to retry its disk write.
+        for (const entry of retry) this.entries.set(entry.requestId, entry);
+        throw e;
+      }
+    }
     return n;
   }
 }

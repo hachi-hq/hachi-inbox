@@ -64,15 +64,21 @@ func (a *API) chatPage(w http.ResponseWriter, r *http.Request, search bool) erro
 		return err
 	}
 	q.PinnedOnly = pinned != nil && *pinned
+	// inbox and unreadOnly are Beeper's on /v1/chats/search only; hachi-bridged takes them on /v1/chats too (task #508),
+	// whose chats carry their preview (search's do not): the connector's unread summary asks for
+	// inbox=primary&unreadOnly=true and gets the main inbox's unread chats alone, paged, instead of reading every chat
+	// for them (which, past its scan's pages or time, left out the older ones). Each means here what it means on search,
+	// and what the chats show: unreadOnly is unreadCount > 0 or isMarkedUnread, primary is neither isArchived nor
+	// isLowPriority. An older hachi-bridged ignores both on /v1/chats: the connector filters its scan as before.
+	if q.Inbox, err = qEnum(r, "inbox", "primary", "low-priority", "archive"); err != nil {
+		return err
+	}
+	unread, err := qBool(r, "unreadOnly")
+	if err != nil {
+		return err
+	}
+	q.UnreadOnly = unread != nil && *unread
 	if search {
-		if q.Inbox, err = qEnum(r, "inbox", "primary", "low-priority", "archive"); err != nil {
-			return err
-		}
-		unread, err := qBool(r, "unreadOnly")
-		if err != nil {
-			return err
-		}
-		q.UnreadOnly = unread != nil && *unread
 		typ, err := qEnum(r, "type", "single", "group", "any")
 		if err != nil {
 			return err

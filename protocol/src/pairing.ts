@@ -8,7 +8,7 @@
 //               On approval it receives deviceID + deviceToken once; the cloud stores only hashToken(deviceToken).
 import { boolean, discriminated, enumOf, httpUrl, integer, isoDateTime, literal, nullable, object, optional, refine, string, type Infer } from "./schema.ts";
 import { ownId, versionString } from "./model.ts";
-import { PAIRING_CODE_TTL_SECONDS } from "./limits.ts";
+import { MAX_DEVICE_NAME_LENGTH, PAIRING_CODE_TTL_SECONDS } from "./limits.ts";
 import { makeError, type ErrorBody } from "./errors.ts";
 import { accountEmail } from "./account.ts";
 import { m } from "./i18n/pairing.ts";
@@ -109,7 +109,7 @@ export const deviceKind = enumOf(DEVICE_KINDS);
 export const PAIRABLE_KINDS = ["self-hosted", "mac"] as const;
 export type PairableKind = (typeof PAIRABLE_KINDS)[number];
 
-const deviceName = string({ min: 1, max: 64 });
+const deviceName = string({ min: 1, max: MAX_DEVICE_NAME_LENGTH });
 const platform = object({ os: string({ min: 1, max: 32 }), arch: string({ min: 1, max: 32 }) });
 const userCode = string({ min: 9, max: 9, pattern: USER_CODE_RE, format: "user-code" });
 const deviceCode = string({ min: 43, max: 43, pattern: DEVICE_CODE_RE, format: "device-code" });
@@ -219,8 +219,6 @@ export function pairLookupFailure(): ErrorBody {
 /** Failed lookups/confirms allowed per session, per Raft user and per IP within the window. */
 export const PAIR_MAX_FAILED_ATTEMPTS = 5;
 export const PAIR_ATTEMPT_WINDOW_MS = 10 * 60_000;
-/** A pending code is invalidated after this many refused confirms (e.g. by someone who may not bind). */
-export const PAIR_CODE_MAX_FAILED_CONFIRMS = 3;
 /** /pair/start calls per window: per full address and per IPv6 /64 (one subscriber). */
 export const PAIR_START_MAX_PER_IP = 10;
 /** /pair/start calls per window per wider network: IPv6 /48 or IPv4 /24. */
@@ -340,13 +338,6 @@ export class PairingGuard {
 
   recordFailure(w: { sessionID: string; sub: string; ip: string }): void {
     for (const k of PairingGuard.keys(w)) this.add(k);
-  }
-
-  /** Count a refused confirm against a pending code; true when the code must now be invalidated. */
-  recordRefusedConfirm(userCode: string): boolean {
-    const k = `c:${userCode}`;
-    this.add(k);
-    return this.recent(k, PAIRING_CODE_TTL_SECONDS * 1000).length >= PAIR_CODE_MAX_FAILED_CONFIRMS;
   }
 
   /** May this IP start a pairing, given how many codes are pending in total? Records the start when true. */

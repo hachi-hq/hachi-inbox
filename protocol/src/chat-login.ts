@@ -8,6 +8,7 @@
 // secrets too. None of it is logged.
 import { array, boolean, discriminated, enumOf, integer, literal, object, optional, record, string, text, type Infer } from "./schema.ts";
 import { ACCOUNT_STATUSES, accountID } from "./model.ts";
+import { SIGNIN_EXTRACT_JS_MAX, SIGNIN_STEP_IMAGE_MAX } from "./limits.ts";
 
 /**
  * The chat apps J-Inbox offers, in the order Settings > Chats lists them. Nothing else is ever
@@ -267,7 +268,7 @@ export const signinRequest = object({
   /** optional: the bridge can do without it (Instagram's rur, shbid...); the sheet finishes once the others have values. */
   fields: array(object({ id: loginFieldID, name: string({ min: 1, max: 256 }), type: enumOf(SIGNIN_FIELD_TYPES), optional: optional(literal(true)) }), { min: 1, max: 32 }),
   /** The bridge's helper script, run in the site's page as is; its answer may hold some of the fields. */
-  extractJS: optional(string({ min: 1, max: 20_000 })),
+  extractJS: optional(string({ min: 1, max: SIGNIN_EXTRACT_JS_MAX })),
 });
 export type SigninRequest = Infer<typeof signinRequest>;
 
@@ -340,7 +341,7 @@ export const chatLoginStep = discriminated("kind", {
     /** The QR code's text or the code. A sign-in secret: shown, never kept. */
     data: optional(string({ min: 1, max: 4096 })),
     /** emoji: the picture, base64 (PNG, JPEG, GIF or WebP), with its type. */
-    image: optional(string({ min: 1, max: 350_000, pattern: /^[A-Za-z0-9+/]+={0,2}$/ })),
+    image: optional(string({ min: 1, max: SIGNIN_STEP_IMAGE_MAX, pattern: /^[A-Za-z0-9+/]+={0,2}$/ })),
     imageType: optional(enumOf(["image/png", "image/jpeg", "image/gif", "image/webp"] as const)),
     instructions: optional(text({ min: 1, max: 1000 })),
   }),
@@ -350,7 +351,7 @@ export const chatLoginStep = discriminated("kind", {
     fields: array(chatLoginField, { min: 1, max: MAX_LOGIN_FIELDS }),
     instructions: optional(text({ min: 1, max: 1000 })),
     /** A picture that goes with the form (a captcha to read), base64 (PNG, JPEG, GIF or WebP), with its type. */
-    image: optional(string({ min: 1, max: 350_000, pattern: /^[A-Za-z0-9+/]+={0,2}$/ })),
+    image: optional(string({ min: 1, max: SIGNIN_STEP_IMAGE_MAX, pattern: /^[A-Za-z0-9+/]+={0,2}$/ })),
     imageType: optional(enumOf(["image/png", "image/jpeg", "image/gif", "image/webp"] as const)),
   }),
   /**

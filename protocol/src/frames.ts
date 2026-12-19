@@ -62,10 +62,7 @@ const JSON_LIMITS = { maxDepth: 32, maxKeys: 50_000 };
  * "viewers.v1" (added 2026-10-31): it takes the cloud's `viewers` frame (how many browser /live
  * sockets are open) and polls Gmail faster while one is.
  * "list-source.v1" (added 2026-10-31): list_chats takes `source` (beeper or gmail, first page only).
- * "todo.v1" (added 2026-11-04; retired 2026-11-19, HAC-63, RETIRED_CAPABILITIES): it kept the owner's To do state
- * (ChatSummary.todo; list_chats and unread_summary `todo`; set_todo; `chat` events' `todo`).
  * "email-html.v1" (added 2026-11-04): it answers get_email_html, so the owner's page can show an email's HTML.
- * "older-unread.v1" (added 2026-11-05; retired 2026-11-19, HAC-63): it answered get_older_unread and add_older_unread: what To do's first run left out, and bringing it in.
  * "chat-login.v1" (added 2026-11-05): it lists J-Inbox's chat apps and connects, reconnects them through Beeper's own sign-in
  * (chat_apps, chat_login_start, chat_login_poll, chat_login_submit, chat_login_cancel), and status leaves out Beeper's own
  * account and its network.
@@ -102,19 +99,61 @@ const JSON_LIMITS = { maxDepth: 32, maxKeys: 50_000 };
  * drafts into Gmail's Drafts (draft_store_set_text; draft_store_delete deletes the mirror), and draft_store_get takes `mail`.
  * "gmail-compose.v1" (task #356): send_message, compose_email and forward_email take bcc and attachmentIds (several files),
  * send_message takes to and cc (a Gmail reply's own recipients), and it answers mail_recipients (recipient suggestions).
+ * "mail-signature.v1" (task #507): it puts the owner's Gmail signature under every email it sends from that account, and
+ * answers mail_signature (the signature as text, for the page to show before a send). The page asks only a computer that says it.
+ * "read-up-to.v1" (task #508): list_chats and unread_summary take skipReadUpTo (actions.ts, a cloudParam: the owner's list
+ * marks, read-marks.ts), and it leaves out the chats a Mark all read in HACHI already made read (Gmail is asked with after:,
+ * so the older threads are never listed). The cloud sends skipReadUpTo only to a computer that says it: an older one refuses
+ * the unknown param (BAD_PARAMS). A connector leaves it out of a hello to a cloud that takes only HELLO_CAPABILITIES_BEFORE.
+ * "read-up-to.v2" (task #508, HAC-231): all "read-up-to.v1" says, and list_chats takes pageLimit
+ * (actions.ts, a cloudParam: a page of up to MAX_WALK_PAGE_LIMIT chats the cloud asks for itself). It takes v1's place in the
+ * hello, so the hello says no more than before; the cloud still takes v1 (READ_UP_TO_V1) from an older computer, and asks it
+ * pages of MAX_PAGE_LIMIT as before.
+ * "read-up-to.v3" (task #508, cloud-1; CAPABILITIES.readUpTo now): all "read-up-to.v2" says, and list_chats takes skipReadChats
+ * (actions.ts, a cloudParam: the owner's own read marks of chats, read-marks.ts chatReadUpTo), and leaves out the chats they
+ * read while it builds the page (Gmail and the chat apps; an Outlook mailbox lists as before), so the cloud need not ask for
+ * more pages to fill an agent's unread list. It takes v2's place in the hello (a new name beside it would be a 33rd for a
+ * hosted inbox, which a cloud from before refuses: HELLO_CAPABILITIES_BEFORE); the cloud still takes v2 (READ_UP_TO_V2) and v1
+ * from an older computer, and asks it as before.
+ * "outlook.v1" (HAC-152) enables direct primary mailboxes. "outlook-inventory.v1" answers the Worker's complete
+ * directory check. "outlook-draft-key.v1" accepts the editor's creation key. "upload-release.v1" checks a single
+ * upload's approvalId before deletion, including after a lost hold response.
  * "chat-login-mac-window.v1" (task #414): a cloud-like inbox (`j-inbox hosted run`) that opens a website sign-in in a window
  * on the Mac it runs on, as a Mac's connector always did: chat_login_start with macWindow true then answers a `browser` step,
  * and the site's values go from that window to the bridge, on the Mac's own network. Only the self-hosted Mac app says it
  * (hosting/mac, which brings the window); never Hachi's cloud, Linux or Docker. A Mac's own connector (`j-inbox run`) has
  * the window without saying it (the page gives it macWindow already).
+ * "outlook-unread-list.v1" (task #508): an Outlook mailbox's unread list (list_chats {inbox: "primary", unreadOnly: true}, no
+ * folder) in the cloud's walk (its pages, with pageLimit) ends: it is the chats unread_summary counts, read from what the computer
+ * has synced (no Microsoft Graph page), newest first, and says hasMore false at its end. Everyone else's (no pageLimit: the
+ * owner's, triage's, an agent's own) pages Graph as before. The cloud lists unread first (room.ts relayInner walkFirst) on a computer with
+ * an Outlook mailbox only when it says this (room-read-marks.ts unreadListEnds). Said with "outlook.v1"; a connector leaves
+ * it out first of a hello to a cloud that takes only HELLO_CAPABILITIES_BEFORE, which never reads it.
  */
-export const CAPABILITIES = { media: "media.v1", gmail: "gmail.v1", drafts: "drafts.v1", delegations: "delegations.v1", attachments: "attachments.v1", viewers: "viewers.v1", listSource: "list-source.v1", uploadRead: "upload-read.v1", emailHtml: "email-html.v1", todo: "todo.v1", olderUnread: "older-unread.v1", chatLogin: "chat-login.v1", chatLoginWebsite: "chat-login-website.v1", chatLoginRequest: "chat-login-request.v1", sync: "sync.v1", mediaLanes: "media-lanes.v1", mediaResolve: "media-resolve.v1", reelStream: "reel-stream.v1", pin: "pin.v1", uploadHold: "upload-hold.v1", draftRecipientPreview: "draft-recipient-preview.v1", emailForward: "email-forward.v1", typing: "typing.v1", gmailFolders: "gmail-folders.v1", gmailUnsubscribe: "gmail-unsubscribe.v1", gmailDrafts: "gmail-drafts.v1", gmailCompose: "gmail-compose.v1", chatLoginMacWindow: "chat-login-mac-window.v1" } as const;
+export const CAPABILITIES = { media: "media.v1", gmail: "gmail.v1", outlook: "outlook.v1", outlookInventory: "outlook-inventory.v1", outlookDraftKey: "outlook-draft-key.v1", drafts: "drafts.v1", delegations: "delegations.v1", attachments: "attachments.v1", viewers: "viewers.v1", listSource: "list-source.v1", uploadRead: "upload-read.v1", emailHtml: "email-html.v1", chatLogin: "chat-login.v1", chatLoginWebsite: "chat-login-website.v1", chatLoginRequest: "chat-login-request.v1", sync: "sync.v1", mediaLanes: "media-lanes.v1", mediaResolve: "media-resolve.v1", reelStream: "reel-stream.v1", pin: "pin.v1", uploadHold: "upload-hold.v1", uploadRelease: "upload-release.v1", draftRecipientPreview: "draft-recipient-preview.v1", emailForward: "email-forward.v1", typing: "typing.v1", gmailFolders: "gmail-folders.v1", gmailUnsubscribe: "gmail-unsubscribe.v1", gmailDrafts: "gmail-drafts.v1", gmailCompose: "gmail-compose.v1", mailSignature: "mail-signature.v1", readUpTo: "read-up-to.v3", chatLoginMacWindow: "chat-login-mac-window.v1", outlookUnreadList: "outlook-unread-list.v1" } as const;
 
 /**
- * Capabilities no connector says any more (added 2026-11-19, HAC-63: To do is gone). The names stay in CAPABILITIES (the
- * protocol is additive), so an older connector that says them is still understood; the cloud acts as if it did not.
+ * Task #508 (HAC-231): what a computer from before "read-up-to.v2" says: it takes skipReadUpTo, not pageLimit. The cloud
+ * reads it as v2 without the bigger pages.
  */
-export const RETIRED_CAPABILITIES: ReadonlySet<string> = new Set([CAPABILITIES.todo, CAPABILITIES.olderUnread]);
+export const READ_UP_TO_V1 = "read-up-to.v1";
+/**
+ * Task #508 (cloud-1): what a computer from before "read-up-to.v3" says: it takes skipReadUpTo and pageLimit, not
+ * skipReadChats. The cloud reads it as v3 without the chats' own marks (it leaves those chats out itself, as before).
+ */
+export const READ_UP_TO_V2 = "read-up-to.v2";
+
+/** hello.capabilities' most (task #508: was 32, which every capability and BRIDGED_CAPABILITY together had reached). */
+export const MAX_HELLO_CAPABILITIES = 64;
+/**
+ * Task #508: what a cloud from before takes in hello.capabilities at most; it refuses a hello with more as an invalid frame
+ * (closes with CLOSE_CODES.BAD_FRAME, "Invalid frame.", before any welcome; a connector takes a 4400 there with no reason, which
+ * something on the way dropped, as that too). A connector says everything (up to
+ * MAX_HELLO_CAPABILITIES), and to a cloud that refused that, at most this many, leaving out first what the cloud does without
+ * as before (connector cloud-link.ts HELLO_LEAVE_OUT: "outlook-unread-list.v1", then "read-up-to.v3"), until a connection
+ * welcomed with it ends: then everything again.
+ */
+export const HELLO_CAPABILITIES_BEFORE = 32;
 
 /**
  * In hello.capabilities beside CAPABILITIES (added 2026-11-11), not one of them: the connector's chats go
@@ -133,8 +172,8 @@ export const helloFrame = object({
   platform: object({ os: string({ min: 1, max: 32 }), arch: string({ min: 1, max: 32 }) }),
   /** Connected network display names, e.g. ["WhatsApp","iMessage"]. */
   networks: array(networkName, { max: 50 }),
-  /** Optional feature flags for additive evolution, e.g. "media.v1". */
-  capabilities: optional(array(string({ min: 1, max: 64, pattern: /^[a-z0-9._-]+$/ }), { max: 32 })),
+  /** Optional feature flags for additive evolution, e.g. "media.v1". At most MAX_HELLO_CAPABILITIES (a cloud from before: 32). */
+  capabilities: optional(array(string({ min: 1, max: 64, pattern: /^[a-z0-9._-]+$/ }), { max: MAX_HELLO_CAPABILITIES })),
 });
 
 export const resFrame = refine(
@@ -261,6 +300,8 @@ export const reqFrame = object({
   caller: optional(object({ type: enumOf(["human", "agent"] as const), name: optional(string({ min: 1, max: 200 })) })),
   /** Optional ("sync.v1", added 2026-11-06): the page's id for this request; the changes it causes carry it (sync.ts). */
   opId: optional(syncOpId),
+  /** Only to outlook.v1. Binds a human approval to the resolved account, original and recipients. */
+  outlookVersion: optional(string({ min: 32, max: 32, pattern: /^[0-9a-f]{32}$/ })),
 });
 
 /** The cloud no longer needs the answer (caller gone or timed out). */

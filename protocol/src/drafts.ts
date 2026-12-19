@@ -1,8 +1,9 @@
 // "Ask an agent to draft a reply": the owner asks one of the Raft server's agents (picked in
-// Settings > Agents) to draft a reply in a chat. The cloud room keeps only the request's metadata
-// (its id, the chat id sealed, the target agent's id, the status and times); the owner's
-// instruction and the agent's draft text live on the owner's computer (the connector's draft
-// store) and only pass through the cloud. The agent is told through a Raft agent event that says
+// Settings > Agents) to draft a reply in a chat. The cloud room keeps the request's metadata
+// (its id, the chat id sealed, the target agent's id, the status and times) and, sealed under its
+// own keyring, the owner's instruction and the agent's draft text until the request ends; the
+// connector's draft store on the owner's computer keeps a copy (for the Gmail Drafts mirror and
+// the draft's file). The agent is told through a Raft agent event that says
 // nothing but the request id (draftEventSummary, draftEventPayload); it fetches the request with
 // get_draft_request, reads the chat with read_chat and hands its text back with submit_draft. A
 // draft is never sent by anyone but the owner, and never written into Beeper or Gmail. How an
@@ -11,7 +12,9 @@
 // HAC-148 (task #417): the agent is also told at once in one Raft event (draftOutcomeEventSummary): who, where, never a text.
 import { array, boolean, enumOf, httpUrl, integer, isoDateTime, literal, nullable, object, optional, parse, string, text, type Infer } from "./schema.ts";
 import { errorBody } from "./error-schema.ts";
-import { MAX_NAME_LENGTH, MAX_SEND_TEXT_LENGTH, MAX_TITLE_LENGTH } from "./limits.ts";
+import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, MAX_DRAFT_FINAL_LENGTH, MAX_NAME_LENGTH, MAX_SEND_TEXT_LENGTH, MAX_TITLE_LENGTH } from "./limits.ts";
+import { ASK_ID_RE, DRAFT_OUTCOMES } from "./shapes.ts";
+import { ASK_EVENT_OUTCOMES } from "./shapes-made.ts";
 import { chatID } from "./model.ts";
 import { sanitizeLine } from "./textutil.ts";
 import { uploadInfo } from "./uploads.ts";
@@ -30,19 +33,17 @@ export const MAX_DRAFT_AGENTS = 100;
 export const MAX_RAFT_AGENTS = 200;
 /** Requests read from the connector's draft store at once (keeps one answer well under a frame). */
 export const MAX_DRAFT_READ = 10;
-/** The connector forgets a request's instruction and draft this long after it was asked, whatever happened. */
+/** The connector forgets its copy of a request's instruction and draft this long after it was asked, whatever happened. */
 export const DRAFT_KEEP_MS = 7 * 24 * 3600_000;
 /** Per agent per minute (the cloud's caps on the agent actions). */
 export const DRAFT_GET_PER_MINUTE = 30;
 export const DRAFT_SUBMIT_PER_MINUTE = 10;
 /** Raft's agent-event limits (POST /api/oauth/agent-events). */
 export const RAFT_EVENT_SUMMARY_MAX = 500;
-/** A queued Raft event lives this long (the request's deadline). */
-export const DRAFT_EVENT_TTL_SECONDS = DRAFT_DEADLINE_MS / 1000;
 
 /**
  * pending: asked, waiting for the agent. drafted: the draft is here. sent / discarded / cancelled:
- * handled by the owner (nothing is kept on the computer any more). expired: no draft within the
+ * handled by the owner (its words are kept nowhere any more). expired: no draft within the
  * deadline. failed: the agent could not be reached (Raft refused).
  */
 export const DRAFT_STATUSES = ["pending", "drafted", "sent", "discarded", "expired", "cancelled", "failed"] as const;
@@ -64,7 +65,14 @@ export type DraftDelivery = (typeof DRAFT_DELIVERIES)[number];
 /** A Raft agent id (the agent's `sub`). */
 export const raftAgentID = string({ min: 1, max: 128, pattern: /^[A-Za-z0-9_.:-]+$/, format: "raft-agent-id" });
 /** A draft request id, minted by the cloud. */
-export const draftRequestID = string({ min: 8, max: 64, pattern: /^drq_[A-Za-z0-9_-]+$/, format: "draft-request-id" });
+export const draftRequestID = string({ min: AGENT_REQUEST_ID_MIN, max: AGENT_REQUEST_ID_MAX, pattern: /^drq_[A-Za-z0-9_-]+$/, format: "draft-request-id" });
+/** An ask's id as a pattern (shapes.ts); its lengths are a request's (limits.ts). */
+export { ASK_ID_RE } from "./shapes.ts";
+/**
+ * An ask's id (send-card.ts): an agent's written draft keeps its request id (drq_), an agent's approval request its own
+ * (apr_). As long as any request's id (shapes-fn.ts isAskID tests the same outside the schemas).
+ */
+export const askID = string({ min: AGENT_REQUEST_ID_MIN, max: AGENT_REQUEST_ID_MAX, pattern: ASK_ID_RE, format: "ask-id" });
 export const draftInstruction = text({ min: 1, max: MAX_DRAFT_INSTRUCTION_LENGTH });
 export const draftText = text({ min: 1, max: MAX_SEND_TEXT_LENGTH });
 
@@ -84,11 +92,11 @@ export const AGENT_OWN_DRAFT_INSTRUCTION = "(drafted by the agent on its own)";
  * cleared because the owner answered in the chat without it instead (owner_replied: "Clear them when I reply myself"; in
  * their own words, or with another agent's draft or approved message: whatever went out in the owner's name but this draft).
  * Only a draft that carried text counts; a draft replaced by a newer one, taken back by its agent, expired, cancelled or
- * failed is no verdict on the text and is not one.
+ * failed is no verdict on the text and is not one. The list: shapes.ts.
  */
-export const DRAFT_OUTCOMES = ["sent", "sent_edited", "discarded", "owner_replied"] as const;
-/** Task #130 (plan §3.1): the most of the owner's sent text (mark_draft_sent `final`) Hachi's own agent keeps. */
-export const MAX_DRAFT_FINAL_LENGTH = 1000;
+export { DRAFT_OUTCOMES } from "./shapes.ts";
+/** Task #130 (plan §3.1): the most of the owner's sent text (mark_draft_sent `final`) Hachi's own agent keeps: limits.ts. */
+export { MAX_DRAFT_FINAL_LENGTH } from "./limits.ts";
 export type DraftOutcome = (typeof DRAFT_OUTCOMES)[number];
 /** draftHistory.recent counts this many of the agent's latest outcomes, in the whole inbox. */
 export const DRAFT_HISTORY_RECENT = 10;
@@ -122,11 +130,14 @@ export const raftAgent = object({
    */
   pixelAvatar: optional(string({ min: 1, max: 140, pattern: /^(?:random:[A-Za-z0-9_.:-]{1,128}|[a-z]{1,32})$/ })),
   /**
-   * Where the agent lives (since 2026-11-08): grok (Grok Bot), hermes (Hermes Agent), chatgpt, claude or mcp, an
+   * Where the agent lives (since 2026-11-08): grok (Grok Bot), hermes (Hermes Agent) or mcp, an
    * agent connected over remote MCP (mcp-agents.ts MCP_PROVIDERS, id mcp:...), on the owner's list
    * like Raft's; manus (task #397), Manus handed work over its own API. Absent: one of the Raft server's.
+   * Task #508 (2026-12-18): the two kinds taken out (mcp-agents.ts REMOVED_MCP_PROVIDERS) still parse here, and only
+   * here: a list a page or the iPhone app kept from before, or one an older cloud answers during a release, must not
+   * fail to read because of one row. The cloud lists no such agent, and a page drops one it kept (web lib/store.ts).
    */
-  provider: optional(enumOf(["raft", "grok", "hermes", "chatgpt", "claude", "mcp", "hachi", "manus"] as const)),
+  provider: optional(enumOf(["raft", "grok", "hermes", "mcp", "hachi", "manus", "chatgpt", "claude"] as const)),
 });
 export type RaftAgent = Infer<typeof raftAgent>;
 
@@ -163,6 +174,12 @@ export const draftMeta = object({
    * sends `pup: pup.id`. Absent: the agent itself (Hachi Main for Hachi), and when that pup was deleted since.
    */
   pup: optional(pupRef),
+  /**
+   * Task #26: an automatic hand-off for a sender the owner does not know (its helper worked with the restricted tool tier):
+   * the card says "New contact". Only in list_drafts' answer to a client that asked (`withNew: true`); never in a live frame
+   * or any other answer, so a page or iPhone build that parses strictly and never heard of it reads every draft as before.
+   */
+  newContact: optional(literal(true)),
 });
 export type DraftMeta = Infer<typeof draftMeta>;
 
@@ -187,7 +204,7 @@ export type DraftView = Infer<typeof draftView>;
  * delegation request (dlg_, protocol delegations.ts; connectors with "delegations.v1"). The store is
  * one for both: the owner's instruction (and a draft's text) by request id.
  */
-export const storedRequestID = string({ min: 8, max: 64, pattern: /^(?:drq|dlg)_[A-Za-z0-9_-]+$/, format: "stored-request-id" });
+export const storedRequestID = string({ min: AGENT_REQUEST_ID_MIN, max: AGENT_REQUEST_ID_MAX, pattern: /^(?:drq|dlg)_[A-Za-z0-9_-]+$/, format: "stored-request-id" });
 
 /**
  * One request in the connector's request store (draft_store_get). `text` and `attachment` are a draft's only. Task #356
@@ -226,6 +243,23 @@ export function openRequestCommand(service: string | undefined, action: "get_dra
 }
 
 /**
+ * HAC-212 (task #495): the call that opens a request for an agent connected over MCP (list_pending_requests' open for it):
+ * its get_request tool with the id, as JSON arguments.
+ */
+export function mcpOpenRequestCommand(requestId: string): string {
+  return `get_request ${JSON.stringify({ requestId })}`;
+}
+
+/**
+ * HAC-212 (task #495): the line a request's story gets each time Hachi sends an MCP agent's wake again because nobody opened
+ * the request (the cloud's wake-resend.ts; the same line again moves its time, it is never a second line). Its exact text is
+ * the contract the apps read, as "Used skill:" is; an app from before shows it as it is.
+ */
+export const WAKE_NUDGE_LINE = "Hachi nudged it again";
+/** HAC-212: a request with a nudge that is still not opened this long after it was made reads "isn't answering" in the apps. */
+export const WAKE_NUDGE_NOTICE_MS = 6 * 60_000;
+
+/**
  * Text for a Raft event's line: one plain line. HAC-148 (task #417 review): sanitizeLine leaves Unicode's line and
  * paragraph separators (U+2028/9) and invisible formatting (bidi overrides and isolates, zero-width characters, BOM:
  * \p{Cf}, as cleanAgentName drops them); a chat title the other side chose could break the line or turn it around.
@@ -246,12 +280,25 @@ export function ownerLabelForEvent(ownerName: string | null): string {
  * the request id and the outcome, nothing else; externalEventId one per draft (draftOutcomeEventID), so Raft dedupes a retry.
  */
 export const DRAFT_OUTCOME_EVENT_TYPE = "draft_outcome";
-export const draftOutcomeEventPayload = object({ type: literal(DRAFT_OUTCOME_EVENT_TYPE), requestId: draftRequestID, outcome: enumOf(DRAFT_OUTCOMES) });
+/**
+ * How an ask (send-card.ts: an agent's written draft, drq_, or its approval request, apr_) ended, as the event tells its
+ * agent: DRAFT_OUTCOMES (discarded: a person refused it), executed (a request that sends nothing, such as a reaction, was
+ * done), failed (it did not go out, or it is not known whether it did; it waits to be sent again and a later event tells
+ * how it ended), replaced (a newer one in the chat took its place), file_gone (its file is no longer on the owner's
+ * computer). Nothing was sent but with sent, sent_edited and executed. Told once the end can no longer be undone.
+ * DRAFT_OUTCOMES stays as it is: draftHistory counts those, and Hachi's own agent keeps them (its log).
+ * ASK_EVENT_OUTCOMES is made in shapes-made.ts, from DRAFT_OUTCOMES and the four ends only an ask has (shapes.ts
+ * ASK_EVENT_OWN_OUTCOMES).
+ */
+export { ASK_EVENT_OUTCOMES } from "./shapes-made.ts";
+export type AskEventOutcome = (typeof ASK_EVENT_OUTCOMES)[number];
+export const draftOutcomeEventPayload = object({ type: literal(DRAFT_OUTCOME_EVENT_TYPE), requestId: askID, outcome: enumOf(ASK_EVENT_OUTCOMES) });
 export type DraftOutcomeEventPayload = Infer<typeof draftOutcomeEventPayload>;
 /** A queued outcome event lives a day at Raft (an agent asleep that long has newer things to read). */
 export const DRAFT_OUTCOME_EVENT_TTL_SECONDS = 24 * 3600;
-export function draftOutcomeEventID(requestId: string): string {
-  return `${requestId}:outcome`;
+/** One event per end, so Raft drops a retry of it; a failure has its own, since the ask waits on and ends again later. */
+export function draftOutcomeEventID(requestId: string, outcome?: AskEventOutcome): string {
+  return outcome === "failed" ? `${requestId}:failed` : `${requestId}:outcome`;
 }
 
 /**
@@ -282,28 +329,33 @@ function eventPart(s: string | undefined, max: number): string {
  * waits, and the cloud keeps no text. owner_replied says "replied without your draft", not "wrote their own reply": the
  * owner may have replied with another agent's draft or message (history's ownerReplied, protocol agent.ts; task #417 review).
  * `fromGmail`: the owner sent the draft's mirror from Gmail itself (cloud sentFromGmail, task #356); it may have been changed
- * there unseen, so the line says where it was sent, not "as you wrote it".
+ * there unseen, so the line says where it was sent, not "as you wrote it". An approval request's (apr_) line says "your
+ * message"; one that sends nothing is "your request" (executed). `mayHaveSent`: a failure whose answer was lost (it may
+ * have gone), so the agent never takes it as not sent; and a person's refusal of such a one, which never says "Nothing was sent".
  */
-export function draftOutcomeEventSummary(ownerName: string | null, requestId: string, outcome: DraftOutcome, about?: DraftOutcomeAbout | null, opts?: { fromGmail?: boolean }): string {
-  if (!parse(draftRequestID, requestId).ok) throw new Error("invalid draft request id");
+export function draftOutcomeEventSummary(ownerName: string | null, requestId: string, outcome: AskEventOutcome, about?: DraftOutcomeAbout | null, opts?: { fromGmail?: boolean; mayHaveSent?: boolean }): string {
+  if (!parse(askID, requestId).ok) throw new Error("invalid ask id");
   const owner = ownerLabelForEvent(ownerName);
   const who = eventPart(about?.who, 60);
   const channel = eventPart(about?.channel, DRAFT_ABOUT_CHANNEL_MAX);
   const subject = eventPart(about?.subject, 80);
   const where = [channel, subject ? `"${subject}"` : ""].filter(Boolean).join(" · ");
   const to = `${who ? ` to ${who}` : ""}${where ? ` (${where})` : ""}`;
-  const head = `HACHI ${requestId}: ${owner}`;
-  const s =
-    outcome === "sent"
-      ? opts?.fromGmail
-        ? `${head} sent your draft${to} from Gmail.`
-        : `${head} sent your draft${to} as you wrote it.`
-      : outcome === "sent_edited"
-        ? `${head} edited your draft, then sent it${to}. read_chat {chatID} shows what was sent.`
-        : outcome === "discarded"
-          ? `${head} discarded your draft${to}. Nothing was sent.`
-          : `${head} replied${to} without your draft.`;
-  return s.slice(0, RAFT_EVENT_SUMMARY_MAX);
+  const id = `HACHI ${requestId}:`;
+  const head = `${id} ${owner}`;
+  // An approval request (apr_) is a message the agent asked to send (or a request that sends nothing: executed).
+  const what = requestId.startsWith("apr_") ? "message" : "draft";
+  const lines: Record<AskEventOutcome, string> = {
+    sent: opts?.fromGmail ? `${head} sent your ${what}${to} from Gmail.` : `${head} sent your ${what}${to} as you wrote it.`,
+    sent_edited: `${head} edited your ${what}, then sent it${to}. read_chat {chatID} shows what was sent.`,
+    discarded: `${head} ${what === "draft" ? "discarded your draft" : "refused your message"}${to}. ${opts?.mayHaveSent ? "A send of it before that got no answer from the computer: it may have been sent." : "Nothing was sent."}`,
+    owner_replied: `${head} replied${to} without your ${what}.`,
+    executed: `${head} approved your request${to}, and it was done.`,
+    failed: opts?.mayHaveSent ? `${head}'s computer did not say whether your ${what}${to} was sent: it may have been. It waits for the owner.` : `${head} could not send your ${what}${to}. It waits to be sent again.`,
+    replaced: `${id} a newer one${to} took the place of your ${what}. Nothing was sent.`,
+    file_gone: `${head}'s computer no longer has the file of your ${what}${to}. Nothing was sent.`,
+  };
+  return lines[outcome].slice(0, RAFT_EVENT_SUMMARY_MAX);
 }
 
 /** /live `draft`: a request changed (metadata only; the page reads the texts with list_drafts). */

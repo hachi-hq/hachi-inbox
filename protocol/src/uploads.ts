@@ -12,24 +12,21 @@
 // Task #210: only known file types (file-types.ts); from upload_begin until the upload is committed the room keeps its
 // extension and type alone, to check the first chunk's bytes against them.
 import { base64, integer, object, optional, parse, refine, string, type Infer } from "./schema.ts";
-import { MAX_CHUNK_BASE64_LENGTH, MAX_CHUNK_BYTES, MAX_MEDIA_BYTES, MEDIA_TIMEOUT_MS } from "./limits.ts";
+import { AGENT_UPLOAD_FILE_MAX_BYTES, MAX_CHUNK_BASE64_LENGTH, MAX_CHUNK_BYTES, MAX_UPLOAD_BYTES, MEDIA_TIMEOUT_MS } from "./limits.ts";
 import { mimeType } from "./model.ts";
 
-/** Largest file J-Inbox sends (the same cap as files it relays, get_media). */
-export const MAX_UPLOAD_BYTES = MAX_MEDIA_BYTES;
+/** Largest file J-Inbox sends (the same cap as files it relays, get_media): limits.ts. */
+export { MAX_UPLOAD_BYTES } from "./limits.ts";
 /** Raw bytes per chunk (agents' upload_chunk, the cloud's upload_store_chunk). */
 export const UPLOAD_CHUNK_BYTES = MAX_CHUNK_BYTES;
 export const UPLOAD_CHUNK_BASE64_LENGTH = MAX_CHUNK_BASE64_LENGTH;
 /** Chunks of the largest file. */
 export const MAX_UPLOAD_CHUNKS = Math.ceil(MAX_UPLOAD_BYTES / UPLOAD_CHUNK_BYTES);
-/**
- * upload_file (an agent's small file in one call). 512 KiB raw is about 700,000 base64 characters:
- * it stays well under macOS's 1 MiB limit for a command line (`raft integration invoke --data-json`).
- */
-export const AGENT_UPLOAD_FILE_MAX_BYTES = 512 * 1024;
+/** upload_file (an agent's small file in one call), 512 KiB at most: limits.ts says why. */
+export { AGENT_UPLOAD_FILE_MAX_BYTES } from "./limits.ts";
 export const AGENT_UPLOAD_FILE_BASE64_LENGTH = Math.ceil(AGENT_UPLOAD_FILE_MAX_BYTES / 3) * 4;
-/** An upload not attached to a draft (the owner's, or an agent's not used yet) is forgotten this long after it began. */
-export const UPLOAD_TTL_MS = 60 * 60_000;
+/** An upload not attached to a draft (the owner's, or an agent's not used yet) is forgotten this long after it began (an hour): limits.ts. */
+export { UPLOAD_TTL_MS } from "./limits.ts";
 /** Uploads the connector keeps at once (open, ready or on a draft), and their total size. */
 export const MAX_STORED_UPLOADS = 60;
 export const MAX_UPLOAD_STORE_BYTES = 256 * 1024 * 1024;

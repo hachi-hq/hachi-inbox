@@ -7,9 +7,12 @@ import {
   GMAIL_NETWORK,
   LIST_SCAN_BUDGET_MS,
   MAX_CURSOR_LENGTH,
+  MAX_PAGE_LIMIT,
   MAX_EMAIL_CID_IMAGE_BYTES,
   MAX_EMAIL_CID_TOTAL_BYTES,
   MAX_EMAIL_HTML_BYTES,
+  MAX_EMAIL_RECIPIENTS,
+  MAX_EMAIL_SUBJECT_LENGTH,
   MAX_EMAIL_TEXT_LENGTH,
   MAX_MEDIA_BYTES,
   MIME_RE,
@@ -40,6 +43,7 @@ import {
   type ActionResult,
   type ChatSummary,
   type ErrorBody,
+  type ListReadMark,
   type MailLabel,
   type MailLabelOp,
   type MessageItem,
@@ -50,16 +54,17 @@ import { createHash } from "node:crypto";
 import { contactName } from "../contacts.ts";
 import { SourceFailure, type MergeItem, type SourcePage } from "../merge.ts";
 import { CursorTooLong, RequestAborted } from "../pager.ts";
-import type { RequestContext } from "../actions.ts";
+import { WALK_PAGE_MORE_MS, type RequestContext } from "../actions.ts";
+import { skipChats, skipRead } from "../skip-read.ts";
 import type { GCall, GmailClient } from "./client.ts";
-import { activityMs, charsetOfPart, forwardParts, header, htmlParts, inlineHtmlOf, isDraft, mapGmailMessage, mapGmailThread, messageBody, partsByContentId, primaryAsk, threadLabels, threadMessages, type GMessage, type GPart, type GThread } from "./map.ts";
+import { activityMs, charsetOfPart, forwardParts, header, htmlParts, inlineHtmlOf, isDraft, mapGmailMessage, mapGmailThread, messageBody, messageHtml, partsByContentId, primaryAsk, primaryListAnswersAsk, threadLabels, threadMessages, type GMessage, type GPart, type GThread } from "./map.ts";
 import { cidReferences, imageDataUri, inlineCidImages, shownIfDiffers } from "./email-html.ts";
 import { emailMarkdownToText } from "@j-inbox/protocol/email-markdown";
-import { b64urlToBytes, buildMessage, decodeCharset, forwardSubject, forwardText, headerText, parseAddressList, rawForGmail, replyAllRecipients, replyReferences, replySenderRecipients, replySubject, splitQuoted, type OutgoingFile } from "./mime.ts";
+import { b64urlToBytes, buildMessage, decodeCharset, emailHtmlToText, forwardSubject, forwardText, headerText, parseAddressList, rawForGmail, replyAllRecipients, replyReferences, replySenderRecipients, replySubject, signatureText, signedText, splitQuoted, withoutSignatureBlock, type OutgoingFile } from "./mime.ts";
 import { sniffImageType } from "../media.ts";
 import { GMAIL_BATCH_SIZE } from "./batch.ts";
 import { ThreadMetaCache, keptThread } from "./meta-cache.ts";
-import { ownSendName } from "./own.ts";
+import { accountAddresses, ownSendName, ownSignature, setOwnSignatures, signaturesOf } from "./own.ts";
 
 /** Authentication-Results: whether Gmail found the sender's domain passed DMARC (map.ts dmarcPassed), for the list's sender pictures. */
 const META_HEADERS = ["From", "To", "Cc", "Subject", "Date", "Message-ID", "Authentication-Results"];
@@ -75,7 +80,38 @@ const MAX_REPLY_AUDIENCE_BYTES = 512 * 1024;
  */
 export const Q_PRIMARY = "in:inbox category:primary";
 export const Q_LOW_PRIORITY = "in:inbox -category:primary";
+/**
+ * Task #508 (skipReadUpTo): Gmail is asked only for threads with an email after the owner's list mark (`after:` in epoch
+ * seconds), so the older ones are never listed or read. `after:` is to the second, and Gmail's own reading of when an email
+ * came: it is asked from this much before the mark, so an email after it is never missed; the few threads between are left
+ * out here by their lastActivity (listFilterFor, unread), like any other at or before the mark.
+ */
+export const GMAIL_AFTER_SLACK_S = 60;
+/**
+ * Gmail's term for threads with an email after `upTo` (ms). Gmail matches a query per email: a thread whose newest email is
+ * after the mark comes when that email matches the query's other terms too (an unread list: it is unread). One whose unread
+ * emails are all from before the mark and whose newer email is not unread (most often the owner's own reply, which the cloud
+ * reads as read) does not come, though its lastActivity is after the mark.
+ */
+export const gmailAfter = (upTo: number): string => `after:${Math.max(0, Math.floor(upTo / 1000) - GMAIL_AFTER_SLACK_S)}`;
 const MAX_SCAN_PAGES = 5;
+/** Task #508: Gmail's list call for a list's next pages asks for this many threads (threads.list's most; one call costs Gmail's quota the same). */
+const LISTING_SIZE = 500;
+/**
+ * Task #508 (HAC-231, hachi's review): a page bigger than a caller can ask for (pageLimit, the cloud's walk of an agent's unread
+ * chats) reads at most this many threads' metadata from Gmail, as a caller's page of MAX_PAGE_LIMIT would (about 2 s cold, at
+ * Gmail's pace), and stops there at the first thread not read: the cloud waits a few seconds for it, so a cold page of 200
+ * (about 8 s) would come too late and give nothing. Threads already kept (metaCache) cost nothing, so a warm page has them all.
+ */
+const WALK_PAGE_FETCHES = MAX_PAGE_LIMIT;
+/** Task #508: a Gmail listing is kept this long for the list's next pages (listing)... */
+const LISTING_KEPT_MS = 60_000;
+/** ...the newest this many (a few lists paged at once, each a page token or two). */
+const LISTINGS_KEPT = 16;
+/** Task #508: one Gmail list call's answer (threads.list: ids, historyIds, the next page's token) and when it came. */
+type Listing = { at: number; listed: { id: string; historyId?: string }[]; next: string | null };
+/** Task #508: a new list's id (Pos.w): any safe integer, so one from before a restart is not taken for a new one. */
+const newListID = (): number => Math.floor(Math.random() * Number.MAX_SAFE_INTEGER);
 /** Task #395: Message-IDs asked of Gmail's Primary tab in one list call (placePrimary), and the answers kept. */
 const PRIMARY_ASKS_AT_ONCE = 20;
 const PRIMARY_KEPT_ENTRIES = 5000;
@@ -108,10 +144,16 @@ const b64 = (s: string) => Buffer.from(s, "utf8").toString("base64url");
 const unb64 = (s: string) => Buffer.from(s, "base64url").toString("utf8");
 const scopeHash = (s: string) => createHash("sha256").update(s).digest().subarray(0, 9).toString("base64url");
 
-/** A position in a Gmail list: page token (null = first page) and offset in that page. A cursor from before HAC-63 may carry a third number (To do's count), read and ignored. */
-type Pos = { t: string | null; o: number };
+/**
+ * A place in a Gmail list: Gmail's page token (null = first page) and an offset in that page. Task #508: `w`, the list's id (a
+ * first page starts one; its cursors carry it), whose kept Gmail listings its next pages read (listing). In the cursor's third
+ * slot, which a connector from before reads and leaves (from before HAC-63 it held To do's count); one without (from before,
+ * or left out of a merged cursor: compactGmailCursor) or one this connector does not know (from before a restart, or that
+ * count) has none kept.
+ */
+type Pos = { t: string | null; o: number; w?: number };
 function encodePos(p: Pos): string {
-  const s = "g1." + b64(JSON.stringify([p.t, p.o]));
+  const s = "g1." + b64(JSON.stringify(p.w === undefined ? [p.t, p.o] : [p.t, p.o, p.w]));
   if (s.length > MAX_CURSOR_LENGTH) throw new CursorTooLong();
   return s;
 }
@@ -120,9 +162,17 @@ function decodePos(s: string | null): Pos | null {
   if (!s.startsWith("g1.")) return null;
   try {
     const v = JSON.parse(unb64(s.slice(3)));
-    if (Array.isArray(v) && (v.length === 2 || (v.length === 3 && Number.isSafeInteger(v[2]) && v[2] >= 0)) && (v[0] === null || (typeof v[0] === "string" && v[0].length <= 512)) && Number.isSafeInteger(v[1]) && v[1] >= 0 && v[1] <= 500) return { t: v[0], o: v[1] };
+    if (Array.isArray(v) && (v.length === 2 || (v.length === 3 && Number.isSafeInteger(v[2]) && v[2] >= 0)) && (v[0] === null || (typeof v[0] === "string" && v[0].length <= 512)) && Number.isSafeInteger(v[1]) && v[1] >= 0 && v[1] <= 500) return { t: v[0], o: v[1], ...(v.length === 3 ? { w: v[2] } : {}) };
   } catch {}
   return null;
+}
+/**
+ * Task #508 (hachi's review: six Gmail accounts' list ids took a merged cursor past MAX_CURSOR_LENGTH): the same place without
+ * the list id, which only spares the next page a Gmail list call (merge.ts). Any other cursor as it is.
+ */
+export function compactGmailCursor(s: string): string {
+  const p = decodePos(s);
+  return p && p.w !== undefined ? encodePos({ t: p.t, o: p.o }) : s;
 }
 
 export type ListFilter = {
@@ -139,6 +189,16 @@ export type ListFilter = {
   spamTrash?: boolean;
   /** Task #356: nothing can be in this list (Other mail with every category shown): Gmail is not asked. */
   empty?: boolean;
+  /**
+   * Task #508 (cloud-1): whether a listed thread has a read mark of its own (list_chats skipReadChats), by its id alone: `keep`
+   * most likely leaves it out, so listThreads reads past it in the same batch instead of in a batch more.
+   */
+  marked?: (threadId: string) => boolean;
+  /**
+   * Task #508 (review of audit inbox-1): whether a thread `keep` left out was left out by its own read mark alone (the list
+   * without the marks would have kept it). listThreads counts these as kept for when the page stops, past WALK_PAGE_MORE_MS.
+   */
+  leftOut?: (c: ChatSummary) => boolean;
 };
 
 /**
@@ -176,14 +236,26 @@ export function listFilterFor(p: Partial<ActionParams<"list_chats">>, email?: st
     for (const w of words) q.push(`subject:"${w}"`);
     keeps.push((c) => words.every((w) => c.title.toLowerCase().includes(w.toLowerCase())));
   }
-  return { q: q.join(" "), keep: (c) => keeps.every((k) => k(c)), ...(lowPriority === undefined ? {} : { lowPriority }), ...(spamTrash ? { spamTrash } : {}), ...(placed ? { placed } : {}) };
+  // Task #508: what the owner's list marks already read (skipReadUpTo) is not asked for, and left out here by lastActivity.
+  const skip = skipRead(p.skipReadUpTo);
+  const upTo = skip?.upTo(GMAIL_NETWORK) ?? null;
+  if (skip && upTo !== null) q.push(gmailAfter(upTo)), keeps.push((c) => !skip.skips(c));
+  // Task #508 (cloud-1): nor the threads their own marks read (skipReadChats): left out here, thread by thread. Never in the
+  // query, so Gmail lists what it did and every place in its list (a cursor) is as without them.
+  const chats = skipChats(p.skipReadChats);
+  const others = [...keeps];
+  if (chats) keeps.push((c) => !chats.skips(c));
+  const marked = chats && email ? { marked: (threadId: string) => chats.marked(gmailChatID(email, threadId)) } : {};
+  const leftOut = chats ? { leftOut: (c: ChatSummary) => chats.skips(c) && others.every((k) => k(c)) } : {};
+  return { q: q.join(" "), keep: (c) => keeps.every((k) => k(c)), ...(lowPriority === undefined ? {} : { lowPriority }), ...(spamTrash ? { spamTrash } : {}), ...(placed ? { placed } : {}), ...marked, ...leftOut };
 }
 
 /**
  * Task #356: what an email the owner writes in Hachi may carry beyond a reply's text and one file: their own To and Cc
  * (a reply's, in place of the thread's people), Bcc, several files, a subject, and whether it is a Gmail draft.
  */
-export type MailExtra = { to?: string[]; cc?: string[]; bcc?: string[]; subject?: string; files?: OutgoingFile[]; draft?: boolean };
+/** `signature` (task #507): the owner's Gmail signature, under the words of an email that goes now (never a draft kept in Drafts). */
+export type MailExtra = { to?: string[]; cc?: string[]; bcc?: string[]; subject?: string; files?: OutgoingFile[]; draft?: boolean; signature?: string };
 
 /** Task #356: a Gmail draft's content as the page saves it (email_draft_save, a send with mailDraftId). */
 export type DraftContent = {
@@ -203,8 +275,15 @@ export type DraftContent = {
   files?: OutgoingFile[];
 };
 
+/** Task #507: the signature is read from Gmail again before a send when it was last read longer ago than this (the owner may just have changed it in Gmail). */
+export const SIGNATURE_FRESH_MS = 60_000;
+
 /** Task #356: the Markdown of the drafts saved from here, by draft id (the plain part Gmail keeps is its words without the marks). */
 const DRAFT_WORDS_KEPT = 200;
+/** The files of the drafts saved from here, kept for their next save (saveDraft): at most this many bytes, all drafts together (one draft's most)... */
+const DRAFT_FILES_KEPT_BYTES = MAX_MEDIA_BYTES;
+/** ...and for this long after a save (an autosave comes 1.5 s after each pause in typing). */
+const DRAFT_FILES_KEPT_MS = 10 * 60_000;
 /** Task #356: an agent draft's mirror's place in Gmail, asked at most this often (draft_store_get with mail). */
 export const MIRROR_CHECK_MS = 5_000;
 /**
@@ -253,9 +332,33 @@ export function createGmailSource(o: {
   resolveHost?: (host: string) => Promise<string[]>;
   /** Task #356 (recipient suggestions): the account's Google contacts and Other contacts (people.ts PeoplePhotos.contacts), address -> name. */
   contacts?: () => ReadonlyMap<string, string>;
+  /** Task #508 (HAC-231): every change counted here (a write, the poller's history) may change what a list answers, and a failed Primary check leaves one unsure (agent-copy.ts). */
+  listsChanged?: () => void;
 }) {
-  const { email, client } = o;
+  const { email } = o;
   const now = o.now ?? Date.now;
+  // Task #508: a change of this account's mail the inbox made or heard of (a write here; the poller's history, historyChanged)
+  // ends every kept Gmail listing, and any still being asked for is not kept (listing).
+  let changes = 0;
+  const changed = () => {
+    changes++;
+    listings.clear();
+    o.listsChanged?.();
+  };
+  const writing = async <T>(w: Promise<T>): Promise<T> => {
+    changed();
+    try {
+      return await w;
+    } finally {
+      changed();
+    }
+  };
+  const client: GmailClient = {
+    ...o.client,
+    write: (path, body, ctx) => writing(o.client.write(path, body, ctx)),
+    put: (path, body, ctx) => writing(o.client.put(path, body, ctx)),
+    del: (path, ctx) => writing(o.client.del(path, ctx)),
+  };
   const opts = (ctx: RequestContext) => ({ signal: ctx.signal });
 
   function checkTime(ctx: RequestContext) {
@@ -268,10 +371,16 @@ export function createGmailSource(o: {
   const metaCache = o.metaCache ?? new ThreadMetaCache();
   const metaPath = (id: string) => client.path(["threads", id], { format: "metadata", metadataHeaders: META_HEADERS });
 
-  /** Metadata of many threads: cached ones as they are, the rest in Gmail batch requests. null = gone (404). */
-  async function threadMetas(ids: string[], historyOf: (id: string) => string | undefined, ctx: RequestContext): Promise<(GThread | null)[]> {
+  /**
+   * Metadata of many threads: cached ones as they are, the rest in Gmail batch requests (`asked`: how many). null = gone (404).
+   * `asListed` (task #508, review of audit inbox-7): the ids Gmail has just answered at the historyId their listing said, so
+   * whose labels are the ones the listing's query matched. Not a cached one: it may have been asked after a listing older than
+   * itself, and is kept by that listing's historyId all the same.
+   */
+  async function threadMetas(ids: string[], historyOf: (id: string) => string | undefined, ctx: RequestContext, asked?: (n: number) => void, asListed?: Set<string>): Promise<(GThread | null)[]> {
     const out: (GThread | null | undefined)[] = ids.map((id) => metaCache.get(email, id, historyOf(id)) ?? undefined);
     const missing = ids.map((_, i) => i).filter((i) => out[i] === undefined);
+    asked?.(missing.length);
     for (let k = 0; k < missing.length; k += GMAIL_BATCH_SIZE) {
       checkTime(ctx);
       const part = missing.slice(k, k + GMAIL_BATCH_SIZE);
@@ -280,6 +389,7 @@ export function createGmailSource(o: {
         const r = got[j]!;
         if (!r.ok && r.error.code === "NOT_FOUND") return void (out[i] = null);
         const raw = must(r);
+        if (asListed && typeof raw?.historyId === "string" && raw.historyId === historyOf(ids[i]!)) asListed.add(ids[i]!);
         // The same shape whether it came from Gmail now or from the cache later.
         out[i] = metaCache.set(email, ids[i]!, historyOf(ids[i]!), raw) ?? keptThread(raw) ?? (raw as GThread);
       });
@@ -294,7 +404,8 @@ export function createGmailSource(o: {
    * its category email's Message-ID, PRIMARY_ASKS_AT_ONCE in one list call (ids only); one Gmail shows in Primary is said
    * Primary (mailCategory, and not low priority). `placed`: the list's query already said it (ListFilter.placed). An answer
    * is kept by the email's id and its Inbox and category labels (one Gmail moves to another tab is asked again). Gmail failing
-   * to answer leaves the label's category, as before.
+   * to answer leaves the label's category, as before. Task #508: a list of the Primary tab is such an answer too, kept when it
+   * is exact (below).
    */
   const primaryKnown = new Map<string, boolean>();
   function keepPrimary(key: string, v: boolean) {
@@ -302,15 +413,22 @@ export function createGmailSource(o: {
     primaryKnown.set(key, v);
     if (primaryKnown.size > PRIMARY_KEPT_ENTRIES) primaryKnown.delete(primaryKnown.keys().next().value!);
   }
-  async function placePrimary(found: { chat: ChatSummary; thread: GThread }[], ctx: RequestContext, placed?: ListFilter["placed"]): Promise<void> {
+  async function placePrimary(found: { chat: ChatSummary; thread: GThread; asListed?: boolean }[], ctx: RequestContext, placed?: ListFilter["placed"]): Promise<void> {
     const setPrimary = (c: ChatSummary) => ((c.mailCategory = "primary"), (c.isLowPriority = false));
     const ask: { chat: ChatSummary; messageID: string; key: string }[] = [];
-    for (const { chat, thread } of found) {
+    for (const { chat, thread, asListed } of found) {
       const l = chat.mailLabels;
       if (!chat.mailCategory || chat.mailCategory === "primary" || !l?.includes("INBOX") || l.includes("SPAM") || l.includes("TRASH")) continue;
       if (placed === "other") continue;
       if (placed === "primary") {
         setPrimary(chat);
+        // Task #508 (audit inbox-7): the list's query has just said what a read of this thread would ask Gmail next (a first
+        // read_chat after an unread list): remembered as that answer, but only when it is that answer for sure (map.ts
+        // primaryListAnswersAsk: the email the query matched can only be the one the question is about). Review: and only when
+        // these labels are the ones the query matched (`asListed`: Gmail answered the thread at the historyId its listing said):
+        // a page may read a listing up to LISTING_KEPT_MS old, and the email may have moved to another tab since.
+        const a = asListed && primaryListAnswersAsk(thread) ? primaryAsk(thread) : null;
+        if (a) keepPrimary(a.key, true);
         continue;
       }
       const a = primaryAsk(thread);
@@ -327,6 +445,9 @@ export function createGmailSource(o: {
         inPrimary = new Set((await threadIDs(`in:inbox category:primary {${part.map((a) => `rfc822msgid:${a.messageID}`).join(" ")}}`, null, ctx)).ids);
       } catch (e) {
         if (e instanceof RequestAborted) throw e;
+        // Task #508 (HAC-231): not known whether these are in Primary, and the answer does not say so (no failedSources): a
+        // list may leave them out. Counted as a change, so no copy of an answer worked out now is kept (agent-copy.ts).
+        o.listsChanged?.();
         return;
       }
       for (const a of part) {
@@ -335,6 +456,36 @@ export function createGmailSource(o: {
         if (yes) setPrimary(a.chat);
       }
     }
+  }
+
+  /**
+   * Task #508 (HAC-231: an agent's unread count walks the unread list's pages one after another, and each Gmail list call
+   * took about 0.4 s whatever its size): Gmail's listing of a list's threads from a page token, by the list's id (Pos.w), query
+   * and token. One kept from the list's page before is read, LISTING_KEPT_MS at most, when it reaches the place (a shorter one
+   * would skip to its own next token and list again what came before), unless this account's mail changed since (`changes`)
+   * or Google refused its access (client.refusals). Each listing asked is kept unless either happened while it was asked, the
+   * newest LISTINGS_KEPT.
+   */
+  const listings = new Map<string, Listing & { changes: number; refusals: number }>();
+  async function listing(filter: ListFilter, pos: Pos, size: number, ctx: RequestContext): Promise<Listing> {
+    const key = pos.w === undefined ? null : JSON.stringify([pos.w, filter.q, !!filter.spamTrash, pos.t]);
+    const had = key === null ? undefined : listings.get(key);
+    if (had && now() - had.at < LISTING_KEPT_MS && had.changes === changes && had.refusals === client.refusals() && (pos.o < had.listed.length || had.next === null)) return had;
+    const asked = { changes, refusals: client.refusals() };
+    const list = must(await client.get(client.path(["threads"], { q: filter.q || undefined, maxResults: String(size), pageToken: pos.t ?? undefined, includeSpamTrash: filter.spamTrash ? "true" : undefined }), opts(ctx)));
+    const got: Listing = {
+      at: now(),
+      listed: Array.isArray(list?.threads)
+        ? list.threads.filter((t: any) => typeof t?.id === "string").map((t: any) => ({ id: t.id, ...(typeof t.historyId === "string" && t.historyId ? { historyId: t.historyId } : {}) }))
+        : [],
+      next: typeof list?.nextPageToken === "string" && list.nextPageToken ? list.nextPageToken : null,
+    };
+    if (key !== null && asked.changes === changes && asked.refusals === client.refusals()) {
+      listings.delete(key);
+      listings.set(key, { ...got, ...asked });
+      while (listings.size > LISTINGS_KEPT) listings.delete(listings.keys().next().value!);
+    }
+    return got;
   }
 
   /**
@@ -349,39 +500,73 @@ export function createGmailSource(o: {
     const budget = o.scan?.budgetMs ?? LIST_SCAN_BUDGET_MS;
     const maxPages = o.scan?.maxPages ?? MAX_SCAN_PAGES;
     const kept: { item: MergeItem<ChatSummary>; after: Pos }[] = [];
-    let pos: Pos = start;
+    // Task #508: the list's id: a first page starts one, and so does a cursor without one (from before, or left out of a merged
+    // cursor), which then asks Gmail for what it shows, as a first page does (with no list id the next page may well have none
+    // either); one from a connector before a restart (not known here) goes on as it is. Its next pages read what it lists.
+    const fresh = cursor === null || start.w === undefined;
+    const w = fresh ? newListID() : start.w!;
+    let pos: Pos = { ...start, w };
     let hasMore = false;
     let resume: Pos | null = null;
-    const pageSize = Math.min(100, Math.max(limit + 5, 20));
+    // Task #508 (HAC-231): a page the cloud asks for itself (pageLimit, up to MAX_WALK_PAGE_LIMIT; only its walk of an agent's
+    // unread chats asks more than MAX_PAGE_LIMIT) asks Gmail for LISTING_SIZE threads at once: one listing for its first page
+    // instead of two, and (audit inbox-2) the walk's next pages read that listing too (listing: the same list id, a minute at
+    // most, no change and no refusal since) instead of asking Gmail again past the page's own size. One list call costs
+    // Gmail's quota the same whatever its size. A caller's own page (up to MAX_PAGE_LIMIT) asks what it did.
+    const pageSize = limit > MAX_PAGE_LIMIT ? LISTING_SIZE : Math.min(LISTING_SIZE, Math.max(limit + 5, 20));
+    const over = () => now() - t0 >= budget || (ctx.deadline !== undefined && now() >= ctx.deadline);
+    // hachi's review (HAC-231): a page bigger than a caller's reads at most WALK_PAGE_FETCHES threads from Gmail.
+    const fetchCap = limit > MAX_PAGE_LIMIT ? WALK_PAGE_FETCHES : Number.POSITIVE_INFINITY;
+    let fetched = 0;
+    let read = false;
+    // Task #508 (review of audit inbox-1): the threads their own marks left out (filter.leftOut) count as kept for when the page
+    // stops, past WALK_PAGE_MORE_MS: a page with the marks then reads about the threads a page without them does (the room waits
+    // only a few seconds for its pages), with fewer kept, and goes on from the first thread it did not look at.
+    let leftOut = 0;
+    const enough = () => filter.leftOut !== undefined && kept.length + leftOut >= limit && now() - t0 >= WALK_PAGE_MORE_MS;
     for (let pages = 1; ; pages++) {
       checkTime(ctx);
-      const list = must(await client.get(client.path(["threads"], { q: filter.q || undefined, maxResults: String(pageSize), pageToken: pos.t ?? undefined, includeSpamTrash: filter.spamTrash ? "true" : undefined }), opts(ctx)));
-      const listed: { id: string; historyId?: string }[] = Array.isArray(list?.threads)
-        ? list.threads.filter((t: any) => typeof t?.id === "string").map((t: any) => ({ id: t.id, ...(typeof t.historyId === "string" && t.historyId ? { historyId: t.historyId } : {}) }))
-        : [];
+      // Task #508: a list's first page asks Gmail for what it shows (from a cursor without a list id, as far as its place and
+      // what it shows: hachi's review, a place past this page's size, from a bigger page or a listing of 500); its next pages
+      // ask for LISTING_SIZE at once, and read the listing kept from the page before when it has their place (listing).
+      const { listed, next } = await listing(filter, pos, fresh && pages === 1 ? Math.min(LISTING_SIZE, pos.o + pageSize) : LISTING_SIZE, ctx);
       const ids = listed.map((t) => t.id);
       const historyOf = new Map(listed.map((t) => [t.id, t.historyId]));
-      const next: string | null = typeof list?.nextPageToken === "string" && list.nextPageToken ? list.nextPageToken : null;
       let i = pos.o;
+      let stopped = false;
       while (i < ids.length && kept.length < limit) {
-        const chunk = ids.slice(i, i + Math.min(GMAIL_BATCH_SIZE, limit - kept.length + 2));
-        const got = await threadMetas(chunk, (id) => historyOf.get(id), ctx);
-        const mapped = got.map((t) => {
+        // hachi's review (task #508): a long listing with few chats kept (a filter on the computer) stops at the budget between
+        // its batches, at the first thread not looked at; at least one batch a call.
+        if (read && (over() || fetched >= fetchCap || enough())) {
+          stopped = true;
+          break;
+        }
+        read = true;
+        // Task #508 (cloud-1): a thread with a read mark of its own is most likely left out (filter.marked), so it does not
+        // count against what is still wanted: the batch goes on past it, within the same most.
+        const most = Math.min(GMAIL_BATCH_SIZE, fetchCap - fetched);
+        let size = Math.min(most, limit - kept.length + 2);
+        if (filter.marked) for (let n = 0; n < size && size < most && i + size < ids.length; n++) if (filter.marked(ids[i + n]!)) size++;
+        const chunk = ids.slice(i, i + size);
+        const asListed = new Set<string>();
+        const got = await threadMetas(chunk, (id) => historyOf.get(id), ctx, (n) => (fetched += n), asListed);
+        const mapped = got.map((t, j) => {
           const urls: string[] = [];
           const chat = t ? mapGmailThread(t, email, { photo: o.photo, onAsset: (u) => urls.push(u) }) : null;
-          return { t, chat, urls };
+          return { t, chat, urls, asListed: asListed.has(chunk[j]!) };
         });
         await placePrimary(
-          mapped.flatMap((m) => (m.chat && m.t ? [{ chat: m.chat, thread: m.t }] : [])),
+          mapped.flatMap((m) => (m.chat && m.t ? [{ chat: m.chat, thread: m.t, asListed: m.asListed }] : [])),
           ctx,
           filter.placed,
         );
         for (let j = 0; j < chunk.length; j++) {
           const idx = i + j;
-          const after: Pos = idx + 1 < ids.length ? { t: pos.t, o: idx + 1 } : next ? { t: next, o: 0 } : { t: pos.t, o: ids.length };
+          const after: Pos = idx + 1 < ids.length ? { t: pos.t, o: idx + 1, w } : next ? { t: next, o: 0, w } : { t: pos.t, o: ids.length, w };
           const { chat, urls } = mapped[j]!;
           if (chat && filter.lowPriority !== undefined) chat.isLowPriority = filter.lowPriority;
           if (chat && filter.keep(chat)) kept.push({ item: { value: chat, time: activityMs(chat), key: chat.id, urls }, after });
+          else if (chat && filter.leftOut?.(chat)) leftOut++;
           if (kept.length >= limit) {
             hasMore = idx + 1 < ids.length || !!next;
             resume = hasMore ? after : null;
@@ -392,13 +577,18 @@ export function createGmailSource(o: {
         i += chunk.length;
       }
       if (kept.length >= limit) break;
+      if (stopped) {
+        hasMore = true;
+        resume = { t: pos.t, o: i, w };
+        break;
+      }
       if (!next) {
         hasMore = false;
         resume = null;
         break;
       }
-      pos = { t: next, o: 0 };
-      if (pages >= maxPages || now() - t0 >= budget || (ctx.deadline !== undefined && now() >= ctx.deadline)) {
+      pos = { t: next, o: 0, w };
+      if (pages >= maxPages || now() - t0 >= budget || (ctx.deadline !== undefined && now() >= ctx.deadline) || enough()) {
         hasMore = true;
         resume = pos;
         break;
@@ -409,7 +599,7 @@ export function createGmailSource(o: {
       items,
       hasMore,
       cursorAfter: (n) => {
-        if (n < items.length) return n > 0 ? encodePos(kept[n - 1]!.after) : cursor === null ? encodePos({ t: null, o: 0 }) : cursor;
+        if (n < items.length) return n > 0 ? encodePos(kept[n - 1]!.after) : encodePos({ ...start, w });
         return hasMore && resume ? encodePos(resume) : null;
       },
     };
@@ -423,9 +613,15 @@ export function createGmailSource(o: {
     return { ids, next: typeof list?.nextPageToken === "string" && list.nextPageToken ? list.nextPageToken : null };
   }
 
-  /** Unread chats in the primary inbox, newest first (unread_summary). */
-  async function unread(limit: number, ctx: RequestContext): Promise<{ items: MergeItem<ChatSummary>[]; truncated: boolean }> {
-    const page = await listThreads({ q: `is:unread ${Q_PRIMARY}`, keep: (c) => c.unreadCount > 0 && !c.isArchived, lowPriority: false, placed: "primary" }, null, limit, ctx);
+  /**
+   * Unread chats in the primary inbox, newest first (unread_summary). Task #508: without those the owner's list marks
+   * (`skipReadUpTo`) already read: Gmail is asked only for threads with an email after the mark (gmailAfter).
+   */
+  async function unread(limit: number, ctx: RequestContext, skipReadUpTo?: readonly ListReadMark[]): Promise<{ items: MergeItem<ChatSummary>[]; truncated: boolean }> {
+    const skip = skipRead(skipReadUpTo);
+    const upTo = skip?.upTo(GMAIL_NETWORK) ?? null;
+    const q = `is:unread ${Q_PRIMARY}${upTo === null ? "" : ` ${gmailAfter(upTo)}`}`;
+    const page = await listThreads({ q, keep: (c) => c.unreadCount > 0 && !c.isArchived && !skip?.skips(c), lowPriority: false, placed: "primary" }, null, limit, ctx);
     return { items: page.items, truncated: page.hasMore };
   }
 
@@ -479,8 +675,16 @@ export function createGmailSource(o: {
     return "jg." + b64(JSON.stringify({ o: newOffset, s: scopeHash(`read_chat\u0000${gmailChatID(email, threadId)}`) }));
   }
 
-  /** Messages matching a Gmail query, newest first, as a merge source page; chats of the returned messages in `chats`. */
-  async function search(q: string, keep: (m: MessageItem) => boolean, cursor: string | null, limit: number, ctx: RequestContext, chats: Map<string, { chat: ChatSummary; urls: string[] }>): Promise<SourcePage<MessageItem>> {
+  /**
+   * Messages matching a Gmail query, newest first, as a merge source page; chats of the returned messages in `chats`.
+   * Task #508 (audit inbox-3): messages.list says each hit's thread, and threads.get format=metadata answers every email of a
+   * thread with the headers, labels and snippet messages.get format=metadata would. So one batch of thread reads gives both
+   * the hits and their chats' rows, where a batch of message reads and then a batch of thread reads did. `keepChat`: a search
+   * in given chats reads only those threads (`keep` then leaves the same messages as before). What Gmail answers here is used
+   * for this page and kept nowhere: not in the sealed metadata cache (meta-cache.ts, on disk: searched mail, old and archived
+   * too, is never written there) and in no other one.
+   */
+  async function search(q: string, keep: (m: MessageItem) => boolean, cursor: string | null, limit: number, ctx: RequestContext, chats: Map<string, { chat: ChatSummary; urls: string[] }>, keepChat?: (chatID: string) => boolean): Promise<SourcePage<MessageItem>> {
     const start = decodePos(cursor);
     if (!start) throw new SourceFailure(makeError("BAD_PARAMS", "cursor is not from this search."));
     checkTime(ctx);
@@ -489,37 +693,57 @@ export function createGmailSource(o: {
     const refs: { id: string; threadId: string }[] = Array.isArray(list?.messages) ? list.messages.filter((m: any) => typeof m?.id === "string" && typeof m?.threadId === "string") : [];
     const next: string | null = typeof list?.nextPageToken === "string" && list.nextPageToken ? list.nextPageToken : null;
     const slice = refs.slice(start.o, start.o + limit);
-    const msgs: (GMessage | null)[] = [];
-    for (let k = 0; k < slice.length; k += GMAIL_BATCH_SIZE) {
+    // The hits' threads, each once, as Gmail answers them (null: gone).
+    const wanted = [...new Set(slice.map((r) => r.threadId))].filter((id) => !keepChat || keepChat(gmailChatID(email, id)));
+    const answers = new Map<string, any>();
+    const readThreads = async (ids: string[]) => {
+      for (let k = 0; k < ids.length; k += GMAIL_BATCH_SIZE) {
+        checkTime(ctx);
+        const part = ids.slice(k, k + GMAIL_BATCH_SIZE);
+        const got = await client.batchGet(part.map(metaPath), opts(ctx));
+        part.forEach((id, j) => answers.set(id, !got[j]!.ok && got[j]!.error.code === "NOT_FOUND" ? null : must(got[j]!)));
+      }
+    };
+    await readThreads(wanted);
+    const inThread = (r: { id: string; threadId: string }): GMessage | null => {
+      const all: unknown = answers.get(r.threadId)?.messages;
+      return (Array.isArray(all) ? (all.find((m) => m?.id === r.id) as GMessage | undefined) : undefined) ?? null;
+    };
+    // A hit its thread's answer does not have, or whose thread is gone (Gmail may have put the email in another thread since it
+    // listed it), is asked for alone, as every hit was before.
+    const stray = slice.filter((r) => answers.has(r.threadId) && !inThread(r));
+    const alone = new Map<string, GMessage | null>();
+    for (let k = 0; k < stray.length; k += GMAIL_BATCH_SIZE) {
       checkTime(ctx);
-      const got = await client.batchGet(slice.slice(k, k + GMAIL_BATCH_SIZE).map((r) => client.path(["messages", r.id], { format: "metadata", metadataHeaders: META_HEADERS })), opts(ctx));
-      for (const g of got) msgs.push(!g.ok && g.error.code === "NOT_FOUND" ? null : (must(g) as GMessage));
+      const part = stray.slice(k, k + GMAIL_BATCH_SIZE);
+      const got = await client.batchGet(part.map((r) => client.path(["messages", r.id], { format: "metadata", metadataHeaders: META_HEADERS })), opts(ctx));
+      part.forEach((r, j) => alone.set(r.id, !got[j]!.ok && got[j]!.error.code === "NOT_FOUND" ? null : (must(got[j]!) as GMessage)));
     }
     const kept: { item: MergeItem<MessageItem>; after: Pos }[] = [];
     for (let j = 0; j < slice.length; j++) {
       const idx = start.o + j;
       const after: Pos = idx + 1 < refs.length ? { t: start.t, o: idx + 1 } : next ? { t: next, o: 0 } : { t: start.t, o: refs.length };
-      const raw = msgs[j];
+      const raw = inThread(slice[j]!) ?? alone.get(slice[j]!.id);
       if (!raw || isDraft(raw)) continue;
       const urls: string[] = [];
       const m = mapGmailMessage(raw, email, { photo: o.photo, onAsset: (u) => urls.push(u) });
       if (!m || !keep(m)) continue;
       kept.push({ item: { value: m, time: Number(m.sortKey), key: `${m.chatID}\u0000${m.id}`, urls }, after });
     }
-    // The chats of these messages (their thread metadata, batched).
+    // The chats of these messages, from the same answers, in the shape a list's kept metadata has (keptThread; a thread too
+    // big for it as Gmail answered).
     const threads = [...new Set(kept.map((k) => k.item.value.chatID))].filter((id) => !chats.has(id));
-    const metas = await threadMetas(
-      threads.map((chatID) => chatID.slice(chatID.lastIndexOf(":") + 1)),
-      () => undefined,
-      ctx,
-    );
+    // Review of audit inbox-3: a hit asked for alone says its thread itself; one not read above (Gmail put the email in
+    // another thread since it listed it) is read now, one batch more, as the old path read every hit's thread.
+    await readThreads(threads.map((chatID) => chatID.slice(chatID.lastIndexOf(":") + 1)).filter((id) => !answers.has(id)));
     const found: { chatID: string; chat: ChatSummary; thread: GThread; urls: string[] }[] = [];
-    threads.forEach((chatID, i) => {
-      const t = metas[i];
+    for (const chatID of threads) {
+      const raw = answers.get(chatID.slice(chatID.lastIndexOf(":") + 1));
+      const t = raw ? (keptThread(raw) ?? (raw as GThread)) : null;
       const urls: string[] = [];
       const chat = t ? mapGmailThread(t, email, { photo: o.photo, onAsset: (u) => urls.push(u) }) : null;
       if (chat && t) found.push({ chatID, chat: { ...chat, preview: null }, thread: t, urls });
-    });
+    }
     await placePrimary(found, ctx);
     for (const f of found) chats.set(f.chatID, { chat: f.chat, urls: f.urls });
     const items = kept.filter((k) => chats.has(k.item.value.chatID));
@@ -657,13 +881,38 @@ export function createGmailSource(o: {
   /** The owner as Gmail's own From would show them: the account's "send mail as" name, then the address. */
   const self = () => ({ name: ownSendName(email), address: email });
 
+  /**
+   * Task #507: the owner's Gmail signature for an email that goes now ("" for none): what Gmail's own compose box puts
+   * under a new email, and here under replies and forwards too (2026-12-17: every email Hachi sends carries it;
+   * an account with no signature in Gmail sends as before). Read from Gmail again when the last read is older than
+   * SIGNATURE_FRESH_MS; a Gmail that does not answer leaves the one known.
+   */
+  let signatureReadAt = -Infinity;
+  async function signature(ctx: RequestContext): Promise<string> {
+    if (now() - signatureReadAt > SIGNATURE_FRESH_MS) {
+      const r = await client.get(client.path(["settings", "sendAs"]), opts(ctx)).catch(() => null);
+      checkTime(ctx);
+      if (r?.ok) {
+        setOwnSignatures(email, signaturesOf(r.body));
+        signatureReadAt = now();
+      }
+    }
+    return ownSignature(email);
+  }
+
+  /** Task #507 (mail_signature): that signature as text, as the text part of an email carries it ("" for none, or a picture alone). */
+  async function signatureWords(ctx: RequestContext): Promise<string> {
+    return signatureText(await signature(ctx));
+  }
+
+  /** Who a reply goes to. Mail the owner sent from a "send mail as" alias, or that came to one, is theirs as much (map.ts isSender). */
   function replyRecipients(payload: GPart | undefined, all = true) {
     return (all ? replyAllRecipients : replySenderRecipients)({
       from: parseAddressList(header(payload, "From"), 1),
       replyTo: parseAddressList(header(payload, "Reply-To")),
       to: parseAddressList(header(payload, "To")),
       cc: parseAddressList(header(payload, "Cc")),
-    }, email);
+    }, email, accountAddresses(email));
   }
 
   async function draftRecipientPreview(threadId: string, ctx: RequestContext): Promise<ActionResult<"draft_recipient_preview">> {
@@ -725,7 +974,7 @@ export function createGmailSource(o: {
     let raw: string;
     try {
       raw = rawForGmail(
-        buildMessage({ from: self(), to, cc, ...(extra.bcc?.length ? { bcc: extra.bcc.map((address) => ({ address })) } : {}), subject, text, ...(h.data.inReplyTo ? { inReplyTo: h.data.inReplyTo } : {}), ...(h.data.references ? { references: h.data.references } : {}), date: new Date(now()), ...(attachment ? { attachment } : {}), ...(extra.files?.length ? { attachments: extra.files } : {}), ...(extra.draft ? { draft: true } : {}) }),
+        buildMessage({ from: self(), to, cc, ...(extra.bcc?.length ? { bcc: extra.bcc.map((address) => ({ address })) } : {}), subject, text, ...(h.data.inReplyTo ? { inReplyTo: h.data.inReplyTo } : {}), ...(h.data.references ? { references: h.data.references } : {}), date: new Date(now()), ...(attachment ? { attachment } : {}), ...(extra.files?.length ? { attachments: extra.files } : {}), ...(extra.draft ? { draft: true } : {}), ...(extra.signature ? { signature: extra.signature } : {}) }),
       );
     } catch {
       return fail("BAD_PARAMS", "An address is not valid.");
@@ -742,7 +991,8 @@ export function createGmailSource(o: {
 
   /** A reply-all in the thread (`all` false: to the sender only, task #181); with a file, multipart/mixed (still threaded). */
   async function sendReply(threadId: string, text: string, replyTo: string | undefined, ctx: RequestContext, attachment?: OutgoingFile, all = true, extra: MailExtra = {}): Promise<Out<{ id: string; threadId: string }>> {
-    const b = await buildReply(threadId, text, replyTo, ctx, false, attachment, all, extra);
+    const sig = await signature(ctx);
+    const b = await buildReply(threadId, text, replyTo, ctx, false, attachment, all, { ...extra, ...(sig ? { signature: sig } : {}) });
     if (!b.ok) return b;
     const r = await client.write(client.path(["messages", "send"]), { raw: b.data.raw, threadId }, opts(ctx));
     if (!r.ok) return r;
@@ -752,9 +1002,10 @@ export function createGmailSource(o: {
   }
 
   async function compose(p: { to: string[]; cc?: string[]; bcc?: string[]; subject: string; text?: string }, ctx: RequestContext, attachment?: OutgoingFile, files: OutgoingFile[] = []): Promise<Out<{ id: string; threadId: string }>> {
+    const sig = await signature(ctx);
     let raw: string;
     try {
-      raw = rawForGmail(buildMessage({ from: self(), to: p.to.map((a) => ({ address: a })), cc: (p.cc ?? []).map((a) => ({ address: a })), ...(p.bcc?.length ? { bcc: p.bcc.map((a) => ({ address: a })) } : {}), subject: p.subject, text: p.text ?? "", date: new Date(now()), ...(attachment ? { attachment } : {}), ...(files.length ? { attachments: files } : {}) }));
+      raw = rawForGmail(buildMessage({ from: self(), to: p.to.map((a) => ({ address: a })), cc: (p.cc ?? []).map((a) => ({ address: a })), ...(p.bcc?.length ? { bcc: p.bcc.map((a) => ({ address: a })) } : {}), subject: p.subject, text: p.text ?? "", date: new Date(now()), ...(attachment ? { attachment } : {}), ...(files.length ? { attachments: files } : {}), ...(sig ? { signature: sig } : {}) }));
     } catch {
       return fail("BAD_PARAMS", "An address is not valid.");
     }
@@ -781,15 +1032,16 @@ export function createGmailSource(o: {
     let total = (extra?.bytes.length ?? 0) + more.reduce((n, f) => n + f.bytes.length, 0);
     for (const part of forwardParts(msg.payload)) {
       const size = typeof part.body?.size === "number" ? part.body.size : 0;
-      if (total + size > MAX_MEDIA_BYTES) return fail("TOO_LARGE", "This email's files are larger than an email may carry (25 MiB all together). Forward it without them from Gmail.");
+      if (total + size > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `This email's files are larger than an email may carry (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB all together). Forward it without them from Gmail.`);
       const bytes = await partBytes(messageId, part, ctx);
       if (!bytes) return fail("UPSTREAM_DOWN", "Gmail sent an unreadable attachment. Try again.");
       total += bytes.length;
-      if (total > MAX_MEDIA_BYTES) return fail("TOO_LARGE", "This email's files are larger than an email may carry (25 MiB all together). Forward it without them from Gmail.");
+      if (total > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `This email's files are larger than an email may carry (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB all together). Forward it without them from Gmail.`);
       const type = String(part.mimeType ?? "").toLowerCase();
       files.push({ fileName: headerText(part.filename, 255) || "file", mimeType: MIME_RE.test(type) ? type : "application/octet-stream", bytes });
     }
-    const body = forwardText(p.text ?? "", { from: h("From"), date: h("Date"), subject: h("Subject"), to: h("To"), cc: h("Cc"), body: messageBody(msg.payload) ?? "" });
+    // Task #507: the signature under the owner's note, above the forwarded message, where Gmail's own forward has it.
+    const body = forwardText(signedText(p.text ?? "", await signature(ctx)), { from: h("From"), date: h("Date"), subject: h("Subject"), to: h("To"), cc: h("Cc"), body: messageBody(msg.payload) ?? "" });
     let raw: string;
     try {
       raw = rawForGmail(buildMessage({ from: self(), to: p.to.map((a) => ({ address: a })), cc: (p.cc ?? []).map((a) => ({ address: a })), ...(p.bcc?.length ? { bcc: p.bcc.map((a) => ({ address: a })) } : {}), subject: forwardSubject(h("Subject")), text: body, plain: true, date: new Date(now()), ...(extra ? { attachment: extra } : {}), attachments: [...more, ...files] }));
@@ -805,24 +1057,35 @@ export function createGmailSource(o: {
     return { ok: true, data: { id, threadId: tid } };
   }
 
-  /** An attachment's bytes (Gmail sends it whole, base64url). */
+  /**
+   * An attachment's bytes (Gmail sends it whole, base64url). Task #508 (audit inbox-4): its part (type, name, size) is looked
+   * up in the message as the thread's read just got it whole (fullKept: read_chat gave the file's URL, and get_media comes
+   * right after), and Gmail is asked for the message, as before, only when that copy is not kept (any more) or has no such
+   * part. The size is checked before the download either way.
+   */
   async function attachment(messageId: string, attachmentId: string, ctx: RequestContext): Promise<Out<{ mimeType: string; fileName: string | null; bytes: Uint8Array }>> {
-    const m = await client.get(client.path(["messages", messageId], { format: "full" }), opts(ctx));
-    if (!m.ok) return m;
-    let part: GPart | null = null;
-    const walk = (p: GPart | undefined, d: number) => {
-      if (!p || d > 12 || part) return;
-      if (p.body?.attachmentId === attachmentId) part = p;
-      for (const c of p.parts ?? []) walk(c, d + 1);
+    const partOf = (m: GMessage | null | undefined): GPart | null => {
+      let part: GPart | null = null;
+      const walk = (p: GPart | undefined, d: number) => {
+        if (!p || d > 12 || part) return;
+        if (p.body?.attachmentId === attachmentId) part = p;
+        for (const c of p.parts ?? []) walk(c, d + 1);
+      };
+      walk(m?.payload, 0);
+      return part;
     };
-    walk((m.body as GMessage).payload, 0);
-    const found = part as GPart | null;
-    if (found && typeof found.body?.size === "number" && found.body.size > MAX_MEDIA_BYTES) return fail("TOO_LARGE", "This file is larger than J-Inbox relays (25 MiB).");
-    const a = await client.get(client.path(["messages", messageId, "attachments", attachmentId]), opts(ctx));
+    let found = partOf(fullKeptOf(messageId)?.m);
+    if (!found) {
+      const m = await client.get(client.path(["messages", messageId], { format: "full" }), opts(ctx));
+      if (!m.ok) return m;
+      found = partOf(m.body as GMessage);
+    }
+    if (found && typeof found.body?.size === "number" && found.body.size > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `This file is larger than J-Inbox relays (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB).`);
+    const a = await client.get(client.path(["messages", messageId, "attachments", attachmentId]), { ...opts(ctx), download: true });
     if (!a.ok) return a;
     const bytes = typeof a.body?.data === "string" ? b64urlToBytes(a.body.data) : null;
     if (!bytes) return fail("UPSTREAM_DOWN", "Gmail sent an unreadable attachment.");
-    if (bytes.length > MAX_MEDIA_BYTES) return fail("TOO_LARGE", "This file is larger than J-Inbox relays (25 MiB).");
+    if (bytes.length > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `This file is larger than J-Inbox relays (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB).`);
     const declared = String(found?.mimeType ?? "").toLowerCase();
     let mimeType = declared.length >= 3 && declared.length <= 255 && MIME_RE.test(declared) ? declared : "application/octet-stream";
     if (mimeType === "application/octet-stream") mimeType = sniffImageType(bytes) ?? mimeType;
@@ -842,15 +1105,20 @@ export function createGmailSource(o: {
       fullKept.delete(k);
     }
   };
-  /** The message as a thread read just got it, if still fresh and of that thread (a draft is refused after, as ever). */
-  const fullOf = (messageId: string, threadId: string): GMessage | null => {
+  /** The message as a thread read just got it, and its thread, if still fresh (no draft is kept: threadMessages leaves them out). */
+  const fullKeptOf = (messageId: string): { threadId: string; m: GMessage } | null => {
     const f = fullKept.get(messageId);
     if (!f) return null;
     if (f.until <= now()) {
       fullKept.delete(messageId);
       return null;
     }
-    return f.threadId === threadId ? f.m : null;
+    return f;
+  };
+  /** That message, if of that thread (a draft is refused after, as ever). */
+  const fullOf = (messageId: string, threadId: string): GMessage | null => {
+    const f = fullKeptOf(messageId);
+    return f && f.threadId === threadId ? f.m : null;
   };
 
   // Messages do not change; drafts are refused before they get here. Bounded, gone with the process, and gone when their time is up: a timer, not the next read.
@@ -918,12 +1186,12 @@ export function createGmailSource(o: {
     }
   }
 
-  /** A part's bytes, held in the message or by attachmentId. null: unreadable. */
+  /** A part's bytes, held in the message or by attachmentId (a download: to the request's deadline, see GCallOptions). null: unreadable. */
   async function partBytes(messageId: string, p: GPart, ctx: RequestContext): Promise<Uint8Array | null> {
     if (typeof p.body?.data === "string") return b64urlToBytes(p.body.data);
     const id = p.body?.attachmentId;
     if (typeof id !== "string" || !GMAIL_ATTACHMENT_ID_RE.test(id)) return null;
-    const a = await client.get(client.path(["messages", messageId, "attachments", id]), opts(ctx));
+    const a = await client.get(client.path(["messages", messageId, "attachments", id]), { ...opts(ctx), download: true });
     return a.ok && typeof a.body?.data === "string" ? b64urlToBytes(a.body.data) : null;
   }
 
@@ -1033,8 +1301,43 @@ export function createGmailSource(o: {
     while (draftWords.size > DRAFT_WORDS_KEPT) draftWords.delete(draftWords.keys().next().value!);
     while (draftSaved.size > DRAFT_WORDS_KEPT) draftSaved.delete(draftSaved.keys().next().value!);
   };
+  /**
+   * The files of the drafts saved from here as each save left them: the message Gmail made of that save, and each file's
+   * bytes by the ref it has on it. Every save of a draft with files used to fetch them all from Gmail again (bug hunt #499:
+   * a 20 MB file, 20 MB down at each pause in typing). Used only while Gmail's draft is still that message: a change
+   * made elsewhere (Gmail numbers each version of a draft anew) fetches them again. Memory only, bounded.
+   */
+  const draftFiles = new Map<string, { messageId: string; files: Map<string, Uint8Array>; bytes: number; at: number }>();
+  /** Task #499 review: the drafts not saved from here for DRAFT_FILES_KEPT_MS go (their composer closed, sent or deleted in Gmail itself). */
+  const dropStaleFiles = () => {
+    const t = now();
+    for (const [id, e] of draftFiles) if (t - e.at > DRAFT_FILES_KEPT_MS) draftFiles.delete(id);
+  };
+  const keepFiles = (draftId: string, messageId: string, files: { ref: string; bytes: Uint8Array }[]) => {
+    draftFiles.delete(draftId);
+    dropStaleFiles();
+    const bytes = files.reduce((n, f) => n + f.bytes.length, 0);
+    if (!files.length || bytes > DRAFT_FILES_KEPT_BYTES) return;
+    draftFiles.set(draftId, { messageId, files: new Map(files.map((f) => [f.ref, f.bytes])), bytes, at: now() });
+    // The oldest go first; this one fits by itself.
+    let total = 0;
+    for (const e of draftFiles.values()) total += e.bytes;
+    for (const [id, e] of draftFiles) {
+      if (total <= DRAFT_FILES_KEPT_BYTES) break;
+      draftFiles.delete(id);
+      total -= e.bytes;
+    }
+  };
+  const keptFiles = (draftId: string, messageId: string): Map<string, Uint8Array> | null => {
+    dropStaleFiles();
+    const e = draftFiles.get(draftId);
+    if (!e) return null;
+    if (e.messageId === messageId && now() - e.at <= DRAFT_FILES_KEPT_MS) return e.files;
+    draftFiles.delete(draftId);
+    return null;
+  };
   const sameWords = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
-  const addresses = (list: EmailPerson[] | undefined) => (list ?? []).map((p) => p.address.toLowerCase()).filter((a) => parse(emailRecipient, a).ok).slice(0, 50);
+  const addresses = (list: EmailPerson[] | undefined) => (list ?? []).map((p) => p.address.toLowerCase()).filter((a) => parse(emailRecipient, a).ok).slice(0, MAX_EMAIL_RECIPIENTS);
 
   /** A draft's files (its message's attachments), each with its ref (mail-compose.ts mailFileRefOf) and the part its bytes are in. */
   async function draftFilesOf(payload: GPart | undefined): Promise<{ file: MailDraftFile; part: GPart }[]> {
@@ -1083,7 +1386,7 @@ export function createGmailSource(o: {
    * name, type and size, is not put on twice: an agent's file on its mirrored draft). All files together at most
    * MAX_MEDIA_BYTES. A new email's draft is a thread of its own, which Gmail may number anew with each save.
    */
-  async function saveDraft(c: DraftContent, ctx: RequestContext): Promise<Out<MailDraftView & { messageId: string }>> {
+  async function saveDraft(c: DraftContent, ctx: RequestContext, sig = ""): Promise<Out<MailDraftView & { messageId: string }>> {
     let kept: { file: MailDraftFile; bytes: Uint8Array }[] = [];
     const threadId = c.threadId;
     if (c.draftId) {
@@ -1091,13 +1394,15 @@ export function createGmailSource(o: {
       if (!d.ok) return d;
       if (c.threadId && d.data.threadId !== c.threadId) return fail("BAD_PARAMS", "That draft is in another email thread.");
       const drop = new Set(c.drop ?? []);
+      // Still the version saved from here: its files as that save had them, not fetched again.
+      const had = keptFiles(c.draftId, d.data.id!);
       let total = 0;
       for (const f of await draftFilesOf(d.data.payload)) {
         if (drop.has(f.file.ref)) continue;
         total += f.file.size;
-        if (total > MAX_MEDIA_BYTES) return fail("TOO_LARGE", "This draft's files are larger than an email may carry (25 MiB all together).");
+        if (total > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `This draft's files are larger than an email may carry (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB all together).`);
         checkTime(ctx);
-        const bytes = await partBytes(d.data.id!, f.part, ctx);
+        const bytes = had?.get(f.file.ref) ?? (await partBytes(d.data.id!, f.part, ctx));
         if (!bytes) return fail("UPSTREAM_DOWN", "Gmail sent an unreadable attachment. Try again.");
         kept.push({ file: { ...f.file, size: bytes.length }, bytes });
       }
@@ -1105,17 +1410,17 @@ export function createGmailSource(o: {
     const same = (f: OutgoingFile) => kept.some((k) => k.file.fileName === (sanitizeFileName(f.fileName) || "file") && k.file.mimeType === cleanMimeType(f.mimeType) && k.file.size === f.bytes.length);
     const added = (c.files ?? []).filter((f) => !same(f));
     const files: OutgoingFile[] = [...kept.map((k) => ({ fileName: k.file.fileName, mimeType: k.file.mimeType, bytes: k.bytes })), ...added];
-    if (files.reduce((n, f) => n + f.bytes.length, 0) > MAX_MEDIA_BYTES) return fail("TOO_LARGE", "These files are larger than an email may carry (25 MiB all together).");
+    if (files.reduce((n, f) => n + f.bytes.length, 0) > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `These files are larger than an email may carry (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB all together).`);
     let raw: string;
     let head: { targetId?: string; subject: string; to: string[]; cc: string[] };
     if (threadId) {
-      const b = await buildReply(threadId, c.text, c.replyTo, ctx, false, undefined, c.all !== false, { ...(c.to ? { to: c.to } : {}), ...(c.cc ? { cc: c.cc } : {}), ...(c.bcc ? { bcc: c.bcc } : {}), ...(c.subject !== undefined ? { subject: c.subject } : {}), files, draft: true });
+      const b = await buildReply(threadId, c.text, c.replyTo, ctx, false, undefined, c.all !== false, { ...(c.to ? { to: c.to } : {}), ...(c.cc ? { cc: c.cc } : {}), ...(c.bcc ? { bcc: c.bcc } : {}), ...(c.subject !== undefined ? { subject: c.subject } : {}), files, draft: true, ...(sig ? { signature: sig } : {}) });
       if (!b.ok) return b;
       raw = b.data.raw;
       head = { targetId: b.data.head.targetId, subject: b.data.head.subject, to: addresses(b.data.head.to), cc: addresses(b.data.head.cc) };
     } else {
       try {
-        raw = rawForGmail(buildMessage({ from: self(), to: (c.to ?? []).map((address) => ({ address })), cc: (c.cc ?? []).map((address) => ({ address })), ...(c.bcc?.length ? { bcc: c.bcc.map((address) => ({ address })) } : {}), subject: c.subject ?? "", text: c.text, date: new Date(now()), ...(files.length ? { attachments: files } : {}), draft: true }));
+        raw = rawForGmail(buildMessage({ from: self(), to: (c.to ?? []).map((address) => ({ address })), cc: (c.cc ?? []).map((address) => ({ address })), ...(c.bcc?.length ? { bcc: c.bcc.map((address) => ({ address })) } : {}), subject: c.subject ?? "", text: c.text, date: new Date(now()), ...(files.length ? { attachments: files } : {}), draft: true, ...(sig ? { signature: sig } : {}) }));
       } catch {
         return fail("BAD_PARAMS", "An address is not valid.");
       }
@@ -1129,6 +1434,9 @@ export function createGmailSource(o: {
     if (typeof draftId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(draftId) || typeof msg?.id !== "string" || !GMAIL_ID_RE.test(msg.id) || typeof msg?.threadId !== "string" || !GMAIL_ID_RE.test(msg.threadId))
       return fail("UNKNOWN_OUTCOME", "Gmail took the draft but its answer was unreadable. Look in Drafts before saving again.");
     keepWords(draftId, c.text);
+    // By the refs the next save reads off this message (draftFilesOf: in order, counted from none).
+    const refs = await newFileRefs(files, []);
+    keepFiles(draftId, msg.id, files.map((f, i) => ({ ref: refs[i]!.ref, bytes: f.bytes })));
     return {
       ok: true,
       data: {
@@ -1139,13 +1447,22 @@ export function createGmailSource(o: {
         to: head.to,
         cc: head.cc,
         bcc: c.bcc ?? [],
-        subject: headerText(head.subject, 500),
+        subject: headerText(head.subject, MAX_EMAIL_SUBJECT_LENGTH),
         text: c.text,
         files: [...kept.map((k) => k.file), ...(await newFileRefs(added, kept.map((k) => k.file)))],
         updatedAt: new Date(now()).toISOString(),
         messageId: msg.id,
       },
     };
+  }
+
+  /** Task #507: `text` without the signature block (signedText) at its end, when that is what ends it. */
+  function unsigned(text: string, sig: string): string {
+    const words = signatureText(sig);
+    if (!words) return text;
+    const at = text.lastIndexOf("-- \n");
+    if (at < 0 || (at > 0 && text[at - 1] !== "\n")) return text;
+    return sameWords(text.slice(at + 4), words) ? text.slice(0, at) : text;
   }
 
   /** email_draft_get: a draft as the composer resumes it (the Markdown saved from here, unless Gmail's words changed since). */
@@ -1158,9 +1475,17 @@ export function createGmailSource(o: {
     const real = threadMessages(t.body as GThread);
     const inReplyTo = header(m.payload, "In-Reply-To").trim();
     const replyTo = real.length ? (real.find((x) => header(x.payload, "Message-ID").trim() === inReplyTo) ?? real.at(-1)!).id : undefined;
+    // Task #507: a draft with the signature in it (begun in Gmail, or one whose send from here did not go through): its words
+    // alone come back, by the block the signature is in, so the next send does not sign twice.
+    const html = messageHtml(m.payload);
+    const bare = html === null ? null : withoutSignatureBlock(html);
     const plain = sanitizeText(messageBody(m.payload) ?? "");
     const saved = draftWords.get(draftId);
-    const words = saved !== undefined && sameWords(emailMarkdownToText(saved), plain) ? saved : splitQuoted(plain).main.replace(/\s+$/, "");
+    const sig = ownSignature(email);
+    const words =
+      saved !== undefined && (sameWords(emailMarkdownToText(saved), plain) || (sig !== "" && sameWords(signedText(emailMarkdownToText(saved), sig), plain)))
+        ? saved
+        : unsigned(splitQuoted(bare !== null ? sanitizeText(emailHtmlToText(bare)) : plain).main, sig).replace(/\s+$/, "");
     const at = Number(m.internalDate);
     return {
       ok: true,
@@ -1172,7 +1497,7 @@ export function createGmailSource(o: {
         to: addresses(parseAddressList(header(m.payload, "To"))),
         cc: addresses(parseAddressList(header(m.payload, "Cc"))),
         bcc: addresses(parseAddressList(header(m.payload, "Bcc"))),
-        subject: headerText(header(m.payload, "Subject"), 500),
+        subject: headerText(header(m.payload, "Subject"), MAX_EMAIL_SUBJECT_LENGTH),
         text: truncateText(words, MAX_SEND_TEXT_LENGTH).text,
         files: (await draftFilesOf(m.payload)).map((f) => f.file).slice(0, 20),
         updatedAt: new Date(Number.isFinite(at) && at > 0 ? at : now()).toISOString(),
@@ -1208,6 +1533,7 @@ export function createGmailSource(o: {
   /** email_draft_delete (users.drafts.delete). false: it was not there any more. */
   async function deleteDraft(draftId: string, ctx: RequestContext): Promise<Out<boolean>> {
     const r = await client.del(client.path(["drafts", draftId]), opts(ctx));
+    if (r.ok || r.error.code === "NOT_FOUND") draftFiles.delete(draftId);
     if (r.ok) return { ok: true, data: true };
     return r.error.code === "NOT_FOUND" ? { ok: true, data: false } : r;
   }
@@ -1220,7 +1546,8 @@ export function createGmailSource(o: {
    * known, lately): that email, as this send's (a retry is then the same send); otherwise NOT_FOUND, DRAFT_GONE_MESSAGE.
    */
   async function sendDraftAs(c: DraftContent & { draftId: string }, ctx: RequestContext): Promise<Out<{ id: string; threadId: string }>> {
-    const saved = await saveDraft(c, ctx);
+    // Task #507: this last save, the one that goes, carries the signature (a draft kept in Drafts never does: getDraft).
+    const saved = await saveDraft(c, ctx, await signature(ctx));
     if (!saved.ok) return saved.error.code === "NOT_FOUND" && saved.error.message.startsWith("That draft is not in Gmail") ? draftGone(c, ctx) : saved;
     const r = await client.write(client.path(["drafts", "send"]), { id: saved.data.draftId }, opts(ctx));
     if (!r.ok) return r.error.code === "NOT_FOUND" ? fail("UNKNOWN_OUTCOME", "Gmail lost the draft as it was being sent. Look in Sent before sending again.") : r;
@@ -1228,6 +1555,7 @@ export function createGmailSource(o: {
     const tid = r.body?.threadId;
     if (typeof id !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(id) || typeof tid !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(tid)) return fail("UNKNOWN_OUTCOME", "Gmail accepted the email but its answer was unreadable. Check Sent before sending again.");
     draftWords.delete(saved.data.draftId);
+    draftFiles.delete(saved.data.draftId);
     return { ok: true, data: { id, threadId: tid } };
   }
 
@@ -1314,5 +1642,5 @@ export function createGmailSource(o: {
     return { ok: true, data: { emailAddress: e, historyId: h } };
   }
 
-  return { email, client, sendAs, sentName, listThreads, threadIDs, unread, readThread, readCursor, search, markRead, modifyThread, labelThread, unsubscribe, draftReply, draftRecipientPreview, sendReply, compose, forward, attachment, emailHtml, profile, saveDraft, getDraft, draftOfThread, deleteDraft, sendDraftAs, mirrorState, recipients };
+  return { email, client, historyChanged: changed, sendAs, sentName, signatureWords, listThreads, threadIDs, unread, readThread, readCursor, search, markRead, modifyThread, labelThread, unsubscribe, draftReply, draftRecipientPreview, sendReply, compose, forward, attachment, emailHtml, profile, saveDraft, getDraft, draftOfThread, deleteDraft, sendDraftAs, mirrorState, recipients };
 }

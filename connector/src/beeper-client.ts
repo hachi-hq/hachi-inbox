@@ -4,8 +4,12 @@
 import { makeError, sanitizeLine, type ErrorBody, type ErrorCode } from "@j-inbox/protocol";
 
 export type BeeperClientOptions = { baseURL: string; token: string; timeoutMs?: number; maxBodyBytes?: number; fetchImpl?: typeof fetch };
-/** `detail`: on a 4xx, Beeper's own one-line reason (its `message`), for refusals the owner should read (a file a network does not take). */
-export type BeeperCall = { ok: true; status: number; body: any } | { ok: false; error: ErrorBody; detail?: string; status?: number };
+/**
+ * `detail`: on a 4xx, Beeper's own one-line reason (its `message`), for refusals the owner should read (a file a network does not take).
+ * `accountUnavailable`: hachi-bridged's 409 ACCOUNT_UNAVAILABLE or PAUSED (the chat's account is not connected, or the owner's
+ * plan paused its chat app): nothing was done, and it changes once the owner links the account again or keeps the app.
+ */
+export type BeeperCall = { ok: true; status: number; body: any } | { ok: false; error: ErrorBody; detail?: string; status?: number; accountUnavailable?: true };
 /**
  * The request's cancel/deadline signal. Already aborted: the call is not made (TIMEOUT). `timeoutMs`:
  * this call's own limit instead of the client's (a sign-in step that waits for the phone).
@@ -80,6 +84,17 @@ function pausedWords(status: number, text: string): string | undefined {
     return j && typeof j === "object" && j.code === "PAUSED" && typeof j.message === "string" ? sanitizeLine(j.message, 200) || undefined : undefined;
   } catch {
     return undefined;
+  }
+}
+
+/** hachi-bridged's 409 for a chat whose account is not usable just now (BeeperCall.accountUnavailable). */
+function accountUnavailable(status: number, text: string): boolean {
+  if (status !== 409) return false;
+  try {
+    const j = JSON.parse(text);
+    return !!j && typeof j === "object" && (j.code === "ACCOUNT_UNAVAILABLE" || j.code === "PAUSED");
+  } catch {
+    return false;
   }
 }
 
@@ -158,7 +173,10 @@ export function createBeeperClient(o: BeeperClientOptions): BeeperClient {
     } catch (e) {
       return fail({ network: networkKind(e), write });
     }
-    if (res.status < 200 || res.status > 299) return fail({ status: res.status, write }, reasonIn(text), pausedWords(res.status, text));
+    if (res.status < 200 || res.status > 299) {
+      const f = fail({ status: res.status, write }, reasonIn(text), pausedWords(res.status, text));
+      return accountUnavailable(res.status, text) ? { ...f, accountUnavailable: true } as BeeperCall : f;
+    }
     if (res.status === 204 || text === "") return { ok: true, status: res.status, body: null };
     try {
       return { ok: true, status: res.status, body: JSON.parse(text) };

@@ -69,6 +69,11 @@ export type PreviewFillerOptions = {
   concurrency?: number;
   /** Answers kept (default 2000, oldest out first). */
   max?: number;
+  /**
+   * Task #508 (HAC-231): an answer that came after a list's wait and says what a preview was: the list went out without it
+   * (agent-copy.ts: a copy of that list would keep the bare preview; the next list has it).
+   */
+  late?: () => void;
 };
 
 /** Fills bare previews of mapped list rows in place (rows built for this one result only). */
@@ -116,7 +121,8 @@ export function createPreviewFiller(o: PreviewFillerOptions) {
       // An answer that comes after the wait is only remembered: the rows may be on their way already.
       let open = true;
       const apply = (row: { value: ChatSummary; urls: string[] }, f: Found | null | undefined) => {
-        if (!open || !f?.value) return;
+        if (!f?.value) return;
+        if (!open) return void o.late?.();
         // A copy: the remembered answer serves later lists too.
         row.value.preview = { ...f.value };
         row.urls.push(...f.urls);

@@ -1,13 +1,13 @@
 // The connector's Gmail side: the accounts (gmail.json + Keychain), one client and source per
 // account, connecting a new account (gmail_connect), removing one (revoke at Google, forget),
 // and the history poller; each account's people's photos (people.ts), read on start and daily.
-import { aliasesOf, forgetOwnAddresses, knowsOwnAddresses, sendAsNamesOf, setOwnAddresses } from "./own.ts";
+import { aliasesOf, forgetOwnAddresses, knowsOwnAddresses, sendAsNamesOf, setOwnAddresses, signaturesOf } from "./own.ts";
 import { GMAIL_NETWORK, gmailAccountID, lacksPhotoScopes, makeError, normalizeGmailAddress, type Account, type ErrorBody, type EventFrame } from "@j-inbox/protocol";
 import type { RequestContext } from "../actions.ts";
 import type { SecretStore } from "../secrets.ts";
 import { GmailAccounts } from "./accounts.ts";
 import { createGmailClient, revokeAtGoogle, type RefreshFn } from "./client.ts";
-import { GmailPoller } from "./poller.ts";
+import { GmailPoller, type PollerOptions } from "./poller.ts";
 import { createGmailSource, type GmailSource } from "./source.ts";
 import { ThreadMetaCache } from "./meta-cache.ts";
 import { PEOPLE_REFRESH_MS, PeoplePhotos, type PhotoBytes } from "./people.ts";
@@ -46,6 +46,12 @@ export type GmailServiceOptions = {
   unsubscribeFetch?: typeof fetch;
   /** Task #356: a list's host's addresses (tests: a fake). Default DNS. */
   resolveHost?: (host: string) => Promise<string[]>;
+  /**
+   * Task #508 (HAC-231): something that may change what a chat list answers (agent-copy.ts): each source's changes (its
+   * writes, the poller's history), an account connected, removed, paused or needing reconnecting (or connected again), its
+   * people's photos or its own addresses read again.
+   */
+  listsChanged?: () => void;
 };
 
 const err = (code: ErrorBody["code"], message: string) => ({ ok: false as const, error: makeError(code, message) });
@@ -79,15 +85,20 @@ export function createGmailService(o: GmailServiceOptions) {
       onReauth: () => {
         if (accounts.get(email)?.status !== "reconnect_required") {
           accounts.setStatus(email, "reconnect_required");
+          o.listsChanged?.();
           o.onLifecycle?.("gmail.reauth");
           o.log?.("gmail: an account needs reconnecting");
         }
       },
-      onHealthy: () => accounts.setStatus(email, "connected"),
+      onHealthy: () => {
+        const was = accounts.get(email)?.status;
+        accounts.setStatus(email, "connected");
+        if (was !== undefined && was !== "connected") o.listsChanged?.();
+      },
     });
-    const people = new PeoplePhotos({ email, client, fetchImpl: o.photoFetch ?? o.fetchImpl, now: o.now, log: o.log, onChange: (a) => o.onPhotos?.(email, a) });
+    const people = new PeoplePhotos({ email, client, fetchImpl: o.photoFetch ?? o.fetchImpl, now: o.now, log: o.log, onChange: (a) => (o.listsChanged?.(), o.onPhotos?.(email, a)) });
     photos.set(email, people);
-    s = createGmailSource({ email, client, scan: o.scan, now: o.now, metaCache, photo: (a) => people.photoFor(a), contacts: () => people.contacts(), unsubscribeFetch: o.unsubscribeFetch, resolveHost: o.resolveHost });
+    s = createGmailSource({ email, client, scan: o.scan, now: o.now, metaCache, photo: (a) => people.photoFor(a), contacts: () => people.contacts(), unsubscribeFetch: o.unsubscribeFetch, resolveHost: o.resolveHost, listsChanged: o.listsChanged });
     sources.set(email, s);
     return s;
   }
@@ -114,7 +125,8 @@ export function createGmailService(o: GmailServiceOptions) {
         if (found?.ok) sentNames.set(email, found.name);
         names = sendAsNamesOf(r.data, sentNames.get(email));
       }
-      setOwnAddresses(email, aliases, names);
+      setOwnAddresses(email, aliases, names, signaturesOf(r.data));
+      o.listsChanged?.();
     }
   }
 
@@ -172,6 +184,7 @@ export function createGmailService(o: GmailServiceOptions) {
         return err("INTERNAL", "The connector could not store the account in the Keychain.");
       }
       if (isNew) o.onNewAccount?.(email);
+      o.listsChanged?.();
       // A fresh client (a reconnect replaces the token, maybe with people's photos now). The history position stays
       // (2026-11-16): it is the same mailbox, and what happened in it while it could not be read is announced, not skipped.
       sources.delete(email);
@@ -191,6 +204,7 @@ export function createGmailService(o: GmailServiceOptions) {
     /** Task #121: pause or resume an account; a resume reads on at once. False: no such account. */
     setPaused(email: string, on: boolean): boolean {
       const ok = accounts.setPaused(email, on);
+      if (ok) o.listsChanged?.();
       if (ok && !on) void poller?.pollAll();
       return ok;
     },
@@ -209,18 +223,19 @@ export function createGmailService(o: GmailServiceOptions) {
       metaCache.forget(email);
       forgetOwnAddresses(email);
       sentNames.delete(email);
+      o.listsChanged?.();
       o.onLifecycle?.("gmail.removed");
       return { ok: true, revoked };
     },
 
-    /** `send` true = handed to a connected cloud link; `canSend` false while the link is down (see GmailPoller). */
-    startPolling(send: (f: EventFrame) => boolean, canSend?: () => boolean) {
+    /** `send` true = handed to a connected cloud link; `canSend` false while the link is down; `delivery`: whether the cloud got it; `historyLost` (see GmailPoller). */
+    startPolling(send: (f: EventFrame) => boolean, canSend?: () => boolean, more: Pick<PollerOptions, "delivery" | "historyLost"> = {}) {
       for (const { email } of accounts.list()) if (!knowsOwnAddresses(email)) setOwnAddresses(email, []);
       void refreshOwnAddresses();
       setInterval(() => void refreshOwnAddresses(), OWN_ADDRESSES_REFRESH_MS).unref?.();
       void refreshPhotos();
       setInterval(() => void refreshPhotos(), o.photosRefreshMs ?? PEOPLE_REFRESH_MS).unref?.();
-      poller ??= new GmailPoller({ sources: () => this.sources(), send, canSend, intervalMs: o.pollIntervalMs, activeIntervalMs: o.activePollIntervalMs, log: o.log, skip: (e) => accounts.get(e)?.status === "reconnect_required" || accounts.get(e)?.paused === true, stored: (e) => accounts.historyId(e), keep: (e, id) => accounts.setHistoryId(e, id) });
+      poller ??= new GmailPoller({ sources: () => this.sources(), send, canSend, now: o.now, intervalMs: o.pollIntervalMs, activeIntervalMs: o.activePollIntervalMs, log: o.log, skip: (e) => accounts.get(e)?.status === "reconnect_required" || accounts.get(e)?.paused === true, stored: (e) => accounts.historyId(e), keep: (e, id) => accounts.setHistoryId(e, id), ...more });
       poller.start();
     },
     /** The cloud's viewers count: poll faster while the owner has a page open. */
@@ -232,6 +247,23 @@ export function createGmailService(o: GmailServiceOptions) {
     },
     pollNow(): Promise<void> {
       return poller?.pollAll() ?? Promise.resolve();
+    },
+    /**
+     * Task #508 (HAC-231): whether every account's mail is as last heard of, asked now (GmailPoller.current: each account's
+     * history read at once, or within the last GMAIL_CURRENT_MS). True with no account; false while nothing polls.
+     */
+    async current(): Promise<boolean> {
+      const all = accounts.list();
+      // Task #508 (review): a paused account is never polled, so it is never known current: said at once, no other
+      // account's history read for an answer worked out afresh anyway.
+      if (all.some((a) => a.paused === true)) return false;
+      // An account needing reconnecting is not listed (service.ts sourcesNow) or fails its listing (failedSources: no
+      // copy); its coming back counts as a change (onHealthy, connect). It does not keep the others' copies from use.
+      const emails = all.filter((a) => a.status !== "reconnect_required").map((a) => a.email);
+      if (!emails.length) return true;
+      const p = poller;
+      if (!p) return false;
+      return (await Promise.all(emails.map((e) => p.current(e)))).every(Boolean);
     },
     stopPolling() {
       poller?.stop();

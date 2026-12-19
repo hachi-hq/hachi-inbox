@@ -35,18 +35,33 @@ import { syncFrame } from "./sync.ts";
 import { beeperHealth, chatID, emailRecipient, messageID, ownId, versionString } from "./model.ts";
 import { SNOOZE_REASONS } from "./snooze.ts";
 import { draftMeta, MAX_ACTIVE_DRAFTS, raftAgentID } from "./drafts.ts";
+import { askEdits, askView } from "./send-card.ts";
 import { delegationMeta } from "./delegations.ts";
 import { TRIAGE_TAUGHT, triageLiveFields, triageRouteLiveFields } from "./triage.ts";
 import { readListsLiveFields, readMarksLiveFields } from "./read-marks.ts";
 import { storyKey } from "./stories.ts";
-import { HACHI_CHAT_WRITING_MAX, hachiChatAt, hachiChatRequestID } from "./hachi-chat.ts";
-import { approvalView, canonicalOrigin, MAX_PENDING_APPROVALS_PER_ROOM } from "./agent.ts";
+import { HACHI_CHAT_PARTS_MAX, HACHI_CHAT_WRITING_MAX, hachiChatAt, hachiChatRequestID } from "./hachi-chat.ts";
+import { hachiDaemonLiveFields, hachiDaemonLoginLiveFields, hachiStepLiveFields, hachiTurnLiveFields } from "./hachi-hub.ts";
+import { approvalView, canonicalOrigin } from "./agent.ts";
 import { accountEmail, accountUserID, userFlags } from "./account.ts";
 import { deviceKind } from "./pairing.ts";
 import { HACHI_BROWSER_LIVE_ORIGIN, HACHI_SCREEN_STREAM_ORIGIN, INSTAGRAM_EMBED_ORIGIN, X_EMBED_ORIGIN } from "./textutil.ts";
 import { eventFrame } from "./frames.ts";
 import type { ActionName } from "./actions.ts";
-import { AGENT_SESSION_MAX_AGE_SECONDS, APPROVAL_DONE_MAX, HUMAN_SESSION_ABSOLUTE_SECONDS, MAX_APPROVAL_BATCH, MAX_FRAME_BYTES, MAX_SEND_TEXT_LENGTH } from "./limits.ts";
+import {
+  AGENT_SESSION_MAX_AGE_SECONDS,
+  APPROVAL_DONE_MAX,
+  HUMAN_SESSION_ABSOLUTE_SECONDS,
+  LINK_PREVIEW_DESCRIPTION_MAX,
+  LINK_PREVIEW_SITE_MAX,
+  LINK_PREVIEW_TITLE_MAX,
+  MAX_APPROVAL_BATCH,
+  MAX_DEVICE_NAME_LENGTH,
+  MAX_FRAME_BYTES,
+  MAX_PENDING_APPROVALS_PER_ROOM,
+  X_POST_NAME_MAX,
+  X_POST_TEXT_MAX,
+} from "./limits.ts";
 
 /** The APNs device token is encoded as bytes in hex. Apple can change its length. */
 export const iosPushDeviceToken = string({ min: 2, max: 512, pattern: /^(?:[a-f0-9]{2})+$/i, format: "apns-device-token" });
@@ -79,15 +94,21 @@ export const LIVE_PATH = "/live";
  * its /api requests and in `keys` on /live's URL. A page or app from before says nothing and gets its messages without
  * them, as it always did (an open tab from before a deploy keeps syncing once a connector sends them). Agents get every key.
  */
-export const LATER_MESSAGE_KEYS = ["seenBy", "linkPreview", "unsubscribe"] as const;
+export const LATER_MESSAGE_KEYS = ["seenBy", "linkPreview", "unsubscribe", "mailReplyTo", "mailSelf"] as const;
 /**
  * ChatSummary keys added after pages and apps that refuse a key they do not know (task #356, 2026-12-06: a Gmail thread's
  * mailCategory and mailLabels; task #371, 2026-12-07: isMessageRequest): as LATER_MESSAGE_KEYS, named in the same header
  * and `keys`, left out for a page that does not name them.
  */
-export const LATER_CHAT_KEYS = ["mailCategory", "mailLabels", "isMessageRequest"] as const;
+export const LATER_CHAT_KEYS = ["mailCategory", "mailLabels", "isMessageRequest", "outlookOther", "outlookCanMove"] as const;
+/**
+ * Account keys added after pages and apps that refuse a key they do not know (#937, 2026-12-16: an Outlook mailbox's
+ * replyFrom): as LATER_MESSAGE_KEYS, named in the same header and `keys`, left out of every account for a page that does
+ * not name them (a status it could not parse would lose every account, not only the address).
+ */
+export const LATER_ACCOUNT_KEYS = ["replyFrom"] as const;
 /** Every later key a page that reads them all names (MESSAGE_KEYS_HEADER, `keys` on /live's URL). */
-export const LATER_KEYS = [...LATER_MESSAGE_KEYS, ...LATER_CHAT_KEYS] as const;
+export const LATER_KEYS = [...LATER_MESSAGE_KEYS, ...LATER_CHAT_KEYS, ...LATER_ACCOUNT_KEYS] as const;
 export const MESSAGE_KEYS_HEADER = "x-j-inbox-message-keys";
 /** Close codes the room uses on /live sockets (connector sockets use CLOSE_CODES). */
 export const LIVE_CLOSE_CODES = {
@@ -518,9 +539,9 @@ export type UnfurlRequest = Infer<typeof unfurlRequest>;
 /** An X post as X's public embed data has it (the cloud reads it: x.com's own page says little): plain text. */
 export const xPost = object({
   id: string({ min: 1, max: 25, pattern: /^\d+$/ }),
-  name: string({ min: 1, max: 80 }),
+  name: string({ min: 1, max: X_POST_NAME_MAX }),
   handle: string({ min: 1, max: 15, pattern: /^[A-Za-z0-9_]+$/ }),
-  text: optional(string({ min: 1, max: 1000 })),
+  text: optional(string({ min: 1, max: X_POST_TEXT_MAX })),
   /** Its first picture or video (the preview's `image` is it, or its video's poster). */
   media: optional(enumOf(["photo", "video"] as const)),
   at: optional(isoDateTime()),
@@ -533,9 +554,9 @@ export type XPost = Infer<typeof xPost>;
  * picture: twitter:card summary_large_image) and `xPost` (an X post's link: the post).
  */
 export const linkPreview = object({
-  siteName: optional(string({ min: 1, max: 80 })),
-  title: optional(string({ min: 1, max: 200 })),
-  description: optional(string({ min: 1, max: 300 })),
+  siteName: optional(string({ min: 1, max: LINK_PREVIEW_SITE_MAX })),
+  title: optional(string({ min: 1, max: LINK_PREVIEW_TITLE_MAX })),
+  description: optional(string({ min: 1, max: LINK_PREVIEW_DESCRIPTION_MAX })),
   image: optional(literal(true)),
   imageWidth: optional(integer({ min: 1, max: 100_000 })),
   imageHeight: optional(integer({ min: 1, max: 100_000 })),
@@ -614,13 +635,7 @@ export const KIT_ENV_ATTR = "data-kit-env";
 /** The app's page with the environment's say on its <html> (the first tag of the kind; a page without one is left as it is). */
 export const withKitEnv = (html: string): string => html.replace(/<html(?=[\s>])/, `<html ${KIT_ENV_ATTR}="on"`);
 
-/**
- * Task #361 (2026-12-06: "everything behind a feature flag", "ship to dev, never prod"): the page's speed and memory
- * experiments are on in an environment whose answer of the app's page says so on its <html>, and nowhere else (the cloud's
- * SPEED_ON: dev alone; production never sets it, cloud/test/config-drift.test.ts). A browser may still turn them off for
- * itself (web/src/lib/speed.ts, Settings' "Speed experiments (dev)" row, shown only on a marked page). A page without the
- * mark is exactly what it was.
- */
+/** Production and dev mark the fast page before any scripts run. Only dev offers a switch in Settings. */
 export const SPEED_ENV_ATTR = "data-speed-env";
 /**
  * Task #361 step 1: the page's first script where the speed experiments are on (web/src/speed-boot.ts): a plain script
@@ -837,7 +852,7 @@ export const meResponse = object({
   device: nullable(
     object({
       id: ownId,
-      name: string({ min: 1, max: 64 }),
+      name: string({ min: 1, max: MAX_DEVICE_NAME_LENGTH }),
       online: boolean(),
       lastSeenAt: nullable(isoDateTime()),
       connectorVersion: nullable(versionString),
@@ -873,7 +888,7 @@ export const meResponse = object({
    * none. Absent: this cloud cannot keep one (no bucket: the page offers no upload), or the client did not ask.
    */
   pictureAt: optional(pictureAt),
-  /** Hachi's own agent is open to this account (task #123, 2026-11-23): the Worker var HACHI_AGENT_ON ("on": a plan with PLAN_HACHI_AGENT; "team": the accounts in HACHI_AGENT_TEAM). Absent or false: the web shows nothing of it. */
+  /** Hachi's own agent is open to this account (task #123, 2026-11-23): the Worker var HACHI_AGENT_ON ("on": every Enterprise account; "team": the Enterprise accounts in HACHI_AGENT_TEAM; HAC-207: Enterprise only, no plan has it). Absent or false: the web shows nothing of it. */
   hachiAgent: optional(boolean()),
   /** Each active draft request's metadata (added 2026-11-03), from the cloud alone: what a chat's first frame needs of them, with the account confirmed and nothing read from the computer. Absent: a cloud that does not say yet; list_drafts then has the first word. */
   drafts: optional(array(draftMeta, { max: MAX_ACTIVE_DRAFTS })),
@@ -881,7 +896,7 @@ export const meResponse = object({
 
 export const deviceView = object({
   id: ownId,
-  name: string({ min: 1, max: 64 }),
+  name: string({ min: 1, max: MAX_DEVICE_NAME_LENGTH }),
   createdAt: isoDateTime(),
   lastSeenAt: nullable(isoDateTime()),
   revoked: boolean(),
@@ -910,12 +925,8 @@ export const endSessionsResponse = object({ ended: integer({ min: 0, max: 100 })
 
 /** Waiting ones (at most MAX_PENDING_APPROVALS_PER_ROOM) and kept decided ones (at most APPROVAL_DONE_MAX). */
 export const approvalsResponse = object({ items: array(approvalView, { max: MAX_PENDING_APPROVALS_PER_ROOM + APPROVAL_DONE_MAX }) });
-/**
- * What the owner changed before approving: send_message's text, compose_email's subject and text.
- * The room applies them to the request's params and checks the result with the action's own
- * schema (BAD_PARAMS, nothing changed, when it fails or the action has no such field).
- */
-export const approvalEdits = object({ text: optional(text({ min: 0, max: MAX_SEND_TEXT_LENGTH })), subject: optional(string({ min: 0, max: 500 })) });
+/** What the owner changed before approving: the send card's edits (send-card.ts askEdits). */
+export const approvalEdits = askEdits;
 export const approvalDecisionRequest = object({ decision: enumOf(["approve", "deny"] as const), edits: optional(approvalEdits) });
 export const approvalDecisionResponse = object({ approval: approvalView });
 export const approvalBatchRequest = object({ decisions: array(object({ id: ownId, decision: enumOf(["approve", "deny"] as const), edits: optional(approvalEdits) }), { min: 1, max: MAX_APPROVAL_BATCH }) });
@@ -934,6 +945,11 @@ export const auditEntry = object({
   /** approval.approve: the owner changed the text before approving (which text is never said). */
   edited: optional(boolean()),
   durationMs: optional(integer({ min: 0, max: 86_400_000 })),
+  /**
+   * Task #508: an agent's call: from its request's arrival at the cloud to the start of `durationMs` (the sign-in, the
+   * account, the way to the room, the gate). Only to a client that asked (`?timing=1`), as `for` below.
+   */
+  cloudMs: optional(integer({ min: 0, max: 86_400_000 })),
   /**
    * HAC-109 step 5: the person an agent's action was for (who started the request it ran in). Only in an answer to a
    * client that asked (`?who=1`: a page or iPhone build from before parses strictly), and only where it was kept: a
@@ -965,6 +981,11 @@ export const liveServerMessage = discriminated("type", {
   event: object({ type: literal("event"), event: eventFrame }),
   /** An approval was created or changed. */
   approval: object({ type: literal("approval"), approval: approvalView }),
+  /**
+   * An ask (send-card.ts) was made or changed: its whole view, words included, only to the people who may see it. Sent
+   * next to the old `approval` / `draft` message for the same change. A page from before this drops the message.
+   */
+  ask: object({ type: literal("ask"), ask: askView }),
   pong: object({ type: literal("pong"), t: epochMs }),
   /** The room dropped connector events (rate limit): refetch what is on screen. */
   resync: object({ type: literal("resync"), reason: enumOf(["events_dropped"] as const) }),
@@ -1010,7 +1031,15 @@ export const liveServerMessage = discriminated("type", {
    */
   hachi_writing: object({ type: literal("hachi_writing"), requestId: hachiChatRequestID, n: integer({ min: 0, max: 1_000_000 }), text: text({ min: 0, max: HACHI_CHAT_WRITING_MAX }), ...hachiChatAt }),
   /**
-   * The owner's Vault changed (task #173 part C, vault.ts: a card or a file written or deleted, by the owner in another tab
+   * Task #510: the message of a hub turn being written now, on its own (it comes after its turn's hachi_writing, which
+   * stays as it was): its `index` in the turn (hachiChatMessage.parts: the saved answer's part of that index), all its
+   * text so far, and `at`, the room's time it began (set once: the saved part has the same). `n` is its hachi_writing's: a
+   * page keeps the highest it saw of each index, and forgets them when the turn ends. Kept nowhere. A page from before
+   * this drops the message, and reads the turn's words from hachi_writing as before.
+   */
+  hachi_part: object({ type: literal("hachi_part"), requestId: hachiChatRequestID, n: integer({ min: 0, max: 1_000_000 }), index: integer({ min: 0, max: HACHI_CHAT_PARTS_MAX - 1 }), at: isoDateTime(), text: text({ min: 0, max: HACHI_CHAT_WRITING_MAX }), ...hachiChatAt }),
+  /**
+   * The owner's Vault changed (task #173 part C, vault.ts: a file or a folder written or deleted, by someone in another tab
    * or by Hachi's own agent): a page showing the Vault reads it again. Nothing else in it, and only an Enterprise account's
    * room ever sends it. A page from before this drops the message.
    */
@@ -1066,6 +1095,25 @@ export const liveServerMessage = discriminated("type", {
    * just set (read-marks.ts), to the owner's pages. A page from before this drops the message (it never asked for them).
    */
   readLists: object({ type: literal("readLists"), ...readListsLiveFields }),
+  /**
+   * Contract B (2026-12-11): the workspace's picked Google Sheets or their proposals changed (a pick, a removal, a
+   * proposal made, answered or ended): the page reads list_sheet_sources and list_sheet_proposals again. Nothing else in
+   * it; to every person's pages of the workspace. A page from before this drops the message.
+   */
+  sheets: object({ type: literal("sheets") }),
+  // --- Hachi on the company's machine (hachi-hub.ts) --- only to a workspace whose hub is on (switch and daemon key);
+  // a page from before drops each of them, and hachi_writing, story and hachi_chat still come as ever.
+  /** A hub turn's state as it changes (queued, running, waiting, ended with why): what the page shows in place of its own timer. */
+  hachi_turn: object({ type: literal("hachi_turn"), ...hachiTurnLiveFields, ...hachiChatAt }),
+  /** A step of a hub turn as it happens (a tool of Hachi's, a command, an edit, a web search): no refetch needed. */
+  hachi_step: object({ type: literal("hachi_step"), ...hachiStepLiveFields, ...hachiChatAt }),
+  /** The machine connected or went away, its model's state changed, or another machine tried its key; also right after `snapshot` (the page's sign that the hub is on). */
+  hachi_daemon: object({ type: literal("hachi_daemon"), ...hachiDaemonLiveFields }),
+  /**
+   * T-B2 stage 2 (added 2026-12-12): the Owner's ChatGPT sign-in on the machine (its code, then its end), to the Owner's
+   * pages only, and in the Owner's snapshot while a code is open. A page from before this drops the message.
+   */
+  hachi_daemon_login: object({ type: literal("hachi_daemon_login"), ...hachiDaemonLoginLiveFields }),
 });
 
 export const liveClientMessage = discriminated("type", {

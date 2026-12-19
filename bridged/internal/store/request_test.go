@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"path/filepath"
 	"testing"
 )
@@ -48,7 +49,7 @@ func TestMessageRequestColumnAddedInPlace(t *testing.T) {
 	if r.MessageRequest || r.Name != "Dan Reyes" {
 		t.Fatalf("old room: request %v name %q", r.MessageRequest, r.Name)
 	}
-	if v := s.Meta(ctx, "schema_version"); v != "4" {
+	if v := s.Meta(ctx, "schema_version"); v != fmt.Sprint(schemaVersion) {
 		t.Fatalf("schema_version %q", v)
 	}
 

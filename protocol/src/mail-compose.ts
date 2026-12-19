@@ -20,7 +20,7 @@
 //     before that (a draft already saved stays in Drafts meanwhile, as in Gmail).
 //   - Each of these is announced by the computer (frames.ts CAPABILITIES gmailDrafts "gmail-drafts.v1", gmailCompose
 //     "gmail-compose.v1"); the page offers none of it to a computer that does not say it.
-import { array, enumOf, integer, isoDateTime, object, optional, string, text, type Infer } from "./schema.ts";
+import { array, enumOf, integer, isoDateTime, literal, object, optional, string, text, type Infer } from "./schema.ts";
 import { MAX_NAME_LENGTH, MAX_SEND_TEXT_LENGTH } from "./limits.ts";
 import { accountID, chatID, emailRecipient, messageID, mimeType } from "./model.ts";
 import { fileName } from "./uploads.ts";
@@ -37,14 +37,25 @@ export const MAX_EMAIL_RECIPIENTS = 50;
 export const MAX_EMAIL_SUBJECT_LENGTH = 500;
 /** mail_recipients: the most suggestions in one answer, and the longest query. */
 export const MAIL_RECIPIENTS_MAX = 20;
+/** Task #507 (mail_signature): the most of a signature's text the page is given to show (Gmail keeps 10,000 characters of HTML). */
+export const MAX_MAIL_SIGNATURE_TEXT = 4000;
 export const MAIL_RECIPIENTS_DEFAULT = 8;
 export const MAX_MAIL_RECIPIENT_QUERY = 100;
 
-/** A Gmail draft's id (users.drafts: "r-123..." or "r123..."). */
+/** An opaque provider ID or an od_<message>_<version> Outlook draft. */
 export const mailDraftID = string({ min: 1, max: 128, pattern: /^[A-Za-z0-9_-]+$/, format: "mail-draft-id" });
 /** A file on a Gmail draft, by a ref the computer makes from its name, type and size (the same across saves). */
 export const mailFileRef = string({ min: 4, max: 40, pattern: /^mf_[A-Za-z0-9_-]{1,36}$/, format: "mail-file-ref" });
-export const mailDraftFile = object({ ref: mailFileRef, fileName, mimeType, size: integer({ min: 0, max: 1_000_000_000 }) });
+export const mailDraftFile = object({
+  ref: mailFileRef, fileName, mimeType, size: integer({ min: 0, max: 1_000_000_000 }),
+  /**
+   * Outlook: `size` is not the file's own length but the attachment item's Graph lists, the file and the item's properties,
+   * a few hundred bytes more. It still counts toward the limits; the page shows no size for the file. The connector says it
+   * for a file it did not put on the draft itself, under 1 MiB (where the difference would show), and for an attached
+   * Outlook item or cloud link.
+   */
+  approximateSize: optional(literal(true)),
+});
 export type MailDraftFile = Infer<typeof mailDraftFile>;
 
 export const mailRecipients = (min = 0) => array(emailRecipient, { min, max: MAX_EMAIL_RECIPIENTS });
@@ -63,6 +74,10 @@ export const mailDraftView = object({
   chatID,
   /** A reply: the email of the thread it answers (absent: a new email, the thread is the draft's own). */
   replyToMessageID: optional(messageID),
+  forwardMessageID: optional(messageID),
+  forwardChatID: optional(chatID),
+  /** Outlook: the address it goes from, when that is not the account's own (Account.replyFrom). */
+  from: optional(emailRecipient),
   to: mailRecipients(),
   cc: mailRecipients(),
   bcc: mailRecipients(),

@@ -17,7 +17,7 @@
 // failed, with a short note). Its request has no `channel`, and its wake-up names only the id.
 import { boolean, enumOf, integer, isoDateTime, literal, nullable, object, optional, parse, string, text, type Infer } from "./schema.ts";
 import { errorBody } from "./error-schema.ts";
-import { MAX_NAME_LENGTH, MAX_TITLE_LENGTH } from "./limits.ts";
+import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, MAX_DELEGATION_REASON_INPUT, MAX_NAME_LENGTH, MAX_TITLE_LENGTH } from "./limits.ts";
 import { chatID, networkName } from "./model.ts";
 import { sanitizeLine } from "./textutil.ts";
 import { conversationLines } from "./conversation.ts";
@@ -27,16 +27,16 @@ import { DRAFT_DELIVERIES, MAX_DRAFT_INSTRUCTION_LENGTH, RAFT_EVENT_SUMMARY_MAX,
  * Who can carry out a delegated task end to end today (Do a task lists only these; Draft a reply lists every allowed agent),
  * by where the agent lives (RaftAgent.provider; absent is one of the Raft server's):
  * - raft: creates and claims a task in the Raft channel the owner names (raft task create), reports with report_delegation;
- * - grok, hermes, chatgpt, claude: woken with the request's id by their own route (a Grok Bot's routine mail or webhook,
- *   Hachi's plugin for Hermes, ChatGPT's Work chat task, Claude's routine), get_request, then report_task working and done
- *   or failed; each app's whole task flow runs in cloud/test/workers/mcp.spec.ts.
+ * - grok, hermes: woken with the request's id by their own route (a Grok Bot's routine mail or webhook, Hachi's plugin
+ *   for Hermes), get_request, then report_task working and done or failed; each app's whole task flow runs in
+ *   cloud/test/workers/mcp.spec.ts.
  * Not yet: mcp, another MCP client. It gets the same tools, but Hachi knows nothing of how it is woken or what it can do, and
  * no case runs a task through one. When such a client is named (its own provider, a tested task flow), add it here.
  * Not: manus (task #397). Hachi hands Manus a chat to draft a reply for, as a Manus task without the owner's connectors; a
  * task Manus would do on its own (its connectors, its browser) is nothing the owner approves first, so it is asked for a
  * draft only (ask_agent asks it as request_draft does).
  */
-export const DELEGATION_PROVIDERS = ["raft", "grok", "hermes", "chatgpt", "claude", "hachi"] as const;
+export const DELEGATION_PROVIDERS = ["raft", "grok", "hermes", "hachi"] as const;
 
 /** Whether this agent can take a delegated task (DELEGATION_PROVIDERS). */
 export function takesTasks(agent: { provider?: string | null }): boolean {
@@ -60,8 +60,6 @@ export const MAX_CHANNEL_LENGTH = 81;
 /** Per agent per minute (the cloud's caps on the agent actions). */
 export const DELEGATION_GET_PER_MINUTE = 30;
 export const DELEGATION_REPORT_PER_MINUTE = 10;
-/** A queued Raft event lives this long (the request's deadline). */
-export const DELEGATION_EVENT_TTL_SECONDS = DELEGATION_DEADLINE_MS / 1000;
 
 /**
  * pending: asked, waiting for the agent's report. created: the agent made the task (its number is
@@ -94,7 +92,7 @@ export const delegationWork = object({
 export type DelegationWork = Infer<typeof delegationWork>;
 
 /** A delegation request id, minted by the cloud. */
-export const delegationRequestID = string({ min: 8, max: 64, pattern: /^dlg_[A-Za-z0-9_-]+$/, format: "delegation-request-id" });
+export const delegationRequestID = string({ min: AGENT_REQUEST_ID_MIN, max: AGENT_REQUEST_ID_MAX, pattern: /^dlg_[A-Za-z0-9_-]+$/, format: "delegation-request-id" });
 export const delegationInstruction = text({ min: 1, max: MAX_DELEGATION_INSTRUCTION_LENGTH });
 
 /**
@@ -135,7 +133,7 @@ export function cleanDelegationReason(s: unknown): string {
   return sanitizeLine(noTricks, MAX_DELEGATION_REASON_LENGTH);
 }
 /** What the agent may send as `error` (cleaned and cut to MAX_DELEGATION_REASON_LENGTH before it is kept). */
-export const delegationReason = text({ min: 1, max: 2000 });
+export const delegationReason = text({ min: 1, max: MAX_DELEGATION_REASON_INPUT });
 /** report_delegation's `work` as an MCP agent sends it (the note is cleaned and cut before it is kept). */
 export const delegationWorkReport = object({ state: enumOf(DELEGATION_WORK_STATES), note: optional(delegationReason) });
 
@@ -158,7 +156,10 @@ export const delegationMeta = object({
   reason: optional(string({ min: 1, max: MAX_DELEGATION_REASON_LENGTH })),
   /** failed because Raft would not take the request (the agent is gone, denied ...). */
   error: optional(errorBody),
-  /** An agent connected over MCP: its last progress report (created while working or done; failed by it). */
+  /**
+   * An agent connected over MCP: its last progress report (created while working or done; failed by it). A Raft agent's
+   * (HAC-126): only on the last frame of an ask's task it ended as handled (dismissed, done, its last note).
+   */
   work: optional(delegationWork),
   /** When the agent first read the request (it picked it up). Absent: it never did. */
   openedAt: optional(isoDateTime()),

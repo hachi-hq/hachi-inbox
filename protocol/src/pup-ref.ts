@@ -2,15 +2,17 @@
 //
 // Task #277 (a Pup can do what Hachi Main can): a draft, an ask's answer, the chat's last agent and a routine may be a
 // pup's, not Hachi Main's. They name it with `pupRef` ({id, name, avatar?}, the same shapes as hachiPupView's pup, name
-// and avatar). This module imports nothing of the protocol's but schema.ts, so drafts.ts, stories.ts, asks.ts and
-// mcp-agents.ts can use it without an import cycle through hachi-chat.ts (which re-exports all of it unchanged).
+// and avatar). This module imports nothing of the protocol's but schema.ts, limits.ts and shapes.ts, so drafts.ts, stories.ts,
+// asks.ts and mcp-agents.ts can use it without an import cycle through hachi-chat.ts (which re-exports all of it unchanged).
 
 import { object, optional, refine, string, text, type Infer } from "./schema.ts";
+import { PUP_NAME_MAX } from "./limits.ts";
+import { PUP_ID_PATTERN, PUP_ID_RESERVED } from "./shapes.ts";
 
-/** A pup's id: a slug, as a file name too (/data/agents/<pup>). "hachi" and "main" are refused: Main has one spelling, none. */
-export const PUP_ID_PATTERN = /^[a-z][a-z0-9-]{0,31}$/;
-export const PUP_ID_RESERVED: readonly string[] = ["hachi", "main"];
-export const PUP_NAME_MAX = 60;
+/** A pup's id: a slug, as a file name too (/data/agents/<pup>). "hachi" and "main" are refused: Main has one spelling, none. Both: shapes.ts. */
+export { PUP_ID_PATTERN, PUP_ID_RESERVED } from "./shapes.ts";
+/** A pup's name, at most: limits.ts. */
+export { PUP_NAME_MAX } from "./limits.ts";
 /**
  * An avatar (task #238, 2026-11-29): the logo dog with a hat and a thing it holds, kept as two words, `<hat>+<prop>`,
  * either one empty ("cap+pencil", "beret+", "+coffee", "+": the dog as it is). The page draws it; the cloud keeps the two
@@ -22,6 +24,14 @@ export const AVATAR_CODE_PATTERN = /^[a-z0-9-]{0,24}\+[a-z0-9-]{0,24}$/;
 
 export const isPupID = (v: unknown): v is string => typeof v === "string" && PUP_ID_PATTERN.test(v) && !PUP_ID_RESERVED.includes(v);
 export const pupID = refine(string({ min: 1, max: 32, pattern: PUP_ID_PATTERN, format: "pup-id" }), (v) => (PUP_ID_RESERVED.includes(v) ? "reserved pup id" : null));
+/**
+ * HAC-207: whose a session of Hachi's is: a pup's id, or "main" for a session of Hachi's own (an Enterprise hand-off's on
+ * the company's machine, one per incoming chat, all in the Owner's Main's one conversation). Only where a chat is named
+ * (hachiChatAt, a session's story chat, list_hachi_sessions); never a pup's id (pupRef, pup_op).
+ */
+export const HACHI_OWN_SESSIONS = "main";
+export const isSessionOwnerID = (v: unknown): v is string => v === HACHI_OWN_SESSIONS || isPupID(v);
+export const sessionOwnerID = refine(string({ min: 1, max: 32, pattern: PUP_ID_PATTERN, format: "pup-id" }), (v) => (v !== HACHI_OWN_SESSIONS && PUP_ID_RESERVED.includes(v) ? "reserved pup id" : null));
 export const pupName = text({ min: 1, max: PUP_NAME_MAX });
 export const avatarCode = string({ min: 1, max: AVATAR_CODE_MAX, pattern: AVATAR_CODE_PATTERN, format: "avatar-code" });
 

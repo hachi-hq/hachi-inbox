@@ -20,8 +20,11 @@ import {
   SIGNIN_REQUEST_HOSTS,
   SIGNIN_REQUEST_MAX_BODY_BASE64,
   SIGNIN_REQUEST_MAX_HEADERS,
+  SIGNIN_EXTRACT_JS_MAX,
+  SIGNIN_WINDOW_EXTRACT_JS_MAX,
   SIGNIN_REQUEST_METHODS,
   SIGNIN_RESPONSE_MAX_BYTES,
+  SIGNIN_STEP_IMAGE_MAX,
   chatAppOf,
   isBeeperOwnAccount,
   makeError,
@@ -135,6 +138,8 @@ type Session = {
   overAt: number;
   /** A last look at Beeper before an idle or run-limit cancel is under way. */
   checking: boolean;
+  /** Website values with Beeper now (its call can take a while): the sweep leaves the session alone until they are answered. */
+  sending: number;
   /** A form step a submit just failed on: it asks again with `retry`. */
   retryStep: string | null;
   window: SigninWindow | null;
@@ -186,7 +191,7 @@ function displayStep(step: Raw): ChatLoginStep {
   const base = { kind: "display" as const, stepID: String(step.stepID), ...(instructionsOf(step.instructions) ? { instructions: instructionsOf(step.instructions) } : {}) };
   if ((d.type === "qr" || d.type === "code") && typeof d.data === "string" && d.data.length > 0 && d.data.length <= 4096 && !/[\u0000-\u001f\u007f]/.test(d.data)) return { ...base, show: d.type, data: d.data };
   const m = d.type === "emoji" && typeof d.imageURL === "string" ? DATA_IMAGE.exec(d.imageURL) : null;
-  if (m && m[2]!.length <= 350_000) return { ...base, show: "emoji", image: m[2]!, imageType: m[1] as "image/png" };
+  if (m && m[2]!.length <= SIGNIN_STEP_IMAGE_MAX) return { ...base, show: "emoji", image: m[2]!, imageType: m[1] as "image/png" };
   return { ...base, show: "nothing" };
 }
 
@@ -220,7 +225,7 @@ function formPicture(step: Raw): { image?: string; imageType?: (typeof PICTURE_T
   for (const a of Array.isArray(step.attachments) ? step.attachments : []) {
     if (!isObj(a) || typeof a.url !== "string") continue;
     const m = /^data:(image\/(?:png|jpeg|gif|webp));base64,([A-Za-z0-9+/]+={0,2})$/.exec(a.url);
-    if (m && m[2]!.length <= 350_000) return { image: m[2], imageType: m[1] as (typeof PICTURE_TYPES)[number] };
+    if (m && m[2]!.length <= SIGNIN_STEP_IMAGE_MAX) return { image: m[2], imageType: m[1] as (typeof PICTURE_TYPES)[number] };
   }
   return {};
 }
@@ -479,6 +484,11 @@ export function createChatLogin(o: ChatLoginOptions) {
     }
     const site = url.hostname.slice(0, 253);
     if (s.appWindow) {
+      // Task #489 (round 3): a helper script longer than the iPhone app's sheet takes (SIGNIN_EXTRACT_JS_MAX, protocol signinRequest) was left out of the request, so the sheet opened but could not collect what the bridge needs and the sign-in failed with no reason. It ends here instead, as hachi-bridged ends a step it cannot show (its UNSUPPORTED_STEP reason, which the page already words as "<app> asked for a step that Hachi can't show yet."): a reason, not a new problem, so a page or iPhone app older than this connector still reads the state.
+      if (typeof step.extractJS === "string" && step.extractJS.length > SIGNIN_EXTRACT_JS_MAX) {
+        void end(s, { status: "failed", reason: { code: "UNSUPPORTED_STEP", message: `This sign-in's website step has a helper script of ${step.extractJS.length.toLocaleString("en-US")} characters; the iPhone app takes at most ${SIGNIN_EXTRACT_JS_MAX.toLocaleString("en-US")}.` } }, true);
+        return { ...base, ...s.over! };
+      }
       // The iPhone app shows the site in a sheet of its own and gives back what it collected (chat_login_website).
       const request: SigninRequest = {
         title: `Sign in to ${CHAT_APP_NAMES[s.app]}`,
@@ -486,7 +496,7 @@ export function createChatLogin(o: ChatLoginOptions) {
         fields,
         ...(typeof step.userAgent === "string" && step.userAgent && step.userAgent.length <= 1000 ? { userAgent: step.userAgent } : {}),
         ...(typeof step.expectedFinalURLRegex === "string" && step.expectedFinalURLRegex && step.expectedFinalURLRegex.length <= 2000 ? { expectedFinalURLRegex: step.expectedFinalURLRegex } : {}),
-        ...(typeof step.extractJS === "string" && step.extractJS && step.extractJS.length <= 20_000 ? { extractJS: step.extractJS } : {}),
+        ...(typeof step.extractJS === "string" && step.extractJS && step.extractJS.length <= SIGNIN_EXTRACT_JS_MAX ? { extractJS: step.extractJS } : {}),
       };
       return { ...base, status: "waiting", step: { kind: "website", stepID: String(step.stepID), site, request } };
     }
@@ -506,7 +516,8 @@ export function createChatLogin(o: ChatLoginOptions) {
             fields,
             ...(typeof step.userAgent === "string" && step.userAgent && step.userAgent.length <= 1000 ? { userAgent: step.userAgent } : {}),
             ...(typeof step.expectedFinalURLRegex === "string" && step.expectedFinalURLRegex.length <= 2000 ? { expectedFinalURLRegex: step.expectedFinalURLRegex } : {}),
-            ...(typeof step.extractJS === "string" && step.extractJS.length <= 100_000 ? { extractJS: step.extractJS } : {}),
+            // Task #489 (round 3): the window's own limit for the helper script (SIGNIN_WINDOW_EXTRACT_JS_MAX, the value it always had), not a number typed here and not the iPhone app's smaller SIGNIN_EXTRACT_JS_MAX: no schema sits between this and signin-window.ts, and X's scripts (task #414) come close to the iPhone app's limit, so a smaller one would leave a working script out without a word. This window is still reached (the self-hosted Mac app's `j-inbox hosted run`, task #414: service.ts passes its windows), so it stays.
+            ...(typeof step.extractJS === "string" && step.extractJS.length <= SIGNIN_WINDOW_EXTRACT_JS_MAX ? { extractJS: step.extractJS } : {}),
           })
         : null;
       if (!w) {
@@ -528,7 +539,18 @@ export function createChatLogin(o: ChatLoginOptions) {
 
   /** A website's values (the Mac's window or the iPhone app collected them), straight to Beeper: never kept, never logged. */
   async function sendWebsite(s: Session, stepID: string, r: { fields: Record<string, string>; lastURL?: string }): Promise<void> {
-    const out = await client.write("POST", `${sessionPath(s)}/steps/${enc(stepID)}`, { type: "cookies", fields: r.fields, ...(r.lastURL && r.lastURL.length <= 4096 ? { lastURL: r.lastURL } : {}), source: "webview" }, { signal: s.ctl.signal, timeoutMs: 60_000 });
+    // The person just signed in (the Mac's window may have been open for minutes while the phone that started it was
+    // locked and did not ask): not idle. Until Beeper answers, the sweep leaves the session alone, so a slow bridge
+    // (it connects the new account before it answers) is not cancelled under the person at the last moment.
+    s.sending++;
+    s.askedAt = now();
+    let out: Awaited<ReturnType<typeof client.write>>;
+    try {
+      out = await client.write("POST", `${sessionPath(s)}/steps/${enc(stepID)}`, { type: "cookies", fields: r.fields, ...(r.lastURL && r.lastURL.length <= 4096 ? { lastURL: r.lastURL } : {}), source: "webview" }, { signal: s.ctl.signal, timeoutMs: 60_000 });
+    } finally {
+      s.sending--;
+      s.askedAt = now();
+    }
     if (s.over) return;
     if (out.ok && isObj(out.body)) {
       s.latest = out.body;
@@ -664,7 +686,8 @@ export function createChatLogin(o: ChatLoginOptions) {
     s.checking = true;
     try {
       const r = await client.get(sessionPath(s), { timeoutMs: 10_000 }).catch(() => null);
-      if (s.over) return;
+      // A website's values went to Beeper while this looked: that call's answer decides (the next sweep looks again).
+      if (s.over || s.sending > 0) return;
       if (r?.ok && isObj(r.body)) {
         s.latest = r.body;
         s.wrote++;
@@ -685,6 +708,8 @@ export function createChatLogin(o: ChatLoginOptions) {
         if (t - Math.max(s.askedAt, s.overAt) > awayMs) sessions.delete(s.id);
         continue;
       }
+      // Its website values are with Beeper (that call has its own minute): no limit cuts it off mid-way.
+      if (s.sending > 0) continue;
       if (t - s.startedAt > maxMs) void limit(s, { status: "expired" }, false);
       else if (t - s.askedAt > (away(s) ? awayMs : idleMs)) void limit(s, { status: "cancelled" }, true);
     }
@@ -789,7 +814,7 @@ export function createChatLogin(o: ChatLoginOptions) {
     }
     if (!isObj(r.body) || typeof r.body.loginSessionID !== "string" || !r.body.loginSessionID) return err("CHAT_SERVICE_DOWN", "The sign-in did not start. Try again.");
     const t = now();
-    const s: Session = { id: (o.newID ?? randomID)(), app: p.app, bridgeID, beeperID: r.body.loginSessionID, latest: r.body, startedAt: t, askedAt: t, macWindow: p.macWindow !== false, appWindow: p.appWindow === true, appRequests, wrote: 0, parts: null, answering: null, over: null, overAt: 0, checking: false, retryStep: null, window: null, windowStep: null, waiting: false, noWait: false, ctl: new AbortController() };
+    const s: Session = { id: (o.newID ?? randomID)(), app: p.app, bridgeID, beeperID: r.body.loginSessionID, latest: r.body, startedAt: t, askedAt: t, macWindow: p.macWindow !== false, appWindow: p.appWindow === true, appRequests, wrote: 0, parts: null, answering: null, over: null, overAt: 0, checking: false, sending: 0, retryStep: null, window: null, windowStep: null, waiting: false, noWait: false, ctl: new AbortController() };
     sessions.set(s.id, s);
     return answer(s);
   }

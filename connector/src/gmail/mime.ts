@@ -6,7 +6,7 @@
 // same words as HTML (bold, italic, lists, links); a forward stays plain text. Every header value
 // that goes out is rebuilt from validated parts, so nothing a sender wrote can add a header line
 // (no CR/LF injection).
-import { sanitizeLine, type EmailPerson } from "@j-inbox/protocol";
+import { MAX_EMAIL_PEOPLE, sanitizeLine, type EmailPerson } from "@j-inbox/protocol";
 import { emailMarkdownToHtml, emailMarkdownToText } from "@j-inbox/protocol/email-markdown";
 
 // ---- base64url ----
@@ -120,7 +120,7 @@ function splitList(v: string): string[] {
  * People in an address-list header (From, To, Cc, Reply-To). Invalid entries ("undisclosed-
  * recipients:;", garbage) are dropped; addresses are lower-cased; names are decoded and cleaned.
  */
-export function parseAddressList(v: string | null | undefined, max = 100): EmailPerson[] {
+export function parseAddressList(v: string | null | undefined, max = MAX_EMAIL_PEOPLE): EmailPerson[] {
   const out: EmailPerson[] = [];
   if (!v) return out;
   // Group syntax "name: a, b;" -> just the members.
@@ -402,12 +402,14 @@ export type ReplyBase = {
  * Reply-all recipients: To = the sender (Reply-To when set) + the original To; Cc = the original
  * Cc; the owner's own address and duplicates removed. Replying to the owner's own message goes to
  * that message's recipients again. Nobody left (a note to self): To = the owner.
+ * `aliases`: the account's other own addresses ("send mail as"), the owner as much as `self` is.
  */
-export function replyAllRecipients(m: Pick<ReplyBase, "from" | "replyTo" | "to" | "cc">, self: string): { to: EmailPerson[]; cc: EmailPerson[] } {
-  const fromSelf = m.from.some((p) => sameAddress(p.address, self));
+export function replyAllRecipients(m: Pick<ReplyBase, "from" | "replyTo" | "to" | "cc">, self: string, aliases: readonly string[] = []): { to: EmailPerson[]; cc: EmailPerson[] } {
+  const mine = [self, ...aliases];
+  const fromSelf = m.from.some((p) => mine.some((a) => sameAddress(p.address, a)));
   const head = fromSelf ? [] : m.replyTo.length ? m.replyTo : m.from;
-  const to = uniq([...head, ...m.to], [self]);
-  const cc = uniq(m.cc, [self, ...to.map((p) => p.address)]);
+  const to = uniq([...head, ...m.to], mine);
+  const cc = uniq(m.cc, [...mine, ...to.map((p) => p.address)]);
   if (!to.length && !cc.length) return { to: [{ address: self.toLowerCase() }], cc: [] };
   if (!to.length) return { to: cc, cc: [] };
   return { to, cc };
@@ -415,11 +417,12 @@ export function replyAllRecipients(m: Pick<ReplyBase, "from" | "replyTo" | "to" 
 
 /**
  * Task #181: plain Reply (send_message replyAll false): the sender alone (its Reply-To when set), no Cc. Replying to
- * the owner's own message goes to that message's To again. Nobody left: the owner.
+ * the owner's own message goes to that message's To again. Nobody left: the owner. `aliases` as replyAllRecipients.
  */
-export function replySenderRecipients(m: Pick<ReplyBase, "from" | "replyTo" | "to" | "cc">, self: string): { to: EmailPerson[]; cc: EmailPerson[] } {
-  const fromSelf = m.from.some((p) => sameAddress(p.address, self));
-  const to = uniq(fromSelf ? m.to : m.replyTo.length ? m.replyTo : m.from, [self]);
+export function replySenderRecipients(m: Pick<ReplyBase, "from" | "replyTo" | "to" | "cc">, self: string, aliases: readonly string[] = []): { to: EmailPerson[]; cc: EmailPerson[] } {
+  const mine = [self, ...aliases];
+  const fromSelf = m.from.some((p) => mine.some((a) => sameAddress(p.address, a)));
+  const to = uniq(fromSelf ? m.to : m.replyTo.length ? m.replyTo : m.from, mine);
   return { to: to.length ? to : [{ address: self.toLowerCase() }], cc: [] };
 }
 
@@ -478,6 +481,12 @@ export type OutgoingEmail = {
   text: string;
   /** A forward (task #181): the owner's note and the forwarded message are plain text, and go as they are. */
   plain?: boolean;
+  /**
+   * Task #507: the owner's Gmail signature (its HTML, gmail/own.ts ownSignature), put under the words as Gmail's own
+   * compose box does: in the HTML part as it is, in the text part as text under "-- ". Not read with `plain` (a
+   * forward carries it in its text: signedNote).
+   */
+  signature?: string;
   inReplyTo?: string;
   references?: string;
   date?: Date;
@@ -533,9 +542,83 @@ export function alternativeBoundary(mixed: string): string {
   return `=_alt${mixed.replace(/^=_/, "_")}`;
 }
 
-/** The HTML part: the Markdown's HTML (protocol emailMarkdownToHtml: only p, br, strong, em, lists and links, all text escaped) in a minimal document. */
-export function emailHtmlDocument(markdown: string): string {
-  return `<!DOCTYPE html>\n<html><head><meta charset="utf-8"></head><body>\n${emailMarkdownToHtml(markdown)}\n</body></html>\n`;
+/**
+ * The HTML part: the Markdown's HTML (protocol emailMarkdownToHtml: only p, br, strong, em, lists and links, all text escaped) in a minimal document.
+ * Task #507: `signature`, the owner's Gmail signature, under it in the block Gmail's own compose box wraps it in (so Gmail and
+ * other clients know it as one). It is the owner's own HTML as Gmail keeps it, and goes as it is.
+ */
+export function emailHtmlDocument(markdown: string, signature = ""): string {
+  const sig = signature ? `\n<br>\n<div dir="ltr" class="gmail_signature" data-smartmail="gmail_signature">${signature}</div>` : "";
+  return `<!DOCTYPE html>\n<html><head><meta charset="utf-8"></head><body>\n${emailMarkdownToHtml(markdown)}${sig}\n</body></html>\n`;
+}
+
+/**
+ * Task #507: email HTML without its signature block: the <div class="gmail_signature"> Gmail's compose box (and
+ * emailHtmlDocument) puts the signature in, with all inside it, and the "-- " line Gmail writes above it
+ * (gmail_signature_prefix). null: it has none. A draft begun in Gmail has the signature in it already; its words alone
+ * come back to the composer, and the send signs once.
+ */
+export function withoutSignatureBlock(html: string): string | null {
+  const OPEN = /<div\b[^<>]{0,2000}\bgmail_signature\b[^<>]{0,2000}>/gi;
+  let out = html;
+  let found = false;
+  for (let n = 0; n < 5; n++) {
+    OPEN.lastIndex = 0;
+    const m = OPEN.exec(out);
+    if (!m) break;
+    const lower = out.toLowerCase();
+    let depth = 1;
+    let i = m.index + m[0].length;
+    // The next <div or </div that is a div's own tag (not <divider>), from `from`; -1: none.
+    const next = (tag: string, from: number): number => {
+      for (let at = lower.indexOf(tag, from); at >= 0; at = lower.indexOf(tag, at + tag.length)) if (/[\s>/]/.test(lower[at + tag.length] ?? "")) return at;
+      return -1;
+    };
+    while (depth > 0) {
+      const close = next("</div", i);
+      if (close < 0) {
+        i = out.length;
+        break;
+      }
+      const open = next("<div", i);
+      if (open >= 0 && open < close) {
+        depth++;
+        i = open + 4;
+      } else {
+        depth--;
+        const gt = lower.indexOf(">", close);
+        i = gt < 0 ? out.length : gt + 1;
+      }
+    }
+    const head = out.slice(0, m.index).replace(/<span\b[^<>]{0,500}\bgmail_signature_prefix\b[^<>]{0,500}>[^<]{0,20}<\/span>\s*(?:<br\s*\/?>)?\s*$/i, "");
+    out = head + out.slice(i);
+    found = true;
+  }
+  return found ? out : null;
+}
+
+/**
+ * Task #507: a signature as the text part carries it: its words (emailHtmlToText; a picture alone leaves none).
+ * Gmail's compose box writes each line of a signature as its own <div>, and an empty line as <div><br></div>:
+ * one <div> after another is the next line here, not a paragraph apart (emailHtmlToText alone gave a blank line between).
+ * <div>s inside one another (a pasted signature) are the same: a whole run of ends and starts is one line break.
+ */
+export function signatureText(signature: string): string {
+  if (!signature) return "";
+  const EMPTY_LINE = "\u0001";
+  const lines = signature.slice(0, 2_000_000)
+    .replaceAll(EMPTY_LINE, "")
+    .replace(/<div(?:\s[^<>]{0,500})?>\s*<br\s*\/?>\s*<\/div>/gi, `<div>${EMPTY_LINE}</div>`)
+    .replace(/<br\s*\/?>\s*<\/div>/gi, "</div>")
+    .replace(/(?:<\/div>\s*)+(?:<div(?:\s[^<>]{0,500})?>\s*)+/gi, "<br>");
+  return emailHtmlToText(lines).replaceAll(EMPTY_LINE, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/** Task #507: text with the signature under it, after the "-- " line mail clients know a signature by; the text alone when the signature has no words. */
+export function signedText(text: string, signature: string): string {
+  const sig = signatureText(signature);
+  if (!sig) return text;
+  return `${text.replace(/\s+$/, "")}${text.trim() ? "\n\n" : ""}-- \n${sig}`;
 }
 
 /** Text as a base64 UTF-8 body with CRLF line ends, as each text part goes. */
@@ -577,10 +660,10 @@ export function buildMessage(m: OutgoingEmail): string {
     body = [
       `--${alt}`,
       `${textHead.join("\r\n")}\r\n`,
-      textBody(emailMarkdownToText(m.text)),
+      textBody(signedText(emailMarkdownToText(m.text), m.signature ?? "")),
       `--${alt}`,
       `${["Content-Type: text/html; charset=UTF-8", "Content-Transfer-Encoding: base64"].join("\r\n")}\r\n`,
-      textBody(emailHtmlDocument(m.text)),
+      textBody(emailHtmlDocument(m.text, m.signature ?? "")),
       `--${alt}--\r\n`,
     ].join("\r\n");
   }

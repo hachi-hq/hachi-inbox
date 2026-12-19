@@ -1,5 +1,8 @@
 // A tiny dependency-free runtime validator. Works in Workers, Bun and browsers.
 // Every schema is strict: objects reject unknown keys, strings and arrays are bounded.
+// Its imports are a number from limits.ts and three patterns from shapes.ts: two files of plain values that import nothing.
+import { MAX_CURSOR_LENGTH } from "./limits.ts";
+import { CONTROL_CHARS_RE, ID_CHARS_RE, LONE_SURROGATE_RE } from "./shapes.ts";
 
 export type Path = (string | number)[];
 export type Issue = { path: Path; message: string };
@@ -70,11 +73,10 @@ export function formatIssues(issues: Issue[]): string {
 
 const typeName = (v: unknown) => (v === null ? "null" : Array.isArray(v) ? "array" : typeof v);
 
-// Disallowed in single-line strings: all C0/C1 controls and DEL.
-const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
+// Disallowed in single-line strings: all C0/C1 controls and DEL (shapes.ts CONTROL_CHARS_RE). Half a surrogate pair is
+// disallowed in every string (shapes.ts LONE_SURROGATE_RE).
 // Disallowed in multi-line text: C0 controls except \t \n \r, DEL and C1.
 const TEXT_CONTROL_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]/;
-const LONE_SURROGATE_RE = /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 
 export type StringOpts = { min?: number; max: number; pattern?: RegExp; format?: string };
 
@@ -84,7 +86,7 @@ function stringCheck(opts: StringOpts & { multiline: boolean }) {
     if (typeof input !== "string") return ctx.add(path, `expected string, got ${typeName(input)}`), INVALID;
     if (input.length > opts.max) return ctx.add(path, `must be at most ${opts.max} characters`), INVALID;
     if (input.length < min) return ctx.add(path, `must be at least ${min} characters`), INVALID;
-    if ((opts.multiline ? TEXT_CONTROL_RE : CONTROL_RE).test(input)) return ctx.add(path, "contains control characters"), INVALID;
+    if ((opts.multiline ? TEXT_CONTROL_RE : CONTROL_CHARS_RE).test(input)) return ctx.add(path, "contains control characters"), INVALID;
     if (LONE_SURROGATE_RE.test(input)) return ctx.add(path, "contains invalid unicode"), INVALID;
     if (opts.pattern && !opts.pattern.test(input)) return ctx.add(path, "has an invalid format"), INVALID;
     return input;
@@ -107,15 +109,16 @@ export function text(opts: { min?: number; max: number }): Schema<string> {
   });
 }
 
-const ID_RE = new RegExp("^[^\\s\\u0000-\\u001f\\u007f-\\u009f\\u200b-\\u200f\\u2028-\\u202e\\u2060-\\u206f\\ufeff]+$");
-
-/** Opaque identifier (Beeper chat/message/account ids). No whitespace, controls or invisible formatting characters. */
+/**
+ * Opaque identifier (Beeper chat/message/account ids). No whitespace, controls or invisible formatting characters
+ * (shapes.ts ID_CHARS_RE, which shapes-fn.ts isChatID reads too).
+ */
 export function id(max: number): Schema<string> {
-  return make({ type: "string", min: 1, max, multiline: false, format: "id" }, stringCheck({ min: 1, max, pattern: ID_RE, multiline: false }));
+  return make({ type: "string", min: 1, max, multiline: false, format: "id" }, stringCheck({ min: 1, max, pattern: ID_CHARS_RE, multiline: false }));
 }
 
 /** Opaque pagination cursor: printable ASCII only. */
-export function cursor(max = 1024): Schema<string> {
+export function cursor(max = MAX_CURSOR_LENGTH): Schema<string> {
   return make({ type: "string", min: 1, max, multiline: false, format: "cursor" }, stringCheck({ min: 1, max, pattern: /^[\x21-\x7e]+$/, multiline: false }));
 }
 
@@ -154,7 +157,7 @@ export function base64(opts: { max: number }): Schema<string> {
 // gmail://<urlencoded account email>/<messageId>/<attachmentId>: an email attachment the connector
 // fetches from Gmail (protocol gmail.ts gmailAssetURL); gmail://<account>/_photo/<id>: a person's photo
 // from the owner's Google contacts (gmailPhotoURL), the same shape.
-const ASSET_RE = /^(?:mxc|localmxc):\/\/[^\s/][^\s]*$|^file:\/\/\/[^\s]+$|^gmail:\/\/[^\s/]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/;
+const ASSET_RE = /^(?:mxc|localmxc):\/\/[^\s/][^\s]*$|^file:\/\/\/[^\s]+$|^outlook:\/\/[0-9a-f]{32}\/om_[0-9a-f]{32}\/[0-9a-f]{32}$|^gmail:\/\/[^\s/]+\/[A-Za-z0-9_-]+\/[A-Za-z0-9_-]+$/;
 
 /**
  * A media URL for get_media: a Beeper one (mxc://, localmxc:// or local file:/// without traversal)
@@ -165,7 +168,7 @@ export function assetUrl(max = 2048): Schema<string> {
   return make({ type: "string", min: 1, max, multiline: false, format: "asset-url" }, (input, path, ctx) => {
     const v = base(input, path, ctx);
     if (v === INVALID) return v;
-    if (!ASSET_RE.test(v)) return ctx.add(path, "must be an mxc://, localmxc://, file:/// or gmail:// URL"), INVALID;
+    if (!ASSET_RE.test(v)) return ctx.add(path, "must be an mxc://, localmxc://, file:///, outlook:// or gmail:// URL"), INVALID;
     let decoded: string;
     try {
       decoded = decodeURIComponent(v);

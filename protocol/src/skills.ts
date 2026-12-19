@@ -12,6 +12,7 @@
 import { array, boolean, enumOf, object, optional, string, type Infer } from "./schema.ts";
 import { en, m } from "./i18n/skills.ts";
 import { CUSTOM_SKILLS_MAX, customSkillView } from "./custom-skills.ts";
+import { SKILL_QUESTION_PREFIX } from "./shapes.ts";
 
 /** Stable forever (additive only). Order = catalogue order. At most 16 characters each ([a-z0-9-]: skill-install's rule). */
 export const SKILL_IDS = ["expense-report", "meeting-notes", "fill-form", "invoice", "find-time", "hachi-help"] as const;
@@ -86,7 +87,8 @@ export type SkillsView = Infer<typeof skillsView>;
 // a tool card's (TOOL_CHOICES.turn_on: "Turn on", "Not now"): an app from before shows the question's words and those two,
 // and "Turn on" turns the skill on before Hachi is woken with the answer.
 
-export const SKILL_QUESTION_PREFIX = "qst_sk_";
+/** How its id starts. The word: shapes.ts (the agent Worker makes its self-test's question id with it). */
+export { SKILL_QUESTION_PREFIX } from "./shapes.ts";
 /** 16 base64url characters (12 random bytes): "qst_sk_" + 16 + "_" + 16 = 40 at most, questionID's 40. */
 export const SKILL_QUESTION_RANDOM_BYTES = 12;
 const SKILL_QUESTION_TAIL = /^[A-Za-z0-9_-]{16}$/;

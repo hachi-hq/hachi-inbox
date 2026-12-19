@@ -1,31 +1,5 @@
-// Quick, read-only checks used by status, doctor and setup.
+// Process checks: is a pid alive, and since when.
 import { readFileSync } from "node:fs";
-import { sanitizeLine } from "@j-inbox/protocol";
-import { createBeeperClient } from "./beeper-client.ts";
-
-export type BeeperProbe = { url: string; reachable: boolean; version: string | null; name: string | null; tokenValid?: boolean; accounts?: number };
-
-/** GET /v1/info (no token needed) and, with a token, GET /v1/accounts. Never writes. */
-export async function probeBeeper(url: string, token: string | null, fetchImpl: typeof fetch = fetch, timeoutMs = 3000): Promise<BeeperProbe> {
-  const client = createBeeperClient({ baseURL: url, token: token ?? "none", timeoutMs, maxBodyBytes: 2 * 1024 * 1024, fetchImpl });
-  const info = await client.get("/v1/info");
-  if (!info.ok) return { url, reachable: false, version: null, name: null };
-  const app = (info.body as any)?.app;
-  const out: BeeperProbe = {
-    url,
-    reachable: true,
-    version: typeof app?.version === "string" ? sanitizeLine(app.version, 64) || null : null,
-    name: typeof app?.name === "string" ? sanitizeLine(app.name, 64) || null : null,
-  };
-  if (!token) return out;
-  const acc = await client.get("/v1/accounts");
-  if (acc.ok) {
-    const list = Array.isArray(acc.body) ? acc.body : Array.isArray((acc.body as any)?.items) ? (acc.body as any).items : [];
-    return { ...out, tokenValid: true, accounts: list.length };
-  }
-  if (acc.error.code === "CHAT_SERVICE_UNAUTHORIZED") return { ...out, tokenValid: false };
-  return { ...out, reachable: false };
-}
 
 export function pidAlive(pid: unknown): boolean {
   if (typeof pid !== "number" || !Number.isSafeInteger(pid) || pid <= 1) return false;

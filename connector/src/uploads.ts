@@ -43,7 +43,7 @@ export class UploadError extends Error {
   }
 }
 const refuse = (code: ErrorCode, message: string) => new UploadError(makeError(code, message));
-const GONE = "That file is no longer on this computer (a file waits 1 hour to be sent). Attach it again.";
+const GONE = `That file is no longer on this computer (a file waits ${UPLOAD_TTL_MS / 3_600_000} hour to be sent). Attach it again.`;
 
 export type UploadStoreOptions = {
   /** The directory (dataDir/uploads); without one everything stays in memory (tests). */
@@ -58,6 +58,7 @@ export type UploadStoreOptions = {
 
 export class UploadStore {
   private entries = new Map<string, Entry>();
+  private blocked = new Set<string>();
   private memory = new Map<string, Uint8Array[]>();
   private readonly now: () => number;
   private readonly ttl: number;
@@ -75,6 +76,19 @@ export class UploadStore {
 
   get size(): number {
     return this.entries.size;
+  }
+
+  /** Hide pending deletions from previews and from every send path. */
+  block(ids: readonly string[]) {
+    for (const id of ids) if (this.entries.has(id)) this.blocked.add(id);
+  }
+
+  isBlocked(id: string) {
+    return this.blocked.has(id);
+  }
+
+  private available(id: string) {
+    return this.blocked.has(id) ? undefined : this.entries.get(id);
   }
 
   private file(id: string): string {
@@ -146,7 +160,7 @@ export class UploadStore {
   /** upload_store_begin: a new, empty upload. */
   begin(p: { uploadId: string; owner: string; fileName: string; mimeType: string; size: number }): void {
     this.purge();
-    if (this.entries.has(p.uploadId)) throw refuse("CONFLICT", "This upload exists already.");
+    if (this.entries.has(p.uploadId) || this.blocked.has(p.uploadId)) throw refuse("CONFLICT", "This upload exists already.");
     if (this.entries.size >= this.max) throw refuse("TOO_LARGE", "Too many files are waiting to be sent from this computer. Send or discard some first.");
     const total = [...this.entries.values()].reduce((n, e) => n + e.size, 0);
     if (total + p.size > this.maxBytes) throw refuse("TOO_LARGE", "The files waiting to be sent from this computer are too large together. Send or discard some first.");
@@ -168,7 +182,7 @@ export class UploadStore {
 
   /** upload_store_chunk: the next piece, in order, never past the declared size. */
   chunk(p: { uploadId: string; owner: string; index: number; data: string }): { received: number } {
-    const e = this.entries.get(p.uploadId);
+    const e = this.available(p.uploadId);
     if (!e || e.owner !== p.owner || this.now() >= e.expiresAt) throw refuse("NOT_FOUND", "No such upload in progress on this computer.");
     if (e.ready) throw refuse("CONFLICT", "This upload is finished already.");
     if (p.index !== e.next) throw refuse("BAD_PARAMS", `Send the chunks in order: chunk ${e.next} is next.`);
@@ -190,7 +204,7 @@ export class UploadStore {
 
   /** upload_store_commit: every byte is here; the upload may be sent or put on a draft. */
   commit(p: { uploadId: string; owner: string }): UploadInfo {
-    const e = this.entries.get(p.uploadId);
+    const e = this.available(p.uploadId);
     if (!e || e.owner !== p.owner || this.now() >= e.expiresAt) throw refuse("NOT_FOUND", "No such upload on this computer.");
     if (e.received !== e.size) throw refuse("BAD_PARAMS", `Bytes are missing: ${e.received} of ${e.size} arrived.`);
     if (!e.ready) {
@@ -202,13 +216,13 @@ export class UploadStore {
 
   /** A finished upload's name, type and size (null when it is not here). */
   info(id: string): UploadInfo | null {
-    const e = this.entries.get(id);
+    const e = this.available(id);
     return e && e.ready && this.now() < e.expiresAt ? infoOf(e) : null;
   }
 
   /** A finished upload with its bytes, to send it. Throws NOT_FOUND when it is gone. */
   read(id: string): UploadInfo & { bytes: Uint8Array } {
-    const e = this.entries.get(id);
+    const e = this.available(id);
     if (!e || !e.ready || this.now() >= e.expiresAt) throw refuse("NOT_FOUND", GONE);
     let bytes: Uint8Array;
     if (this.o.dir) {
@@ -235,7 +249,7 @@ export class UploadStore {
    */
   open(id: string, owner: string): { info: UploadInfo; body: ReadableStream<Uint8Array>; cancel(): void } {
     this.purge();
-    const e = this.entries.get(id);
+    const e = this.available(id);
     if (!e || !e.ready || this.now() >= e.expiresAt || (e.owner !== owner && e.draftId === undefined)) throw refuse("NOT_FOUND", GONE);
     if (!this.o.dir) {
       const parts = [...(this.memory.get(id) ?? [])];
@@ -287,7 +301,7 @@ export class UploadStore {
    * it uploaded), not on another draft or approval. It then lives as long as that (DRAFT_KEEP_MS after `draftCreatedAt`).
    */
   claim(id: string, owner: string, requestId: string, draftCreatedAt: number): boolean {
-    const e = this.entries.get(id);
+    const e = this.available(id);
     if (!e || !e.ready || e.owner !== owner || this.now() >= e.expiresAt || (e.draftId !== undefined && e.draftId !== requestId)) return false;
     e.draftId = requestId;
     e.expiresAt = Math.max(e.expiresAt, draftCreatedAt + DRAFT_KEEP_MS);
@@ -295,21 +309,44 @@ export class UploadStore {
     return true;
   }
 
+  /** A delayed release applies only to the approval that still holds this file. */
+  releaseApproval(id: string, approvalId: string): number {
+    const entry = this.entries.get(id);
+    if (!entry || !heldByApproval(approvalId) || entry.draftId !== approvalId) return 0;
+    this.block([id]);
+    try {
+      return this.delete([id]);
+    } catch (error) {
+      // The bytes may be gone but the index write failed. Keep the blocked
+      // claim so the matching retry can finish, even if another release arrives.
+      this.entries.set(id, entry);
+      throw error;
+    }
+  }
+
   /** Forget uploads (sent, or their draft was handled); how many were here. */
   delete(ids: readonly string[]): number {
+    const blocked = new Set(ids.filter((id) => this.blocked.has(id)));
+    // Keep the index entries until every blocked file has been unlinked. Other
+    // writes and restarts must not lose track of files that failed to unlink.
+    for (const id of blocked) if (this.entries.has(id)) this.removeFile(id);
     let n = 0;
     for (const id of new Set(ids)) {
       if (!this.entries.delete(id)) continue;
-      this.removeFile(id);
+      if (!blocked.has(id)) this.removeFile(id);
       n++;
     }
-    if (n) this.saveQuietly();
+    if (blocked.size) {
+      // Retry a failed index write even when the bytes have already been removed.
+      this.save();
+      for (const id of blocked) this.blocked.delete(id);
+    } else if (n) this.saveQuietly();
     return n;
   }
 
   /** discard_upload: the owner removed a file from the composer. One on a draft stays with the draft. */
   discard(id: string): boolean {
-    const e = this.entries.get(id);
+    const e = this.available(id);
     if (!e || e.draftId !== undefined) return false;
     return this.delete([id]) === 1;
   }

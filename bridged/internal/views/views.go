@@ -174,19 +174,27 @@ func AccountID(r *store.Room) string { return ids.Account(r.BridgeID, r.Receiver
 // Chat renders a room. maxParticipants < 0 means all of them.
 func (v *Views) Chat(ctx context.Context, r *store.Room, maxParticipants int, withPreview bool) (*Chat, error) {
 	self := v.Dir.Self(r.BridgeID, r.Receiver)
-	members, total, err := v.Store.Members(ctx, r.ID, -1)
+	// Task #508: only the members the chat shows are read (a list shows 20 of a group of hundreds), and one more, as the
+	// owner may be among them twice (below). All of them are read, as before, when all are asked for, and when the
+	// chat's title or picture comes from its members: a chat with no name, a one-to-one chat with no picture.
+	limit := -1
+	if maxParticipants >= 0 && r.Name != "" && (r.Avatar != "" || !r.IsDM) {
+		limit = maxParticipants + 1
+	}
+	members, total, err := v.Store.Members(ctx, r.ID, limit)
 	if err != nil {
 		return nil, err
 	}
+	rest := total > len(members)
 	var parts []Participant
 	var others []Participant
-	sawSelf := false
+	sawSelf, twice := false, false
 	for _, m := range members {
 		p := v.participant(m, self)
 		if p.IsSelf {
 			if sawSelf {
 				// The owner as Me and as their own ghost: one person.
-				total--
+				twice = true
 				continue
 			}
 			sawSelf = true
@@ -195,9 +203,19 @@ func (v *Views) Chat(ctx context.Context, r *store.Room, maxParticipants int, wi
 		}
 		parts = append(parts, p)
 	}
-	hasMore := false
-	if maxParticipants >= 0 && len(parts) > maxParticipants {
-		parts, hasMore = parts[:maxParticipants], true
+	if !twice && rest {
+		// Either may be among the members not read: the total is of people all the same.
+		if twice, err = v.ownerTwice(ctx, r.ID, self); err != nil {
+			return nil, err
+		}
+	}
+	if twice {
+		total--
+	}
+	// total is how many parts there are when all were read.
+	hasMore := maxParticipants >= 0 && total > maxParticipants
+	if hasMore {
+		parts = parts[:maxParticipants]
 	}
 	if parts == nil {
 		parts = []Participant{}
@@ -270,6 +288,16 @@ func (v *Views) Chat(ctx context.Context, r *store.Room, maxParticipants int, wi
 		}
 	}
 	return c, nil
+}
+
+// ownerTwice says whether a room has the owner as a member both as Me and as their own ghost. A read that fails is
+// the call's failure (as Members'), not "no": the total would be one too many.
+func (v *Views) ownerTwice(ctx context.Context, roomID string, self Self) (bool, error) {
+	if self.RemoteUser == "" || self.RemoteUser == string(localmatrix.Me) {
+		return false, nil
+	}
+	n, err := v.Store.MembersAmong(ctx, roomID, string(localmatrix.Me), self.RemoteUser)
+	return n == 2, err
 }
 
 func (v *Views) participant(m store.Member, self Self) Participant {

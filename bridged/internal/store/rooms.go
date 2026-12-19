@@ -42,11 +42,20 @@ type Room struct {
 	UnreadMentions int
 }
 
+// unreadEvents: a room's messages that are unread, as `events e` after the room's read marker. The last three terms are
+// the WHERE of the index events_unread (store.go), term for term: that is what lets SQLite count them from the index
+// alone. With unreadMentions added they are that of events_unread_mentions. Change them together.
+const unreadEvents = `e.room_id = r.room_id AND e.sort_key > i.last_read_sort AND e.is_sender = 0 AND e.hidden = 0 AND e.deleted = 0`
+const unreadMentions = ` AND e.mentions_me = 1`
+
 const roomCols = `r.room_id, r.bridge_id, r.portal_id, r.receiver, r.name, r.topic, r.avatar, r.is_dm, r.other_user,
 	r.is_space, r.read_only, r.power_levels, r.created_ms, r.last_activity_ms, r.message_request,
 	i.archived, i.marked_unread, i.low_priority, i.pinned, i.muted_until_ms, i.draft, i.last_read_sort,
-	(SELECT COUNT(*) FROM events e WHERE e.room_id = r.room_id AND e.sort_key > i.last_read_sort AND e.is_sender = 0 AND e.hidden = 0 AND e.deleted = 0),
-	(SELECT COUNT(*) FROM events e WHERE e.room_id = r.room_id AND e.sort_key > i.last_read_sort AND e.is_sender = 0 AND e.hidden = 0 AND e.deleted = 0 AND e.mentions_me = 1)`
+	(SELECT COUNT(*) FROM events e WHERE ` + unreadEvents + `),
+	(SELECT COUNT(*) FROM events e WHERE ` + unreadEvents + unreadMentions + `)`
+
+// roomIsUnread is the list's unreadOnly: marked unread, or with an unread message.
+const roomIsUnread = `(i.marked_unread = 1 OR EXISTS (SELECT 1 FROM events e WHERE ` + unreadEvents + `))`
 
 const roomFrom = ` FROM rooms r JOIN inbox_state i ON i.room_id = r.room_id`
 
@@ -145,7 +154,7 @@ func (s *Store) reindexRoomLocked(ctx context.Context, roomID string) {
 
 // GetRoom reads one room with its unread counts. ErrNotFound when unknown.
 func (s *Store) GetRoom(ctx context.Context, roomID string) (*Room, error) {
-	r, err := scanRoom(s.db.QueryRowContext(ctx, "SELECT "+roomCols+roomFrom+" WHERE r.room_id = ?", roomID))
+	r, err := scanRoom(s.readRow(ctx, "SELECT "+roomCols+roomFrom+" WHERE r.room_id = ?", roomID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -321,8 +330,7 @@ func (s *Store) ListRooms(ctx context.Context, q RoomQuery) ([]*Room, bool, erro
 		limit = 25
 	}
 	if q.UnreadOnly {
-		where = append(where, `(i.marked_unread = 1 OR EXISTS (SELECT 1 FROM events e WHERE e.room_id = r.room_id
-			AND e.sort_key > i.last_read_sort AND e.is_sender = 0 AND e.hidden = 0 AND e.deleted = 0))`)
+		where = append(where, roomIsUnread)
 	}
 	query := "SELECT " + roomCols + roomFrom + " WHERE " + strings.Join(where, " AND ") + " ORDER BY " + order + " LIMIT ?"
 	args = append(args, limit+1)

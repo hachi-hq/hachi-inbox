@@ -53,6 +53,12 @@ export type BeeperEventStreamOptions = {
   handshakeTimeoutMs?: number;
   socketFactory?: SocketFactory;
   log?: (msg: string, fields?: Record<string, string | number | boolean | null>) => void;
+  /**
+   * Task #508 (HAC-231): anything on this socket that may change what a chat list answers (agent-copy.ts): every message
+   * but someone typing (an event read or not: one it cannot read may have been a chat's change all the same), every
+   * subscription, every drop. Called before the frames go out.
+   */
+  listsChanged?: () => void;
 };
 
 export class BeeperEventStream {
@@ -76,6 +82,12 @@ export class BeeperEventStream {
     return this.ws !== null && this.openedAt > 0;
   }
 
+  private listsChanged() {
+    try {
+      this.o.listsChanged?.();
+    } catch {}
+  }
+
   start() {
     if (!this.stopped) return;
     this.stopped = false;
@@ -87,6 +99,7 @@ export class BeeperEventStream {
     clearTimeout(this.timer);
     clearTimeout(this.handshakeTimer);
     this.gen++;
+    this.listsChanged();
     try {
       this.ws?.close(1000);
     } catch {}
@@ -123,6 +136,7 @@ export class BeeperEventStream {
     ws.onmessage = (ev) => {
       if (gen !== this.gen) return;
       const msg = parseJSON(ev.data);
+      if ((msg as { type?: unknown } | undefined)?.type !== "chat.typing") this.listsChanged();
       if (msg === undefined) return;
       const c = parseBeeperControl(msg);
       if (c) {
@@ -175,6 +189,7 @@ export class BeeperEventStream {
     if (gen !== this.gen || this.stopped) return;
     this.gen++;
     this.ws = null;
+    this.listsChanged();
     clearTimeout(this.handshakeTimer);
     if (this.openedAt && Date.now() - this.openedAt >= (this.o.stableMs ?? 30_000)) this.attempt = 0;
     this.openedAt = 0;
@@ -204,6 +219,7 @@ export function accountHealthOf(body: unknown, more: Account[] = []): AccountHea
     const a = mapAccount(raw);
     if (a) out.push({ accountID: a.accountID, network: a.network, status: a.status });
   }
+  if (more.some((a) => a.network === "Outlook")) out.length = Math.min(out.length, Math.max(0, MAX_ACCOUNTS - more.length));
   for (const a of more) out.push({ accountID: a.accountID, network: a.network, status: a.status });
   return out.slice(0, MAX_ACCOUNTS);
 }
@@ -215,6 +231,7 @@ export class HealthMonitor {
   /** Task #145: the accounts as last read (undefined: not readable then: the chat service down or refusing the token). */
   private accounts: AccountHealth[] | undefined;
   private appState: BeeperHealth["appState"];
+  private mailHealth = "";
   private known = false;
   private timer?: ReturnType<typeof setInterval>;
   private running: Promise<BeeperHealth> | null = null;
@@ -279,18 +296,24 @@ export class HealthMonitor {
   private async probe(): Promise<BeeperHealth> {
     const info = await this.o.client.get("/v1/info");
     let next: BeeperHealth;
-    let accounts: AccountHealth[] | undefined;
+    let inventory: unknown;
     if (!info.ok) next = { reachable: false, version: null };
     else {
       const raw = (info.body as any)?.app?.version;
       const version = typeof raw === "string" ? sanitizeLine(raw, 64) || null : null;
       const acc = await this.o.client.get("/v1/accounts");
       next = acc.ok ? { reachable: true, version, tokenValid: true } : acc.error.code === "CHAT_SERVICE_UNAUTHORIZED" ? { reachable: true, version, tokenValid: false } : { reachable: false, version: null };
-      accounts = acc.ok ? (accountHealthOf(acc.body, this.moreAccounts()) ?? undefined) : undefined;
+      if (acc.ok) inventory = acc.body;
     }
     if (!next.reachable) this.appState = undefined;
+    // A change in connector mail still wakes the pages if Beeper cannot list accounts.
+    // In that case omit accounts as before: the chat service's inventory is not authoritative.
+    const more = this.moreAccounts();
+    const accounts = inventory === undefined ? undefined : accountHealthOf(inventory, more) ?? undefined;
+    const mailHealth = more.filter((a) => a.network === "Outlook").map((a) => a.accountID + "/" + a.status).sort().join(",");
     const changed =
-      !this.known || next.reachable !== this.health.reachable || next.version !== this.health.version || next.tokenValid !== this.health.tokenValid || accountsKey(accounts) !== accountsKey(this.accounts);
+      this.mailHealth !== mailHealth || !this.known || next.reachable !== this.health.reachable || next.version !== this.health.version || next.tokenValid !== this.health.tokenValid || accountsKey(accounts) !== accountsKey(this.accounts);
+    this.mailHealth = mailHealth;
     this.health = next;
     this.accounts = accounts;
     this.known = true;

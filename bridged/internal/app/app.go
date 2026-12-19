@@ -75,6 +75,10 @@ func New(opts Options) (*App, error) {
 	if err != nil {
 		return nil, err
 	}
+	// An index that only makes lists faster and could not be built (a full disk): said, and the start goes on.
+	for _, e := range st.IndexErrors() {
+		opts.Log.Warn().Err(e).Msg("Could not build a store index; chats are listed without it (slower) and the next start tries again")
+	}
 	a := &App{Opts: opts, Store: st, Log: opts.Log, done: make(chan struct{})}
 	a.Sender = send.New(st, opts.Log.With().Str("component", "send").Logger())
 	a.API = &api.API{Token: opts.Token, Version: opts.Version, BaseURL: "http://" + opts.Listen, Store: st, Sender: a.Sender,

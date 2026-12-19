@@ -28,6 +28,12 @@ of the version named below (tests and testdata dropped) plus the patch listed, s
   metadata are as before. A password sign-in (its own captured webview headers) and a web sign-in are unchanged.
   Helpers: `twittermeow` `Client.ClearBrowserHeaders` (`headers.go`), `Client.DeleteCookies` (`client.go`),
   `cookies.Cookies.Delete`. Test: `pkg/connector/login_clienthttp_hachi_test.go`. Keep this on an upgrade.
+  Backport (task:254): upstream mautrix/twitter 80fdd981 (#257, 2026-12-01) "decrypt messages and media
+  encrypted under per-message keys". X Chat messages with `contents_encryption_version` 1 use a key derived from the
+  conversation key, the sender ID and the message ID (`pkg/twittermeow/crypto/messagekeys.go`); the old copy showed
+  them as "This message uses an X Chat encryption format the bridge can't read yet". Ported without the payment
+  attachment `XChatKind` and the `messageKeyMissing` hunk (both from later upstream commits not in this copy).
+  Drop this note when the copy is upgraded past 80fdd981.
   Backport (task #371): upstream 2b95cdc ("accept X Chat requests like x.com", #227), applied as it is plus its
   `ACCEPT_MESSAGE_REQUEST_URL` in `data/endpoints/endpoints.go` by hand. An accept of a 1:1 X Chat request goes
   through X's `AcceptMessageRequestMutation` instead of REST's accept, which does not accept an X Chat request; read

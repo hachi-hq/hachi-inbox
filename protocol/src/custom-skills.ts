@@ -4,73 +4,44 @@
 // keeps them in the owner's room; at each run the agent Worker installs them on the owner's computer next to Hachi's and
 // lists them to the model in the same way. Their ids are "u-" and a short form of the skill's name: a catalogue id never
 // starts with "u-" (protocol/test/custom-skills.test.ts), so the two never meet, now or later.
-// It imports only ./schema.ts, ./pup-ref.ts and its words (./i18n/skills.ts); skills.ts imports it (its views name the
-// owner's skills).
-// Task #307 (2026-12-02): skills of one pup alone, and edits a pup (or Hachi Main) proposes and the owner approves.
-// - A pup's own skills (the template's, installed when the pup is made from it, and what the owner adds on the pup's
-//   Skills tab): ids "p-<tag>-<slug>" (pupSkillIDOf), <tag> 4 characters the room gives each pup that has skills (one no
-//   other live pup has), so two pups' skills, the owner's own (u-) and the catalogue's never share an id, on the cloud or
-//   on the shared computer (the guard's skill-install id rule, 16 characters at most, holds for all of them). Only that
-//   pup's runs list them; deleting the pup deletes them.
-// - An edit (propose_skill_edit) is exact text replacements in the skill's files (applySkillEdit, checkSkillEdit): each
-//   `from` is found exactly once and replaced with `to`; an empty `from` makes a new file. The result must still be the
-//   same skill (checkSkillUpload's rules and the same id). The owner approves it on a card; the version it replaces is kept
-//   (one previous version: revert_skill, revert_pup_skill), with who made each version and when (skillAuthorView).
+// It imports only ./schema.ts, ./limits.ts, ./shapes.ts, ./pup-ref.ts and its words (./i18n/skills.ts); skills.ts imports it (its
+// views name the owner's skills).
+// Task #307 (2026-12-02): edits Hachi Main or a pup proposes to one of the owner's own skills and the owner
+// approves. An edit (propose_skill_edit) is exact text replacements in the skill's files (applySkillEdit, checkSkillEdit):
+// each `from` is found exactly once and replaced with `to`; an empty `from` makes a new file. The result must still be the
+// same skill (checkSkillUpload's rules and the same id). The owner approves it on a card; the version it replaces is kept
+// (one previous version: revert_skill), with who made each version and when (skillAuthorView).
+// Task #471 (2026-12-14): a pup's own skills (p- ids, kept in the room) are gone: a pup's skills are the folders of
+// its folder's skills/ on the company's machine (hachi-hub.ts hubSkillFoldersBlock), files like any other there.
+// Task #472 (2026-12-14): where the company's machine runs Hachi every agent's skills are folders there
+// (box-skills.ts), and a workspace's u- skills kept here are deleted when its machine says hello.
 import { array, boolean, enumOf, integer, isoDateTime, object, optional, string, text, type Infer } from "./schema.ts";
-import { pupID, pupRef } from "./pup-ref.ts";
+import { CUSTOM_SKILLS_MAX, SKILL_FILES_MAX, SKILL_FILE_MAX, SKILL_MAX, SKILL_NAME_MAX, SKILL_PATH_MAX, SKILL_SENTENCE_MAX } from "./limits.ts";
+import { CUSTOM_SKILL_ID_RE, CUSTOM_SKILL_PREFIX, NOT_TEXT_RE, SKILL_ID_SHAPE_RE, SKILL_PATH_RE } from "./shapes.ts";
+import { pupRef } from "./pup-ref.ts";
 import { m } from "./i18n/skills.ts";
 
-/** Every custom skill's id starts with this; no id of the catalogue ever does. */
-export const CUSTOM_SKILL_PREFIX = "u-";
-/** The most skills of their own one owner can have. */
-export const CUSTOM_SKILLS_MAX = 20;
-/** UTF-8 bytes per file (the same as agent/build-runner.ts SKILL_FILE_MAX). */
-export const SKILL_FILE_MAX = 64 * 1024;
-/** UTF-8 bytes per skill, all its files (build-runner SKILL_MAX). */
-export const SKILL_MAX = 256 * 1024;
-/** Files per skill (build-runner SKILL_FILES_MAX). */
-export const SKILL_FILES_MAX = 64;
-/** Characters of a file's path inside its skill. */
-export const SKILL_PATH_MAX = 200;
-/** Characters of a skill's name as shown (front matter metadata.title, else name). */
-export const SKILL_NAME_MAX = 64;
-/** Characters of a skill's sentence (front matter description; the Agent Skills format's own maximum). */
-export const SKILL_SENTENCE_MAX = 1024;
-/** A path inside a skill: plain segments, no dot files, no "..": build-runner's and skill-install's rule. */
-export const SKILL_PATH_RE = /^[A-Za-z0-9_][A-Za-z0-9._-]*(?:\/[A-Za-z0-9_][A-Za-z0-9._-]*)*$/;
+/** Every custom skill's id starts with this; no id of the catalogue ever does. The word: shapes.ts. */
+export { CUSTOM_SKILL_PREFIX } from "./shapes.ts";
+/**
+ * The most skills of their own one owner can have; a file's and a skill's bytes, a skill's files, a path's, a name's and
+ * a sentence's characters: limits.ts. Hachi's own skills are built and installed against the same numbers
+ * (agent/build-runner.ts buildSkills, the guard's skill-install).
+ */
+export { CUSTOM_SKILLS_MAX, SKILL_FILES_MAX, SKILL_FILE_MAX, SKILL_MAX, SKILL_NAME_MAX, SKILL_PATH_MAX, SKILL_SENTENCE_MAX } from "./limits.ts";
+/** A path inside a skill: plain segments, no dot files, no "..": build-runner's and skill-install's rule. The pattern: shapes.ts. */
+export { SKILL_PATH_RE } from "./shapes.ts";
 /**
  * A custom skill's id: "u-" and 1 to 14 of [a-z0-9-], not ending in "-". It fits skill-install's id rule
- * (^[a-z0-9]([a-z0-9-]{0,14}[a-z0-9])?$), skillIDShape, and a card question's id (qst_sk_<id>_<16>).
+ * (shapes.ts SKILL_ID_RE), skillIDShape, and a card question's id (qst_sk_<id>_<16>). The pattern: shapes.ts.
  */
-export const CUSTOM_SKILL_ID_RE = /^u-[a-z0-9](?:[a-z0-9-]{0,12}[a-z0-9])?$/;
+export { CUSTOM_SKILL_ID_RE } from "./shapes.ts";
 
 export const isCustomSkillID = (v: unknown): v is string => typeof v === "string" && CUSTOM_SKILL_ID_RE.test(v);
 /** A custom skill's id in params and answers (its format is fixed for ever). */
 export const customSkillID = string({ min: 3, max: 16, pattern: CUSTOM_SKILL_ID_RE, format: "custom-skill-id" });
 /** A string with skillIDShape's shape: a message's stored skill, the ids a run is told (a catalogue id or a custom one). */
-export const isSkillIDShape = (v: unknown): v is string => typeof v === "string" && /^[a-z0-9-]{1,16}$/.test(v);
-
-// ---- Task #307: a pup's own skills' ids ----
-
-/** Every pup's own skill's id starts with this; no catalogue id ever does (protocol/test/custom-skills.test.ts, agent/build-runner.ts). */
-export const PUP_SKILL_PREFIX = "p-";
-/** The most skills of its own one pup can have (the template's count among them). */
-export const PUP_SKILLS_MAX = 10;
-/** A pup's tag in its skills' ids: 4 of [a-z0-9]. */
-export const PUP_SKILL_TAG_RE = /^[a-z0-9]{4}$/;
-/**
- * A pup's own skill's id: "p-", the pup's tag, "-", and a slug of 1 to 9 of [a-z0-9-] (not starting or ending in "-"): 8
- * to 16 characters. It fits skill-install's id rule (^[a-z0-9]([a-z0-9-]{0,14}[a-z0-9])?$), skillIDShape, send_hachi_chat's
- * `skill`, and the runner's skillRead, so the computer, the chat and the steps take it as they take a u- id.
- */
-export const PUP_SKILL_ID_RE = /^p-[a-z0-9]{4}-[a-z0-9](?:[a-z0-9-]{0,7}[a-z0-9])?$/;
-export const isPupSkillID = (v: unknown): v is string => typeof v === "string" && PUP_SKILL_ID_RE.test(v);
-/** A pup's own skill's id in params and answers (its format is fixed for ever). */
-export const pupSkillID = string({ min: 8, max: 16, pattern: PUP_SKILL_ID_RE, format: "pup-skill-id" });
-/** Task #307: a skill a pup or Hachi Main may propose an edit to: one of the owner's own (u-) or a pup's own (p-); never the catalogue's. */
-export const EDITABLE_SKILL_ID_RE = /^(?:u-[a-z0-9](?:[a-z0-9-]{0,12}[a-z0-9])?|p-[a-z0-9]{4}-[a-z0-9](?:[a-z0-9-]{0,7}[a-z0-9])?)$/;
-export const isEditableSkillID = (v: unknown): v is string => typeof v === "string" && EDITABLE_SKILL_ID_RE.test(v);
-export const editableSkillID = string({ min: 3, max: 16, pattern: EDITABLE_SKILL_ID_RE, format: "editable-skill-id" });
+export const isSkillIDShape = (v: unknown): v is string => typeof v === "string" && SKILL_ID_SHAPE_RE.test(v);
 
 /** FNV-1a (32 bits) over the UTF-8 bytes: a short, fixed id for a name that has no Latin letters or digits. */
 function fnv1a32(s: string): number {
@@ -95,7 +66,7 @@ export function customSkillIDOf(name: string): string {
   return `${CUSTOM_SKILL_PREFIX}${slug.slice(0, 9).replace(/-+$/, "")}-${hash}`;
 }
 
-/** The slug customSkillIDOf and pupSkillIDOf start from: NFKD, marks off, lower case, each other run one "-", none at the ends. */
+/** The slug customSkillIDOf starts from: NFKD, marks off, lower case, each other run one "-", none at the ends. */
 const slugOf = (name: string) =>
   name
     .normalize("NFKD")
@@ -105,33 +76,21 @@ const slugOf = (name: string) =>
     .replace(/^-+|-+$/g, "");
 
 /**
- * Task #307: the room's candidate tags for a pup's skills, n = 0, 1, 2 ...: 4 base-36 characters of FNV-1a over
- * "<pup>#<n>". The room takes the first one no other live pup's skills have (RoomSkills), and keeps it with that pup's
- * skills, so a tag is never shared while both pups have skills.
+ * Task #472 (2026-12-14): the folder a skill is kept in on the company's machine (box-skills.ts put_box_skill), from
+ * its front matter's name (checkSkillUpload's `key`): the same slug as customSkillIDOf's, cut to the Agent Skills format's
+ * 64 characters ("-" taken off its end), so a name in that format ("meeting-notes") is its folder as it is. A name with
+ * nothing left gives "skill-" and its FNV-1a in base 36. The same name always gives the same folder.
  */
-export function pupSkillTagOf(pup: string, n: number): string {
-  return (fnv1a32(`${pup}#${n}`) % 36 ** 4).toString(36).padStart(4, "0");
+export function skillFolderOf(name: string): string {
+  const folder = slugOf(name).slice(0, 64).replace(/-+$/, "");
+  // The files API reserves "sessions". A slug never contains two consecutive dashes.
+  if (folder === "sessions") return "skill--sessions";
+  return folder || `skill-${fnv1a32(name).toString(36)}`;
 }
-
-/**
- * Task #307: a pup's own skill's id: "p-<tag>-" and a slug of the name of at most 9 characters: the slug as it is when it
- * fits; else its first 4 characters ("-" taken off the end), "-" and 4 base-36 characters of the whole slug's FNV-1a; a
- * name with nothing left: "x" and its FNV-1a in base 36. The same name in the same pup always gives the same id (a new
- * upload of the same skill replaces it); the tag keeps one pup's apart from another's.
- */
-export function pupSkillIDOf(tag: string, name: string): string {
-  const slug = slugOf(name);
-  const short = !slug ? `x${fnv1a32(name).toString(36)}` : slug.length <= 9 ? slug : `${slug.slice(0, 4).replace(/-+$/, "")}-${(fnv1a32(slug) % 36 ** 4).toString(36).padStart(4, "0")}`;
-  return `${PUP_SKILL_PREFIX}${tag}-${short}`;
-}
-/** Task #307: a pup's own skill's tag (the 4 characters after "p-"), or null when it is not such an id. */
-export const pupSkillTag = (id: string): string | null => (isPupSkillID(id) ? id.slice(2, 6) : null);
 
 /** Task #307: whether files whose front matter gives `key` (checkSkillUpload's) are still the skill `id` (an edit never renames one). */
 export function sameSkillID(id: string, key: string): boolean {
-  if (isCustomSkillID(id)) return customSkillIDOf(key) === id;
-  const tag = pupSkillTag(id);
-  return tag !== null && pupSkillIDOf(tag, key) === id;
+  return isCustomSkillID(id) && customSkillIDOf(key) === id;
 }
 
 const unquote = (v: string) => {
@@ -195,13 +154,11 @@ export const skillUploadFile = object({ path: string({ min: 1, max: SKILL_PATH_M
 export type SkillUploadFile = Infer<typeof skillUploadFile>;
 
 /** What can be wrong with what the owner picked (checkSkillUpload); the words are skillUploadProblemText's. */
-export const SKILL_UPLOAD_PROBLEMS = ["no-skill-md", "no-front-matter", "no-name", "no-description", "name-too-long", "description-too-long", "bad-path", "same-path", "not-text", "file-too-large", "too-large", "too-many-files", "empty"] as const;
+export const SKILL_UPLOAD_PROBLEMS = ["no-skill-md", "no-front-matter", "no-name", "no-description", "name-too-long", "description-too-long", "bad-path", "same-path", "not-text", "file-too-large", "too-large", "too-many-files", "empty", "reserved-name", "box-path"] as const;
 export type SkillUploadProblem = (typeof SKILL_UPLOAD_PROBLEMS)[number];
-/** `key` (task #307): the words the id is made of (front matter name, else the shown name): a pup's skill's id is pupSkillIDOf(tag, key). */
+/** `key` (task #307): the words the id is made of (front matter name, else the shown name). */
 export type SkillUploadCheck = { ok: true; id: string; key: string; name: string; sentence: string; size: number } | { ok: false; problem: SkillUploadProblem; path?: string };
 
-/** Not text: C0 controls other than \t \n \r, DEL and C1 (schema.ts text()'s rule), a lone surrogate. */
-const NOT_TEXT_RE = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f-\u009f]|[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/;
 const utf8Bytes = (s: string) => new TextEncoder().encode(s).length;
 /** A front matter value as one line: every run of white space one space, trimmed. */
 const oneLine = (s: string | undefined) => (s ?? "").replace(/\s+/g, " ").trim();
@@ -263,9 +220,9 @@ export function skillUploadProblemText(problem: SkillUploadProblem, path?: strin
     case "no-description":
       return m.uploadNoDescription;
     case "name-too-long":
-      return m.uploadNameTooLong;
+      return m.uploadNameTooLong();
     case "description-too-long":
-      return m.uploadDescriptionTooLong;
+      return m.uploadDescriptionTooLong();
     case "bad-path":
       return m.uploadBadPath(p);
     case "same-path":
@@ -275,28 +232,25 @@ export function skillUploadProblemText(problem: SkillUploadProblem, path?: strin
     case "file-too-large":
       return m.uploadFileTooLarge(p);
     case "too-large":
-      return m.uploadTooLarge;
+      return m.uploadTooLarge();
     case "too-many-files":
-      return m.uploadTooManyFiles;
+      return m.uploadTooManyFiles();
     case "empty":
       return m.uploadEmpty;
+    // Task #472 (box-skills.ts boxSkillFilesProblem): what the company's machine cannot keep.
+    case "reserved-name":
+      return m.uploadReservedName(p);
+    case "box-path":
+      return m.uploadBoxPath(p);
   }
 }
 
-const hex = (b: ArrayBuffer) => [...new Uint8Array(b)].map((x) => x.toString(16).padStart(2, "0")).join("");
-const sha256Hex = async (s: string) => hex(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(s)));
-
 /**
  * The skill's one SHA-256, as build-runner skillSha and skill-install make it, with every file mode 0644: a line per
- * file, `644 <sha256 hex of its UTF-8 text> <path>\n`, sorted by path (code-unit order: byte order for these ASCII
- * paths), joined, then hashed. With crypto.subtle (in Workers, in browsers, in Bun).
+ * file, `644 <sha256 hex of its UTF-8 text> <path>\n`, sorted by path, joined, then hashed. The function: shapes-fn.ts
+ * (Hachi's agent Worker checks the files it fetched with the same one).
  */
-export async function skillSha256(files: readonly SkillUploadFile[]): Promise<string> {
-  const sorted = [...files].sort((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-  const lines: string[] = [];
-  for (const f of sorted) lines.push(`644 ${await sha256Hex(f.content)} ${f.path}\n`);
-  return sha256Hex(lines.join(""));
-}
+export { skillSha256 } from "./shapes-fn.ts";
 
 // ---- the views (get_skills with `custom: true`, add_skill, delete_skill, restore_skill; get_skill_files) ----
 
@@ -333,27 +287,6 @@ export type CustomSkillView = Infer<typeof customSkillView>;
 /** get_skill_files: one custom skill's files, as they were added. */
 export const customSkillFiles = object({ id: customSkillID, files: array(skillUploadFile, { min: 1, max: SKILL_FILES_MAX }) });
 export type CustomSkillFiles = Infer<typeof customSkillFiles>;
-
-// ---- Task #307: a pup's own skills (get_pup_skills, add_pup_skill, delete_pup_skill, revert_pup_skill, get_pup_skill_files) ----
-
-/** One of a pup's own skills: as customSkillView, with no switch (a pup's own skill is always on for that pup). New actions only: `by` and `prev` always. */
-export const pupSkillView = object({
-  id: pupSkillID,
-  name: string({ min: 1, max: SKILL_NAME_MAX }),
-  sentence: string({ min: 1, max: SKILL_SENTENCE_MAX }),
-  files: integer({ min: 1, max: SKILL_FILES_MAX }),
-  size: integer({ min: 0, max: SKILL_MAX }),
-  at: isoDateTime(),
-  by: optional(skillAuthorView),
-  prev: optional(skillPrevView),
-});
-export type PupSkillView = Infer<typeof pupSkillView>;
-/** A pup's own skills, in the order added. */
-export const pupSkillsView = object({ pup: pupID, skills: array(pupSkillView, { max: PUP_SKILLS_MAX }) });
-export type PupSkillsView = Infer<typeof pupSkillsView>;
-/** get_pup_skill_files: one of a pup's own skills' files. */
-export const pupSkillFiles = object({ id: pupSkillID, files: array(skillUploadFile, { min: 1, max: SKILL_FILES_MAX }) });
-export type PupSkillFiles = Infer<typeof pupSkillFiles>;
 
 // ---- Task #307: an edit a pup or Hachi Main proposes (propose_skill_edit), applied only on the owner's yes ----
 

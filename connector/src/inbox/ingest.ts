@@ -82,6 +82,17 @@ export class InboxIngest {
     void this.refresh(f.chatID);
   }
 
+  /** Outlook already has the summary. During a write queue a read so end() can attach its opId. */
+  outlookSummary(chatID: string, chat: ChatSummary | null) {
+    if (this.held.has(chatID)) {
+      void this.refresh(chatID, { background: true });
+    } else if (chat) {
+      this.apply({ op: "chat.upsert", chat }, this.lingering(chatID), true);
+    } else {
+      this.removeChat(chatID);
+    }
+  }
+
   /** Read the chat again and apply it. Resolves when a read that started after this call is done (or given up). */
   refresh(chatID: string, o: { opId?: string; background?: boolean } = {}): Promise<void> {
     if (this.stopped || !this.o.db.isOpen) return Promise.resolve();
@@ -230,7 +241,8 @@ export class InboxIngest {
       if (!j) return;
       this.active++;
       this.running.add(j.chatID);
-      void this.run(j).finally(() => {
+      // A read of inbox.db that throws (a corrupt page) must not end the process.
+      void this.run(j).catch(() => this.o.log?.("inbox: a chat could not be kept in inbox.db")).finally(() => {
         this.active--;
         this.running.delete(j.chatID);
         for (const w of j.waiters) w();

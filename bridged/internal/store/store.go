@@ -52,6 +52,12 @@ type Store struct {
 	notifyMu sync.RWMutex
 	notify   func(Change)
 
+	// stmts: the compiled statements of the reads made for every chat of a list and every chat opened (read).
+	stmts sync.Map // query text -> *sql.Stmt
+
+	// indexErrs: the speed indexes this start could not build (IndexErrors). Set by Open only.
+	indexErrs []error
+
 	now func() time.Time
 }
 
@@ -76,7 +82,50 @@ func Open(dir string) (*Store, error) {
 	return s, nil
 }
 
-func (s *Store) Close() error { return s.db.Close() }
+func (s *Store) Close() error {
+	s.stmts.Range(func(_, st any) bool {
+		_ = st.(*sql.Stmt).Close()
+		return true
+	})
+	return s.db.Close()
+}
+
+// read runs a query whose text is one of a fixed few (a constant: never one made from what a caller sent, as the
+// statements are kept for good) with its statement compiled once for each connection, not at every call. Task #508: a
+// list of 200 chats makes five such reads for each chat, and compiling each was most of what they cost (this SQLite is
+// compiled to Go). The same text, the same answer; a text that does not compile fails as it would in the call itself.
+func (s *Store) read(ctx context.Context, query string, args ...any) (*sql.Rows, error) {
+	st, err := s.stmt(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	return st.QueryContext(ctx, args...)
+}
+
+// readRow is read for a query of one row.
+func (s *Store) readRow(ctx context.Context, query string, args ...any) *sql.Row {
+	st, err := s.stmt(ctx, query)
+	if err != nil {
+		// The same failure, where a caller looks for it: in the row's Scan.
+		return s.db.QueryRowContext(ctx, query, args...)
+	}
+	return st.QueryRowContext(ctx, args...)
+}
+
+func (s *Store) stmt(ctx context.Context, query string) (*sql.Stmt, error) {
+	if st, ok := s.stmts.Load(query); ok {
+		return st.(*sql.Stmt), nil
+	}
+	st, err := s.db.PrepareContext(ctx, query)
+	if err != nil {
+		return nil, err
+	}
+	if kept, loaded := s.stmts.LoadOrStore(query, st); loaded {
+		_ = st.Close()
+		return kept.(*sql.Stmt), nil
+	}
+	return st, nil
+}
 
 // DB is the raw handle, for tests.
 func (s *Store) DB() *sql.DB { return s.db }
@@ -115,10 +164,13 @@ func (s *Store) MessagesChanged(chatID string, ids ...string) {
 	s.emit(Change{Kind: MessageUpserted, ChatID: chatID, MessageIDs: ids})
 }
 
-// schemaVersion 2 added receipts, 3 the media cache, 4 rooms.message_request. A table added later is created by its
-// CREATE ... IF NOT EXISTS on the next start, and a column added later by addedColumns, so an older store.db upgrades
-// in place.
-const schemaVersion = 4
+// schemaVersion 2 added receipts, 3 the media cache, 4 rooms.message_request, 5 the unread indexes (events_unread,
+// events_unread_mentions: speedIndexes). A table or an index added later is created by its CREATE ... IF NOT EXISTS
+// on the next start, and a column added later by addedColumns, so an older store.db upgrades in place. The number is
+// only a note in meta, never lowered and never checked: a binary from before a version opens a store.db made after it
+// as its own (it leaves the tables, columns and indexes it does not know, and SQLite keeps those indexes up to date
+// for it). It is written before the speed indexes are built and whether or not they could be.
+const schemaVersion = 5
 
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
@@ -289,6 +341,22 @@ var addedColumns = []struct{ table, column, def string }{
 	{"rooms", "message_request", "INTEGER NOT NULL DEFAULT 0"},
 }
 
+// speedIndexes only make reads faster: every query answers the same without them. So, unlike the schema above, one
+// that cannot be built (a full disk while it is written, on a big store.db) does not stop the start: migrate goes on,
+// IndexErrors says which, and the next start tries again (IF NOT EXISTS).
+//
+// Task #508: the messages that can be unread (from someone else, shown, not deleted) by room and position, and those of
+// them that mention the owner. A chat's unread count, its unread mentions and the list's unreadOnly (roomCols,
+// ListRooms) are read from these two alone, never from the messages' own rows: before, every unread message's row was
+// read twice for each chat listed or opened. The queries' WHERE says the index's WHERE term for term, which is what
+// lets SQLite use a partial index. The three flags are in the key (always 0 there, a byte each) so that the index
+// holds every column those queries name: SQLite then never opens the row, whatever its version makes of the WHERE.
+// No message text is in either. An older store.db gets them at its next start (migrate), once.
+var speedIndexes = []struct{ name, create string }{
+	{"events_unread", `CREATE INDEX IF NOT EXISTS events_unread ON events (room_id, sort_key, is_sender, hidden, deleted) WHERE is_sender = 0 AND hidden = 0 AND deleted = 0`},
+	{"events_unread_mentions", `CREATE INDEX IF NOT EXISTS events_unread_mentions ON events (room_id, sort_key, is_sender, hidden, deleted, mentions_me) WHERE is_sender = 0 AND hidden = 0 AND deleted = 0 AND mentions_me = 1`},
+}
+
 func (s *Store) migrate(ctx context.Context) error {
 	for _, q := range schema {
 		if _, err := s.db.ExecContext(ctx, q); err != nil {
@@ -307,10 +375,23 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("%w (adding %s.%s)", err, c.table, c.column)
 		}
 	}
-	_, err := s.db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
-		ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER)`, fmt.Sprint(schemaVersion))
-	return err
+	if _, err := s.db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER)`, fmt.Sprint(schemaVersion)); err != nil {
+		return err
+	}
+	// Last, and never an error of the start: the store is whole without them.
+	for _, x := range speedIndexes {
+		if _, err := s.db.ExecContext(ctx, x.create); err != nil {
+			s.indexErrs = append(s.indexErrs, fmt.Errorf("index %s: %w", x.name, err))
+		}
+	}
+	return nil
 }
+
+// IndexErrors says which speed indexes (speedIndexes) this start could not build, for the log: the store works
+// without them, only slower, and the next start builds them. Each names the index and SQLite's reason, nothing of a
+// message.
+func (s *Store) IndexErrors() []error { return s.indexErrs }
 
 // Meta reads a value from the meta table ("" when unset).
 func (s *Store) Meta(ctx context.Context, key string) string {

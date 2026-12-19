@@ -1,13 +1,11 @@
-// `j-inbox run`: the background service in the foreground (launchd runs this). Exits 0 only when it
-// should stay down (not paired, revoked, replaced); a stop by a signal exits 128 + signal, so
-// launchd's KeepAlive (SuccessfulExit=false) restarts it after `kill` or Activity Monitor's Quit.
-// Only one run per config dir: a second one exits 3 (non-zero, so a launchd copy that lost the
-// race is restarted later by KeepAlive and takes over once the other one is gone).
+// `j-inbox run`: the background service in the foreground. Exits 0 only when it should stay down (not
+// paired, revoked, replaced); a stop by a signal exits 128 + signal, so its supervisor restarts it.
+// Only one run per config dir: a second one exits 3 (non-zero, so a copy that lost the race is
+// restarted later by the supervisor and takes over once the other one is gone).
 // Self-hosted (task #293, hosted/self-hosted.ts): not paired, it pairs first (a code in the log); unlinked, it forgets its
 // token and exits 0, and the supervisor's next start asks for a new code.
 import { loadConfig } from "../config.ts";
 import { acquireInstanceLock } from "../instance-lock.ts";
-import { LAUNCHD_LABEL } from "../launchd.ts";
 import { UNLINKED, exitCodeFor, startService } from "../service.ts";
 import { installKindOf, isSelfHosted, pairSelfHosted, unlinkSelfHosted, updateLine } from "../hosted/self-hosted.ts";
 import { CONNECTOR_VERSION } from "../version.ts";
@@ -17,13 +15,13 @@ export const EXIT_ALREADY_RUNNING = 3;
 
 export async function runCommand(ctx: Ctx): Promise<number> {
   const { deps } = ctx;
-  // Hosted: the container's log is stdout (hostd keeps the last 10 MB); on a Mac, launchd's stderr file.
+  // Hosted: the container's log is stdout (hostd keeps the last 10 MB).
   const logLine = ctx.paths.hosted ? deps.out : deps.err;
   const lock = acquireInstanceLock(ctx.paths.configDir);
   if (!lock.ok) {
     logLine(
       `${new Date().toISOString()} j-inbox: already running${lock.pid ? ` (pid ${lock.pid})` : ""} for this computer. ` +
-        `Use \`j-inbox status\`, or stop the other one first (the background service: \`launchctl bootout gui/${deps.uid}/${LAUNCHD_LABEL}\`). Lock: ${lock.path}`,
+        `Stop the other one first. Lock: ${lock.path}`,
     );
     return EXIT_ALREADY_RUNNING;
   }

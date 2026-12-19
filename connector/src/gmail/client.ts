@@ -7,7 +7,7 @@
 // The same access token reads the People API (people.ts) when the cloud asked Google for people's photos: what it was granted
 // comes with each refresh (the cloud's GOOGLE_TOKEN_HEADERS), and a People call Google refuses never marks the account
 // for reconnecting (Gmail still works without those scopes).
-import { GOOGLE_PATHS, GOOGLE_TOKEN_HEADERS, googleTokenResponse, isErrorCode, makeError, parse, type ErrorBody, type ErrorCode } from "@j-inbox/protocol";
+import { GOOGLE_PATHS, GOOGLE_TOKEN_HEADERS, SEND_WITH_FILE_TIMEOUT_MS, googleTokenResponse, isErrorCode, makeError, parse, type ErrorBody, type ErrorCode } from "@j-inbox/protocol";
 import { readCapped } from "../beeper-client.ts";
 import { GMAIL_BATCH_PATH, GMAIL_BATCH_SIZE, batchBoundary, buildBatch, parseBatchResponse } from "./batch.ts";
 
@@ -16,6 +16,8 @@ export const DEFAULT_GOOGLE_OAUTH_URL = "https://oauth2.googleapis.com";
 export const DEFAULT_PEOPLE_API_URL = "https://people.googleapis.com";
 /** How long a refused refresh token is not tried again (the account shows reconnect_required meanwhile). */
 export const REAUTH_BACKOFF_MS = 5 * 60_000;
+/** One Gmail call's own time limit, unless the client says otherwise (a write or a download with a request's signal: see callOnce). */
+export const GMAIL_CALL_TIMEOUT_MS = 15_000;
 
 /**
  * What the cloud said with a refresh while it asks Google for people's photos (GOOGLE_PHOTO_SCOPES on): the scopes Google
@@ -25,7 +27,11 @@ export type GoogleGrant = { photos: true; scopes: string[] };
 export type TokenResult = { ok: true; accessToken: string; expiresIn: number; grant?: GoogleGrant } | { ok: false; error: ErrorBody };
 export type RefreshFn = (refreshToken: string, signal?: AbortSignal) => Promise<TokenResult>;
 export type GCall = { ok: true; status: number; body: any } | { ok: false; error: ErrorBody };
-export type GCallOptions = { signal?: AbortSignal; maxBodyBytes?: number };
+/**
+ * `download`: the call fetches a file's bytes (an attachment): with a signal of its own it runs to that signal's deadline, as a
+ * write does (see callOnce), not to the flat timeout (review R1-3: a draft's save or send, and a forward, read their files).
+ */
+export type GCallOptions = { signal?: AbortSignal; maxBodyBytes?: number; download?: boolean };
 
 const err = (code: ErrorCode, message: string): { ok: false; error: ErrorBody } => ({ ok: false, error: makeError(code, message) });
 
@@ -141,7 +147,7 @@ export function createGmailClient(o: GmailClientOptions) {
   const peopleBase = new URL(o.peopleURL ?? DEFAULT_PEOPLE_API_URL);
   const doFetch = o.fetchImpl ?? fetch;
   const now = o.now ?? Date.now;
-  const timeoutMs = o.timeoutMs ?? 15_000;
+  const timeoutMs = o.timeoutMs ?? GMAIL_CALL_TIMEOUT_MS;
   const maxBody = o.maxBodyBytes ?? 48 * 1024 * 1024;
   let access: { token: string; expiresAt: number } | null = null;
   // What the last refresh said was granted (GoogleGrant), null: nothing said (no photos asked for, or not refreshed yet).
@@ -149,6 +155,13 @@ export function createGmailClient(o: GmailClientOptions) {
   // After Google refused the refresh token, answer REAUTH_REQUIRED at once for a while instead of
   // asking the cloud (and Google) again on every list and poll.
   let reauthUntil = 0;
+  // Task #508: how many times Google refused this account's access (or the account was reset): a Gmail listing kept from
+  // before one is not read again (source.ts listing).
+  let refusals = 0;
+  const refused = () => {
+    refusals++;
+    o.onReauth?.();
+  };
   let refreshing: Promise<{ ok: true; token: string } | { ok: false; error: ErrorBody }> | null = null;
 
   async function token(signal?: AbortSignal, force = false): Promise<{ ok: true; token: string } | { ok: false; error: ErrorBody }> {
@@ -157,7 +170,7 @@ export function createGmailClient(o: GmailClientOptions) {
     if (force) access = null;
     refreshing ??= (async () => {
       const rt = await o.refreshToken().catch(() => null);
-      if (!rt) return err("REAUTH_REQUIRED", MESSAGES.REAUTH_REQUIRED!);
+      if (!rt) return (refusals++, err("REAUTH_REQUIRED", MESSAGES.REAUTH_REQUIRED!));
       // With no caller's signal (bug hunt, 2026-11-16): the refresh is every waiting call's, and it used to run with the
       // first caller's, so a read the owner cancelled (a chat closed) aborted it and a send waiting for the same token
       // failed with UPSTREAM_DOWN. It ends by the refresher's own timeout.
@@ -165,7 +178,7 @@ export function createGmailClient(o: GmailClientOptions) {
       if (!r.ok) {
         if (r.error.code === "REAUTH_REQUIRED") {
           reauthUntil = now() + REAUTH_BACKOFF_MS;
-          o.onReauth?.();
+          refused();
         }
         return r;
       }
@@ -250,6 +263,11 @@ export function createGmailClient(o: GmailClientOptions) {
     if (ctx.signal?.aborted) return fail("TIMEOUT");
     await pace(ctx.signal);
     if (ctx.signal?.aborted) return fail("TIMEOUT");
+    // A write with the request's own signal runs to that request's deadline (a send with files has 120 s, and its upload
+    // may take longer than the flat timeout on a slow uplink): the flat timer is then only a backstop. So does a file's
+    // download (`download`): a draft's save or send, and a forward, read their files within the same 120 s. Other reads,
+    // and calls with no signal of their own, keep the flat timeout.
+    const limitMs = (write || ctx.download) && ctx.signal ? Math.max(timeoutMs, SEND_WITH_FILE_TIMEOUT_MS) : timeoutMs;
     let res: Response;
     try {
       res = await doFetch(url, {
@@ -257,7 +275,7 @@ export function createGmailClient(o: GmailClientOptions) {
         headers: { authorization: `Bearer ${t.token}`, accept: "application/json", ...(body !== undefined ? { "content-type": "application/json" } : {}) },
         body: body === undefined ? undefined : JSON.stringify(body),
         redirect: "manual",
-        signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(timeoutMs)]) : AbortSignal.timeout(timeoutMs),
+        signal: ctx.signal ? AbortSignal.any([ctx.signal, AbortSignal.timeout(limitMs)]) : AbortSignal.timeout(limitMs),
       });
     } catch (e) {
       return fail(gmailErrorCode({ network: networkKind(e), write }));
@@ -286,7 +304,7 @@ export function createGmailClient(o: GmailClientOptions) {
       // The People API without its scope (or not enabled, or no directory): no photos, and Gmail is as it was.
       if (api.people) return fail(res.status === 429 || res.status >= 500 ? gmailErrorCode({ status: res.status, write: false }) : res.status === 404 ? "NOT_FOUND" : res.status === 400 ? "BAD_PARAMS" : "NOT_ALLOWED");
       const code = gmailErrorCode({ status: res.status, write, reason });
-      if (code === "REAUTH_REQUIRED") o.onReauth?.();
+      if (code === "REAUTH_REQUIRED") refused();
       return fail(code);
     }
     return { ok: true, status: res.status, body: json };
@@ -344,11 +362,12 @@ export function createGmailClient(o: GmailClientOptions) {
         if (typeof j?.error?.errors?.[0]?.reason === "string") reason = j.error.errors[0].reason;
       } catch {}
       const code = gmailErrorCode({ status: res.status, write: false, reason });
-      if (code === "REAUTH_REQUIRED") o.onReauth?.();
+      if (code === "REAUTH_REQUIRED") refused();
       return all(fail(code));
     }
     const parts = parseBatchResponse(res.headers.get("content-type"), text, paths.length);
     const out: GCall[] = [];
+    let refusedHere = false;
     for (let i = 0; i < paths.length; i++) {
       const p = parts?.[i] ?? null;
       const reason = typeof (p?.body as any)?.error?.errors?.[0]?.reason === "string" ? (p!.body as any).error.errors[0].reason : undefined;
@@ -356,8 +375,15 @@ export function createGmailClient(o: GmailClientOptions) {
       else if (!p || p.status === 401 || p.status === 429 || p.status >= 500 || (p.status === 403 && /rateLimit|RateLimit|quota/i.test(reason ?? ""))) {
         // One by one: get() refreshes the token on a 401 and waits on "slow down"; or a part we could not read.
         out.push(await call("GET", paths[i]!, undefined, false, ctx));
-      } else out.push(fail(gmailErrorCode({ status: p.status, write: false, reason })));
+      } else {
+        const code = gmailErrorCode({ status: p.status, write: false, reason });
+        if (code === "REAUTH_REQUIRED") refusedHere = true;
+        out.push(fail(code));
+      }
     }
+    // hachi's review (task #508): a part Google refused access for (403 insufficientPermissions) is a refusal as the same
+    // read alone is (call): once a batch.
+    if (refusedHere) refused();
     return out;
   }
 
@@ -394,7 +420,10 @@ export function createGmailClient(o: GmailClientOptions) {
     reset() {
       access = null;
       reauthUntil = 0;
+      refusals++;
     },
+    /** Task #508: a count that moves each time Google refuses this account's access, and on reset (source.ts listing). */
+    refusals: (): number => refusals,
   };
 }
 

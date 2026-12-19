@@ -17,13 +17,18 @@
 // The story is kept in the owner's room in the cloud, sealed (as approvals are), and goes with the request. It is read
 // with list_request_stories and told of with the /live message `story` (read it again): the request's own shapes
 // (draftMeta, delegationMeta) gain nothing, so pages and apps from before this still read them.
-import { array, boolean, enumOf, integer, isoDateTime, literal, nullable, object, optional, string, text, type Infer } from "./schema.ts";
+import { array, boolean, enumOf, id, integer, isoDateTime, literal, nullable, object, optional, string, text, type Infer } from "./schema.ts";
+import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, CARD_QUESTION_ID_MIN, FEEDBACK_DRAFTS_MAX, FEEDBACK_MAX_MESSAGE_CHARS, PLAN_ITEMS_MAX, PLAN_ITEM_TEXT_MAX, QUESTION_ID_MAX, QUESTION_ID_MIN, STEP_DETAIL_MAX } from "./limits.ts";
+import { HACHI_MEMORY_NOTES, HACHI_MEMORY_SECTIONS, HACHI_MEMORY_TOOLS, HANDOFF_QUESTION_ID_RE, HANDOFF_QUESTION_PREFIX, PLAN_STATES, PUP_ID_PATTERN, QUESTION_ID_RE, SIGN_IN_QUESTION_ID_RE, SIGN_IN_QUESTION_PREFIX } from "./shapes.ts";
+import { isAgentRequestID } from "./shapes-fn.ts";
 import { chatID } from "./model.ts";
 import { DELEGATION_WORK_STATES } from "./delegations.ts";
 import { RAFT_EVENT_SUMMARY_MAX, draftRequestID, ownerLabelForEvent } from "./drafts.ts";
 import { pupRef } from "./pup-ref.ts";
 import { DS_MAX_DOCS, DS_STATUSES, dsDraftID } from "./docusign.ts";
-import { SKILL_EDIT_CHANGES_MAX, SKILL_NAME_MAX, editableSkillID, skillEditChange, skillEditWhy } from "./custom-skills.ts";
+import { SKILL_EDIT_CHANGES_MAX, SKILL_NAME_MAX, skillEditChange, skillEditWhy } from "./custom-skills.ts";
+import { skillIDShape } from "./skills.ts";
+import { HUB_STEP_DETAIL_MAX, HUB_STEP_KINDS } from "./hachi-hub.ts";
 
 /** The most a question says. */
 export const QUESTION_MAX_LENGTH = 500;
@@ -61,7 +66,7 @@ export type AgentAnswer = Infer<typeof agentAnswer>;
  * A request a story is of, as the owner's page names it (answer_agent, clear_agent_answer, hachi_sign_in): an ask's or a
  * draft request's (drq_), a delegation's (dlg_), or a turn of the owner's own chat with Hachi (hch_, task #98).
  */
-export const storyRequestID = string({ min: 8, max: 64, pattern: /^(?:drq|dlg|hch)_[A-Za-z0-9_-]+$/, format: "story-request-id" });
+export const storyRequestID = string({ min: AGENT_REQUEST_ID_MIN, max: AGENT_REQUEST_ID_MAX, pattern: /^(?:drq|dlg|hch)_[A-Za-z0-9_-]+$/, format: "story-request-id" });
 /** A story's key: the request id without its drq_ or dlg_ (one ask's draft and task share it). */
 export const storyKey = string({ min: 4, max: 60, pattern: /^[A-Za-z0-9_-]+$/, format: "story-key" });
 /** The key of the story a request is in. */
@@ -69,28 +74,31 @@ export function storyKeyOf(requestId: string): string {
   return requestId.slice(4);
 }
 
-export const questionID = string({ min: 8, max: 40, pattern: /^qst_[A-Za-z0-9_-]+$/, format: "question-id" });
+/** A question's id: its pattern, shapes.ts; its length, limits.ts. */
+export const questionID = string({ min: QUESTION_ID_MIN, max: QUESTION_ID_MAX, pattern: QUESTION_ID_RE, format: "question-id" });
 /**
  * Task #80 (2026-11-21): Hachi's own agent asks the owner to sign in to a site, a question of its own kind: its id
  * starts with this. An app that knows it shows the sign-in card (hidden fields, typed into Hachi's computer, never seen by
- * Hachi) in place of the question; an app from before shows the question's words and its two choices.
+ * Hachi) in place of the question; an app from before shows the question's words and its two choices. The word: shapes.ts.
  */
-export const SIGN_IN_QUESTION_PREFIX = "qst_si_";
+export { SIGN_IN_QUESTION_PREFIX } from "./shapes.ts";
 export function isSignInQuestion(id: string | undefined | null): boolean {
   return typeof id === "string" && id.startsWith(SIGN_IN_QUESTION_PREFIX) && id.length > SIGN_IN_QUESTION_PREFIX.length;
 }
-export const signInQuestionID = string({ min: 12, max: 40, pattern: /^qst_si_[A-Za-z0-9_-]+$/, format: "question-id" });
+/** Tested outside a schema (the cloud's routes, the agent Worker): shapes-fn.ts isSignInQuestionID. */
+export const signInQuestionID = string({ min: CARD_QUESTION_ID_MIN, max: QUESTION_ID_MAX, pattern: SIGN_IN_QUESTION_ID_RE, format: "question-id" });
 /**
  * Task #368 (Browser Handoff, 2026-12-06): Hachi's own agent hands its live browser to the owner for one step (a
  * picture code, a code sent to their phone, a payment), with one sentence for them: a question of its own kind, whose id
  * starts with this. An app that knows it shows the hand-off card (the live browser in a window, Skip and Done) in place
- * of the question; an app from before shows the sentence and its two choices (HANDOFF_CHOICES).
+ * of the question; an app from before shows the sentence and its two choices (HANDOFF_CHOICES). The word: shapes.ts.
  */
-export const HANDOFF_QUESTION_PREFIX = "qst_hb_";
+export { HANDOFF_QUESTION_PREFIX } from "./shapes.ts";
 export function isHandoffQuestion(id: string | undefined | null): boolean {
   return typeof id === "string" && id.startsWith(HANDOFF_QUESTION_PREFIX) && id.length > HANDOFF_QUESTION_PREFIX.length;
 }
-export const handoffQuestionID = string({ min: 12, max: 40, pattern: /^qst_hb_[A-Za-z0-9_-]+$/, format: "question-id" });
+/** Tested outside a schema (the cloud's routes, the agent Worker): shapes-fn.ts isHandoffQuestionID. */
+export const handoffQuestionID = string({ min: CARD_QUESTION_ID_MIN, max: QUESTION_ID_MAX, pattern: HANDOFF_QUESTION_ID_RE, format: "question-id" });
 export const questionText = text({ min: 1, max: QUESTION_MAX_LENGTH });
 export const questionChoice = string({ min: 1, max: QUESTION_CHOICE_MAX_LENGTH });
 export const questionChoices = array(questionChoice, { min: 2, max: QUESTION_CHOICES_MAX });
@@ -104,8 +112,8 @@ export const answerText = text({ min: 1, max: ANSWER_MAX_LENGTH });
  * part; a part as kept says it (true), for a page to read.
  */
 export const QUESTION_PARTS_MAX = 6;
-/** A step's detail, at most (agent/src/steps.ts STEP_DETAIL_MAX says the same). */
-export const STEP_DETAIL_MAX = 120;
+/** A step's detail, at most: limits.ts (Hachi's agent Worker cuts to the same number, agent/src/steps.ts). */
+export { STEP_DETAIL_MAX } from "./limits.ts";
 export const QUESTION_PART_MAX_LENGTH = 200;
 /** The most the owner's answer to one part says: QUESTION_PARTS_MAX of them, as numbered lines, fit in one answer (ANSWER_MAX_LENGTH). */
 export const ANSWER_PART_MAX_LENGTH = 300;
@@ -160,7 +168,7 @@ export function plainDetails(events: readonly StoryEvent[]): StoryEvent[] {
  * sees this line, not the payload).
  */
 export function answerEventSummary(ownerName: string | null, requestId: string): string {
-  if (!/^(?:drq|dlg)_[A-Za-z0-9_-]{8,60}$/.test(requestId)) throw new Error("invalid request id");
+  if (!isAgentRequestID(requestId, ["drq", "dlg"])) throw new Error("invalid request id");
   // Task #295 (HAC-91): the request id first (Raft's inbox list shows about 80 characters).
   const s = `HACHI ${requestId}: ${ownerLabelForEvent(ownerName)} answered your question. Use the HACHI app: get_answer with this request id, then go on with the request from where you stopped.`;
   return s.slice(0, RAFT_EVENT_SUMMARY_MAX);
@@ -180,11 +188,11 @@ export const ASK_FILE_MAX_BYTES = 4 * 1024 * 1024;
  * Code's TodoWrite and Codex's update_plan do. The agent sends the whole list each time (its tool update_plan), and the
  * new list takes the place of the old one: no history and no links between items, so the page only draws the latest.
  * `at`: when the cloud took the list. The cloud keeps it on the story, sealed with it, and leaves it as it was when the
- * run ends, so the page still shows the last state.
+ * run ends, so the page still shows the last state. Its items at most, and the characters of one item's text: limits.ts.
  */
-export const PLAN_ITEMS_MAX = 12;
-export const PLAN_ITEM_TEXT_MAX = 80;
-export const PLAN_STATES = ["todo", "doing", "done"] as const;
+export { PLAN_ITEMS_MAX, PLAN_ITEM_TEXT_MAX } from "./limits.ts";
+/** An item's states: shapes.ts. */
+export { PLAN_STATES } from "./shapes.ts";
 export const planItem = object({ text: text({ min: 1, max: PLAN_ITEM_TEXT_MAX }), state: enumOf(PLAN_STATES) });
 export type PlanItem = Infer<typeof planItem>;
 export const storyPlan = object({ items: array(planItem, { min: 1, max: PLAN_ITEMS_MAX }), at: isoDateTime() });
@@ -198,8 +206,9 @@ export type StoryPlan = Infer<typeof storyPlan>;
  * What a turn would have saved without a word (what a compaction keeps, the look back after the answer) comes the same
  * way: nothing of a chat turn reaches memory unasked.
  *
- * `kind` and `section`, `key`: the entry (the sections of mcp-agents.ts HACHI_MEMORY_ENTRY_SECTIONS; a test holds the two
- * lists and the limits together). `text`: the exact words to save (remember only). `before`: the entry's words when the
+ * `kind` and `section`, `key`: the entry (the sections of mcp-agents.ts HACHI_MEMORY_ENTRY_SECTIONS: both lists are made
+ * from shapes.ts's shared sections and its notes section; a test holds the limits together). `text`: the exact words to
+ * save (remember only). `before`: the entry's words when the
  * agent asked, when there was one (what an allow replaces or removes). `own`: with the section notes, whose notes ("main":
  * Hachi Main's, else the pup's id); absent: the memory every agent of the owner shares. `restarts`: allowing it takes
  * something back (an entry removed, a standing instruction replaced), so each chat that reads that memory starts again on
@@ -208,8 +217,9 @@ export type StoryPlan = Infer<typeof storyPlan>;
 export const MEMORY_ASKS_MAX = 8;
 export const MEMORY_ASK_KEY_MAX = 80;
 export const MEMORY_ASK_TEXT_MAX = 500;
-export const MEMORY_ASK_KINDS = ["remember", "forget"] as const;
-export const MEMORY_ASK_SECTIONS = ["about", "people", "topics", "style", "instructions", "notes"] as const;
+/** The two kinds are the names of the agent Worker's two memory tools (shapes.ts HACHI_MEMORY_TOOLS). */
+export const MEMORY_ASK_KINDS = HACHI_MEMORY_TOOLS;
+export const MEMORY_ASK_SECTIONS = [...HACHI_MEMORY_SECTIONS, HACHI_MEMORY_NOTES] as const;
 export const MEMORY_ASK_STATES = ["pending", "allowed", "denied"] as const;
 export const memoryAskID = string({ min: 12, max: 40, pattern: /^mas_[a-f0-9]+$/, format: "memory-ask-id" });
 export const memoryAsk = object({
@@ -219,7 +229,7 @@ export const memoryAsk = object({
   key: string({ min: 1, max: MEMORY_ASK_KEY_MAX }),
   text: optional(string({ min: 1, max: MEMORY_ASK_TEXT_MAX })),
   before: optional(string({ min: 1, max: MEMORY_ASK_TEXT_MAX })),
-  own: optional(string({ min: 1, max: 32, pattern: /^[a-z][a-z0-9-]{0,31}$/, format: "hachi-memory-own" })),
+  own: optional(string({ min: 1, max: 32, pattern: PUP_ID_PATTERN, format: "hachi-memory-own" })),
   restarts: optional(literal(true)),
   state: enumOf(MEMORY_ASK_STATES),
   at: isoDateTime(),
@@ -282,51 +292,8 @@ export const docusignDraftView = object({
 export type DocusignDraftView = Infer<typeof docusignDraftView>;
 
 /**
- * Task #290 (2026-12-01, "view A, one card"): a Library write by Hachi or a pup needs the owner's OK. The turn asks
- * a normal question (its id LIBRARY_QUESTION_PREFIX + 16 characters, its choices LIBRARY_CHOICES, answered with
- * answer_agent as any question; its words a plain list the cloud makes, so an app from before shows a plain question
- * card), and its story carries `library` (only to a page that asks: list_request_stories {library: true}):
- * - asked: `items` are what Hachi tried to write (`id` only for a change to a record already there);
- * - saved: `items` are what was REALLY written, each with its id (vr_...); the list grows over some seconds after the yes
- *   (the story is told again at each change), and may be empty at first;
- * - declined: the owner said no, or the turn ended unanswered.
- * An item: its Library `kind` (landlord, property, tenant, file, definition, ...), its `title`, `created` (a new record,
- * else a change), `group` for the rows of a pack import (its folder's name: drawn as one row), and for a change its
- * `changes`, each a field and its words before and after. `more`: how many more items there are than listed.
- */
-export const LIBRARY_QUESTION_PREFIX = "qst_lib_";
-export function isLibraryQuestion(id: string | undefined | null): boolean {
-  return typeof id === "string" && id.startsWith(LIBRARY_QUESTION_PREFIX) && id.length > LIBRARY_QUESTION_PREFIX.length;
-}
-/** The question's two choices, in order: the yes, then the no (the cloud's words; a page answers with them as they are). */
-export const LIBRARY_CHOICES = ["Save to Library", "Not now"] as const;
-export const LIBRARY_ITEMS_MAX = 40;
-/** The most the cloud puts in a row's title or a change's value (one line; the schema takes more). */
-export const LIBRARY_VALUE_MAX = 200;
-export const LIBRARY_STATES = ["asked", "saved", "declined"] as const;
-export type LibraryState = (typeof LIBRARY_STATES)[number];
-export const libraryChange = object({ field: string({ min: 1, max: 200 }), from: optional(text({ max: 2000 })), to: optional(text({ max: 2000 })) });
-export type LibraryChange = Infer<typeof libraryChange>;
-export const libraryItem = object({
-  kind: string({ min: 1, max: 100 }),
-  title: text({ max: 500 }),
-  created: boolean(),
-  id: optional(string({ min: 1, max: 100 })),
-  group: optional(text({ max: 300 })),
-  changes: optional(array(libraryChange, { max: 100 })),
-});
-export type LibraryItem = Infer<typeof libraryItem>;
-export const storyLibrary = object({
-  questionId: questionID,
-  state: enumOf(LIBRARY_STATES),
-  items: array(libraryItem, { max: LIBRARY_ITEMS_MAX }),
-  more: optional(integer({ min: 0, max: 1_000_000 })),
-});
-export type StoryLibrary = Infer<typeof storyLibrary>;
-
-/**
  * Task #307 (2026-12-02): an edit Hachi Main or a pup proposes to a skill (propose_skill_edit) needs the owner's
- * yes, as a Library write does (task #290): the turn asks a normal question (its id SKILL_EDIT_QUESTION_PREFIX + 16
+ * yes: the turn asks a normal question (its id SKILL_EDIT_QUESTION_PREFIX + 16
  * characters, its choices SKILL_EDIT_CHOICES, answered with answer_agent as any question; its words a plain line the
  * cloud makes, so an app from before shows a plain question card with the two choices), and its story carries
  * `skillEdits` (only to a page that asks: list_request_stories {skillEdits: true}), one entry for each proposal, newest
@@ -346,13 +313,15 @@ export function isSkillEditQuestion(id: string | undefined | null): boolean {
 /** The question's two choices, in order: the yes, then the no (the cloud's words; a page answers with them as they are). */
 export const SKILL_EDIT_CHOICES = ["Apply the change", "Not now"] as const;
 export const SKILL_EDITS_MAX = 2;
+/** Task #471: "pup" (an edit of a pup's own skill, which are gone) stays readable on a story from before; no new edit has it. */
 export const SKILL_EDIT_SCOPES = ["global", "pup"] as const;
 export type SkillEditScope = (typeof SKILL_EDIT_SCOPES)[number];
 export const SKILL_EDIT_STATES = ["asked", "applied", "declined", "stale"] as const;
 export type SkillEditState = (typeof SKILL_EDIT_STATES)[number];
 export const storySkillEdit = object({
   questionId: questionID,
-  skill: editableSkillID,
+  /** The skill's id: its shape (skills.ts skillIDShape), so a story of an edit from before task #471 (a pup's own skill, p-...) still reads. */
+  skill: skillIDShape,
   name: string({ min: 1, max: SKILL_NAME_MAX }),
   scope: enumOf(SKILL_EDIT_SCOPES),
   changes: array(skillEditChange, { min: 1, max: SKILL_EDIT_CHANGES_MAX }),
@@ -363,23 +332,128 @@ export const storySkillEdit = object({
 export type StorySkillEdit = Infer<typeof storySkillEdit>;
 
 /**
+ * Task:#8 (2026-12-19): feedback to Hachi's team that Hachi Main or a pup drafted for the owner
+ * (draft_feedback, a hub turn's tool), when the owner wants to send some. The turn asks a question as the skill edit's
+ * card does (its id FEEDBACK_QUESTION_PREFIX + 16 characters, its choices FEEDBACK_CHOICES, its words
+ * feedbackQuestionText: an app from before shows a plain question with the two choices), and its story carries
+ * `feedback` (only to a page that asks: list_request_stories {feedback: true}), one entry for each draft, newest last,
+ * at most FEEDBACK_DRAFTS_MAX (the cloud makes no more in one turn):
+ * - `kind`: problem or idea (the feedback form's Bug or Idea: Hands' FeedbackKind bug or feedback); `message`: the
+ *   agent's draft, its first line a short title (Hands takes a ticket's title from it).
+ * What came of it is its question's answer in the story's events, as for any card: open (it waits), the first choice
+ * (the owner sent it from the feedback form), anything else (Not now, withdrawn, out of time).
+ * Nothing is sent from the card: its button opens the page's own feedback form with the draft in it, and the owner sends
+ * it there, in their own name (/api/feedback). Neither of its answers is a line in the chat or starts a turn, and the
+ * agent is never told what came of it. Each draft is a card of its own (several problems, several cards).
+ */
+export const FEEDBACK_QUESTION_PREFIX = "qst_fb_";
+export function isFeedbackQuestion(id: string | undefined | null): boolean {
+  return typeof id === "string" && id.startsWith(FEEDBACK_QUESTION_PREFIX) && id.length > FEEDBACK_QUESTION_PREFIX.length;
+}
+/**
+ * The question's two choices, in order: sent (the page answers it once the feedback form sent it), then Not now. The first
+ * says it went, not "Send": an app from before shows these as the plain question's buttons, and nothing is sent from them.
+ */
+export const FEEDBACK_CHOICES = ["I sent it", "Not now"] as const;
+export const FEEDBACK_DRAFT_KINDS = ["problem", "idea"] as const;
+export type FeedbackDraftKind = (typeof FEEDBACK_DRAFT_KINDS)[number];
+/** The question's words (the cloud's, in English): what an app from before shows, and the agent's <open-cards> block. */
+export function feedbackQuestionText(kind: FeedbackDraftKind): string {
+  return `Hachi drafted ${kind === "problem" ? "a problem report" : "an idea"} for Hachi's team. Open this chat in Hachi on the web to read it and send it.`;
+}
+export const storyFeedbackDraft = object({
+  questionId: questionID,
+  kind: enumOf(FEEDBACK_DRAFT_KINDS),
+  message: text({ min: 1, max: FEEDBACK_MAX_MESSAGE_CHARS }),
+  at: isoDateTime(),
+});
+export type StoryFeedbackDraft = Infer<typeof storyFeedbackDraft>;
+
+/**
+ * HACHI-USER-OPS #20: the steps a turn on the company's machine took, as the live hachi_step frames told them (hachi-hub.ts
+ * hachiStepLiveFields, the same words), kept so a page opened later draws what a page open all along drew. `at`: when the
+ * step began. At most STORY_STEPS_MAX, the newest.
+ */
+export const STORY_STEPS_MAX = 200;
+export const storyStep = object({
+  stepId: id(128),
+  kind: enumOf(HUB_STEP_KINDS),
+  tool: string({ min: 1, max: 64 }),
+  state: enumOf(["live", "done", "failed"] as const),
+  detail: optional(text({ max: HUB_STEP_DETAIL_MAX })),
+  at: isoDateTime(),
+});
+export type StoryStep = Infer<typeof storyStep>;
+/** A step told once more into the steps kept: its newest state, at its first place and time; one over stays over. The same list when nothing changed. */
+export function withStep(steps: readonly StoryStep[], s: StoryStep): readonly StoryStep[] {
+  const i = steps.findIndex((x) => x.stepId === s.stepId);
+  if (i < 0) return [...steps, s].slice(-STORY_STEPS_MAX);
+  const old = steps[i]!;
+  if (old.state !== "live" || (old.state === s.state && old.detail === s.detail)) return steps;
+  return steps.map((x, j) => (j === i ? { ...s, at: old.at } : x));
+}
+
+/**
  * `files`: how many files the owner attached to the request (none: absent). A story with files and no event yet is one too.
  * `answer` (task #50): the agent's answer for the owner, absent until it gives one.
  * `plan` (task #202): the agent's checklist, absent until it sends one.
  * `memory` (task #272): what the agent asked to change in its memory in this turn, absent until it asks.
  * `drafts` (task #276): the reply drafts this turn of the owner's chat with Hachi made, absent until it makes one.
  * `docusign` (task #284): the DocuSign drafts this turn of the owner's chat with Hachi made, absent until it makes one.
- * `library` (task #290): the Library write this turn asked the owner to allow, and what came of it, absent until it asks.
  * `skillEdits` (task #307): the skill edits this turn proposed, and what came of each, absent until it proposes one.
+ * `feedback` (task #8): the feedback drafts this turn made (what came of each: its question's answer); only a
+ * page that asks (list_request_stories {feedback: true}) gets them.
+ * `steps` (HACHI-USER-OPS #20): the steps of a turn on the company's machine; only a page that asks (list_request_stories
+ * {steps: true}) gets them, and none is there for a turn from before they were kept.
  */
-export const requestStory = object({ key: storyKey, chatID, events: array(storyEvent, { max: STORY_EVENTS_MAX }), files: optional(integer({ min: 1, max: ASK_FILES_MAX })), answer: optional(agentAnswer), plan: optional(storyPlan), memory: optional(array(memoryAsk, { min: 1, max: MEMORY_ASKS_MAX })), drafts: optional(array(storyDraft, { min: 1, max: STORY_DRAFTS_MAX })), docusign: optional(array(storyDocusign, { min: 1, max: STORY_DOCUSIGN_MAX })), library: optional(storyLibrary), skillEdits: optional(array(storySkillEdit, { min: 1, max: SKILL_EDITS_MAX })) });
+export const requestStory = object({ key: storyKey, chatID, events: array(storyEvent, { max: STORY_EVENTS_MAX }), files: optional(integer({ min: 1, max: ASK_FILES_MAX })), answer: optional(agentAnswer), plan: optional(storyPlan), memory: optional(array(memoryAsk, { min: 1, max: MEMORY_ASKS_MAX })), drafts: optional(array(storyDraft, { min: 1, max: STORY_DRAFTS_MAX })), docusign: optional(array(storyDocusign, { min: 1, max: STORY_DOCUSIGN_MAX })), skillEdits: optional(array(storySkillEdit, { min: 1, max: SKILL_EDITS_MAX })), feedback: optional(array(storyFeedbackDraft, { min: 1, max: FEEDBACK_DRAFTS_MAX })), steps: optional(array(storyStep, { min: 1, max: STORY_STEPS_MAX })) });
 export type RequestStory = Infer<typeof requestStory>;
+
+/**
+ * HAC-236: the line a request's card shows while its agent works, as an event: the agent's newest note saying working;
+ * before it has written one, the newest line the cloud wrote of what it did (a note with no state: "Read this chat").
+ * One function for the pages (web lib/agent-story.ts latestNote, which words it) and the cloud (an ask's card as
+ * get_draft_request reads it back), so the agent is told the line the owner sees. Null: none yet.
+ */
+export function latestNoteEvent(events: readonly StoryEvent[] | null | undefined): StoryEvent | null {
+  const notes = (events ?? []).filter((e) => e.kind === "note");
+  return notes.filter((e) => e.state === "working").at(-1) ?? notes.filter((e) => e.state === undefined).at(-1) ?? null;
+}
 
 /** The question of a story that waits for the owner, or null. */
 export function openQuestion(s: Pick<RequestStory, "events"> | null | undefined): StoryEvent | null {
   const open = (s?.events ?? []).filter((e) => e.kind === "question" && e.open === true);
   return open[open.length - 1] ?? null;
 }
+
+/**
+ * Task #510 (2026-12-17): on a turn of the company's machine (a hub turn) a card ends the turn, and several cards may
+ * be open at once, each found by its id: every question of a story that waits for the owner, oldest first.
+ */
+export function openQuestions(s: Pick<RequestStory, "events"> | null | undefined): StoryEvent[] {
+  return (s?.events ?? []).filter((e) => e.kind === "question" && e.open === true);
+}
+/** Task #510: the question `questionId` of a story while it waits for the owner, or null. */
+export function openQuestionById(s: Pick<RequestStory, "events"> | null | undefined, questionId: string | null | undefined): StoryEvent | null {
+  if (!questionId) return null;
+  return (s?.events ?? []).find((e) => e.kind === "question" && e.open === true && e.questionId === questionId) ?? null;
+}
+/**
+ * Task #510: how long a hub turn's card waits for the owner (its turn ended when it was asked): 30 days, or less when what
+ * it is about ends sooner (a hand-off's browser, a Calendar proposal). QUESTION_WAIT_MS stays the rule of the agent
+ * Worker's turns, the draft requests and the delegations, whose request waits with its question.
+ */
+export const HUB_CARD_KEEP_MS = 30 * 24 * 3600_000;
+/** Task #510: a hub chat's open cards at most (one more is refused: withdraw_card takes one back). */
+export const HUB_OPEN_CARDS_MAX = 20;
+/**
+ * Task #510: a card closed with no answer of the owner's: the agent withdrew it (withdraw_card), or its time ran out. Each
+ * is written as the card's ordinary `answer` event in these exact words, so a page or an app from before reads an
+ * answered card and nothing new; a page that knows them draws the card "Withdrawn" or "Expired". Neither is a message in
+ * the chat, and neither starts a turn.
+ */
+export const CARD_WITHDRAWN_ANSWER = "Withdrawn: Hachi no longer needs an answer to this.";
+export const CARD_EXPIRED_ANSWER = "Expired: this card was not answered in time.";
 
 /**
  * Task #274: a question with parts as one plain question, for a page or an app from before the parts: the line above
@@ -401,6 +475,17 @@ export function plainEvents(events: readonly StoryEvent[]): StoryEvent[] {
     const { parts, answers: _answers, ...rest } = e;
     return parts ? { ...rest, text: plainQuestion(e.text, parts), reply: true } : rest;
   });
+}
+
+/**
+ * HACHI-USER-OPS #20: the card the owner answered last, each of its questions with the owner's answer (a card in parts has
+ * one row for each part), in order; none when nothing was answered. An agent is woken with all of it: told only the last
+ * part's answer (12-13 to 12-15), it asked for the others again.
+ */
+export function lastAnsweredCard(events: readonly StoryEvent[]): { question: string; answer: string }[] {
+  const a = events.filter((e) => e.kind === "answer" && e.questionId !== undefined).at(-1);
+  if (!a) return [];
+  return questionsFor(events.filter((e) => e.questionId === a.questionId)).flatMap((q) => (q.answer === null ? [] : [{ question: q.question, answer: q.answer }]));
 }
 
 /**

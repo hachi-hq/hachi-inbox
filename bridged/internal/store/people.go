@@ -50,23 +50,39 @@ func (s *Store) SetMember(ctx context.Context, roomID, userID, membership, name,
 // Membership is a user's membership in a room ("" when none).
 func (s *Store) Membership(ctx context.Context, roomID, userID string) string {
 	var m string
-	_ = s.db.QueryRowContext(ctx, `SELECT membership FROM members WHERE room_id = ? AND user_id = ?`, roomID, userID).Scan(&m)
+	_ = s.readRow(ctx, `SELECT membership FROM members WHERE room_id = ? AND user_id = ?`, roomID, userID).Scan(&m)
 	return m
 }
 
-// Members lists joined and invited members (all when limit < 0) and their total.
+// MembersAmong counts which of two users are joined or invited members of a room (0, 1 or 2).
+func (s *Store) MembersAmong(ctx context.Context, roomID, userA, userB string) (int, error) {
+	var n int
+	err := s.readRow(ctx, `SELECT COUNT(*) FROM members WHERE room_id = ? AND user_id IN (?, ?) AND membership IN ('join', 'invite')`, roomID, userA, userB).Scan(&n)
+	return n, err
+}
+
+const memberCols = `m.user_id, m.membership, m.name, m.avatar,
+	coalesce(p.name, ''), coalesce(p.avatar, ''), coalesce(p.phone, ''), coalesce(p.email, ''), coalesce(p.username, ''), coalesce(p.is_bot, 0), coalesce(p.remote_id, '')`
+
+// Members lists joined and invited members (all when limit < 0), in the order they came into the room, and their total.
 func (s *Store) Members(ctx context.Context, roomID string, limit int) ([]Member, int, error) {
 	var total int
-	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM members WHERE room_id = ? AND membership IN ('join', 'invite')`, roomID).Scan(&total); err != nil {
+	if err := s.readRow(ctx, `SELECT COUNT(*) FROM members WHERE room_id = ? AND membership IN ('join', 'invite')`, roomID).Scan(&total); err != nil {
 		return nil, 0, err
 	}
 	if limit < 0 {
 		limit = total
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT m.user_id, m.membership, m.name, m.avatar,
-			coalesce(p.name, ''), coalesce(p.avatar, ''), coalesce(p.phone, ''), coalesce(p.email, ''), coalesce(p.username, ''), coalesce(p.is_bot, 0), coalesce(p.remote_id, '')
-		FROM members m LEFT JOIN people p ON p.user_id = m.user_id
-		WHERE m.room_id = ? AND m.membership IN ('join', 'invite') ORDER BY m.rowid LIMIT ?`, roomID, limit)
+	query := `SELECT ` + memberCols + ` FROM members m LEFT JOIN people p ON p.user_id = m.user_id
+		WHERE m.room_id = ? AND m.membership IN ('join', 'invite') ORDER BY m.rowid LIMIT ?`
+	if limit < total {
+		// Task #508: some of a big group. The first `limit` are picked before their people are looked up: said as above,
+		// SQLite looks up every member's person and sorts them all, then keeps `limit`. The same rows, in the same order.
+		query = `SELECT ` + memberCols + ` FROM (SELECT rowid AS seq, user_id, membership, name, avatar FROM members
+				WHERE room_id = ? AND membership IN ('join', 'invite') ORDER BY rowid LIMIT ?) m
+			LEFT JOIN people p ON p.user_id = m.user_id ORDER BY m.seq`
+	}
+	rows, err := s.read(ctx, query, roomID, limit)
 	if err != nil {
 		return nil, 0, err
 	}
@@ -84,7 +100,7 @@ func (s *Store) Members(ctx context.Context, roomID string, limit int) ([]Member
 
 // AllMembers lists every member row of a room, any membership (for GetMembers).
 func (s *Store) AllMembers(ctx context.Context, roomID string) ([]Member, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT user_id, membership, name, avatar FROM members WHERE room_id = ?`, roomID)
+	rows, err := s.read(ctx, `SELECT user_id, membership, name, avatar FROM members WHERE room_id = ?`, roomID)
 	if err != nil {
 		return nil, err
 	}
@@ -160,7 +176,7 @@ func (s *Store) UpdatePerson(ctx context.Context, userID string, u PersonUpdate)
 
 func (s *Store) person(ctx context.Context, userID string) (Person, error) {
 	var p Person
-	err := s.db.QueryRowContext(ctx, `SELECT name, avatar, phone, email, username, is_bot, remote_id FROM people WHERE user_id = ?`, userID).
+	err := s.readRow(ctx, `SELECT name, avatar, phone, email, username, is_bot, remote_id FROM people WHERE user_id = ?`, userID).
 		Scan(&p.Name, &p.Avatar, &p.Phone, &p.Email, &p.Username, &p.IsBot, &p.RemoteID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Person{}, nil

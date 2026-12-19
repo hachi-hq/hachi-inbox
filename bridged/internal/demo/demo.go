@@ -76,35 +76,37 @@ type script struct {
 	answer string
 }
 
-var maya = fakenet.Participant{ID: "maya", Name: "Maya Chen"}
-var alex = fakenet.Participant{ID: "alex", Name: "Alex Rivera"}
-var sam = fakenet.Participant{ID: "sam", Name: "Sam Okafor"}
-var priya = fakenet.Participant{ID: "priya", Name: "Priya Patel"}
-var leo = fakenet.Participant{ID: "leo", Name: "Leo Martin"}
+// The chats read like a real person's inbox (2026-12-10: casual names and handles, lowercase texts, a link, groups
+// with an emoji in their name). Nobody has a picture: the inbox shows their initials.
+var maya = fakenet.Participant{ID: "maya", Name: "maya"}
+var alex = fakenet.Participant{ID: "alex", Name: "Alex R."}
+var sam = fakenet.Participant{ID: "sam", Name: "sam"}
+var priya = fakenet.Participant{ID: "priya", Name: "Priya S."}
+var leo = fakenet.Participant{ID: "leo", Name: "leo 林"}
 
 var chats = []script{
-	{id: "demo-maya", title: "Maya Chen", people: []fakenet.Participant{maya}, answer: "Sounds good, see you then!", lines: []line{
-		{from: "maya", text: "Hey! Are we still on for lunch on Friday?", ago: 26 * time.Hour},
-		{from: "me", text: "Yes! 12:30 at the usual place?", ago: 25 * time.Hour},
-		{from: "maya", text: "Perfect. Look what I found at the market this morning", ago: 50 * time.Minute},
+	{id: "demo-maya", title: "maya", people: []fakenet.Participant{maya}, answer: "sounds good, see you friday!", lines: []line{
+		{from: "maya", text: "are we still on for lunch friday?", ago: 26 * time.Hour},
+		{from: "me", text: "yes! 12:30 at the usual place?", ago: 25 * time.Hour},
+		{from: "maya", text: "perfect. look what i found at the market this morning", ago: 50 * time.Minute},
 		{from: "maya", pic: true, text: "market.png", ago: 49 * time.Minute},
-		{from: "maya", text: "Want me to bring some for you?", ago: 48 * time.Minute},
+		{from: "maya", text: "want me to grab you some?", ago: 48 * time.Minute},
 	}},
-	{id: "demo-hike", title: "Weekend Hike", group: true, people: []fakenet.Participant{sam, priya, leo}, answer: "Nice, I'll add you to the list.", lines: []line{
-		{from: "sam", text: "Trail is open again, who's in for Saturday?", ago: 5 * time.Hour},
-		{from: "priya", text: "Me! What time are we leaving?", ago: 4*time.Hour + 30*time.Minute},
-		{from: "sam", text: "8:00 from the parking lot. Bring water and a jacket, it gets windy at the top.", ago: 4 * time.Hour},
-		{from: "leo", text: "I can drive two people", ago: 3 * time.Hour},
+	{id: "demo-hike", title: "weekend hike 🥾", group: true, people: []fakenet.Participant{sam, priya, leo}, answer: "nice, adding you to the list", lines: []line{
+		{from: "sam", text: "trail's open again, who's in for saturday?", ago: 5 * time.Hour},
+		{from: "priya", text: "me! what time are we leaving?", ago: 4*time.Hour + 30*time.Minute},
+		{from: "sam", text: "8:00 from the parking lot. bring water and a jacket, it gets windy at the top", ago: 4 * time.Hour},
+		{from: "leo", text: "i can drive two people", ago: 3 * time.Hour},
 	}},
-	{id: "demo-alex", title: "Alex Rivera", people: []fakenet.Participant{alex}, answer: "Great, thanks! I'll send the notes after.", lines: []line{
-		{from: "me", text: "Thanks for the intro yesterday!", ago: 30 * time.Hour},
-		{from: "alex", text: "Of course. Could you look over the slides before Monday?", ago: 2 * time.Hour},
-		{from: "alex", text: "No rush, anytime this weekend is fine.", ago: 2 * time.Hour},
+	{id: "demo-alex", title: "Alex R.", people: []fakenet.Participant{alex}, answer: "great, thanks! i'll send notes after", lines: []line{
+		{from: "me", text: "thanks for the intro yesterday!", ago: 30 * time.Hour},
+		{from: "alex", text: "of course! could you look over the slides before monday? https://slides.example/d/q4-plan", ago: 2 * time.Hour},
+		{from: "alex", text: "no rush, anytime this weekend is fine", ago: 2 * time.Hour},
 	}},
-	{id: "demo-book", title: "Book Club", group: true, people: []fakenet.Participant{priya, maya, leo}, answer: "Love that idea!", lines: []line{
-		{from: "priya", text: "Next pick: a short one this time? We all ran out of time last month.", ago: 52 * time.Hour},
-		{from: "leo", text: "Agreed. Something under 250 pages.", ago: 51 * time.Hour},
-		{from: "maya", text: "I'll bring snacks to the next meetup", ago: 50 * time.Hour},
+	{id: "demo-book", title: "book club 📚", group: true, people: []fakenet.Participant{priya, maya, leo}, answer: "love that idea!", lines: []line{
+		{from: "priya", text: "next pick: a short one this time? we all ran out of time last month", ago: 52 * time.Hour},
+		{from: "leo", text: "agreed. something under 250 pages", ago: 51 * time.Hour},
+		{from: "maya", text: "i'll bring snacks to the next one", ago: 50 * time.Hour},
 	}},
 }
 

@@ -134,7 +134,7 @@ func TestSignsInWritesItsChatsAndAnswers(t *testing.T) {
 		var msgs []obj
 		eventually(t, s.title+"'s messages", func() bool { msgs = h.messages(c["id"].(string)); return len(msgs) == len(s.lines) })
 	}
-	maya := got["Maya Chen"]["id"].(string)
+	maya := got["maya"]["id"].(string)
 	pictures := 0
 	for _, m := range h.messages(maya) {
 		if m["type"] == "IMAGE" {
@@ -146,11 +146,11 @@ func TestSignsInWritesItsChatsAndAnswers(t *testing.T) {
 	}
 
 	before := len(h.messages(maya))
-	h.do("POST", "/v1/chats/"+url.PathEscape(maya)+"/messages", obj{"text": "Yes please!"}, nil)
+	h.do("POST", "/v1/chats/"+url.PathEscape(maya)+"/messages", obj{"text": "yes please!"}, nil)
 	eventually(t, "Maya's answer", func() bool {
 		ms := h.messages(maya)
 		for _, m := range ms {
-			if m["text"] == "Sounds good, see you then!" && m["isSender"] == false {
+			if m["text"] == "sounds good, see you friday!" && m["isSender"] == false {
 				return len(ms) == before+2
 			}
 		}

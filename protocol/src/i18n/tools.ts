@@ -1,7 +1,7 @@
 // Task #200: the words of Settings > Tools and of Hachi's tool cards (tools.ts): each tool's name, its line, the card's
-// "wants" line, its sign-in note, and the done words of each of its steps in the chat. tools.ts's TOOLS keeps the same
-// English as literals (the agent's parity test reads them as text: agent/src/tool-switches.ts is its mirror) and takes
-// the words people read from here; test/i18n.test.ts holds the two the same.
+// "wants" line, its sign-in note, and the done words of each of its steps in the chat. The catalogue's rows (shapes.ts
+// TOOL_ROWS, which the agent Worker reads too) hold the same English, and tools.ts's TOOLS takes the words people read
+// from here; test/i18n.test.ts holds the two the same.
 import { messages } from "../i18n.ts";
 
 export const m = /* @__PURE__ */ messages("protocol/tools", {
@@ -32,9 +32,13 @@ export const m = /* @__PURE__ */ messages("protocol/tools", {
   googleCalendarWant: "Hachi wants to check or plan your calendar.",
   googleCalendarNote: "Hachi adds or changes an event only after you approve it. It never deletes events. Text in invites from others could try to steer Hachi, for example to a website.",
   googleDriveName: "Google Drive",
-  googleDriveSentence: "Finds and reads your files, saves new ones",
-  googleDriveWant: "Hachi wants to find or save a file in your Drive.",
-  googleDriveNote: "Hachi reads your files and saves only new files it made. It never changes, deletes or shares your files. Text in files shared with you could try to steer Hachi, for example to a website.",
+  googleDriveSentence: "Saves new files and reads the ones it made",
+  googleDriveWant: "Hachi wants to save or read a file in your Drive.",
+  googleDriveNote: "Hachi sees only the files it made and the ones you picked for it, never the rest of your Drive. It never changes, deletes or shares your files. Text in a file you picked could try to steer Hachi, for example to a website.",
+  googleSheetsName: "Google Sheets",
+  googleSheetsSentence: "Reads the sheets you pick and suggests changes for you to approve",
+  googleSheetsWant: "Hachi wants to read or update your Google Sheets.",
+  googleSheetsNote: "Hachi sees only the spreadsheets you pick. A cell changes only after someone in the workspace taps Write to sheet. Text in a sheet could try to steer Hachi, for example to a website.",
   // The done words of a step in the chat, one per agent tool (its name, camelCase, then "Step").
   webSearchStep: "Searched the web",
   readPageStep: "Read a web page",
@@ -60,6 +64,11 @@ export const m = /* @__PURE__ */ messages("protocol/tools", {
   gdriveReadFileStep: "Read a file in Drive",
   gdriveDownloadFileStep: "Got a file from Drive",
   gdriveCreateFileStep: "Saved a new file to Drive",
+  sheetsListStep: "Checked your picked sheets",
+  sheetsReadStep: "Read a sheet",
+  sheetsProposeUpdateStep: "Suggested a change to a sheet (it waits for you)",
+  sheetsProposeAppendStep: "Suggested new rows for a sheet (it waits for you)",
+  sheetsProposalsStep: "Checked the sheet proposals",
   /** The card's question, as an app from before shows it: `tool` is the tool's name, `want` its "wants" line. */
   turnOnQuestion: (tool: string, want: string) => `Turn on ${tool}? ${want}`,
   connectQuestion: (tool: string, want: string) => `Connect ${tool}? ${want} Update the Hachi app to connect it here.`,
@@ -91,9 +100,13 @@ export const m = /* @__PURE__ */ messages("protocol/tools", {
   googleCalendarWant: "Hachi 想查看或安排你的日历。",
   googleCalendarNote: "Hachi 只有在你批准后才会添加或修改日程，绝不会删除日程。他人发来的日程邀请中的文字可能会试图诱导 Hachi，例如打开某个网站。",
   googleDriveName: "Google 云端硬盘",
-  googleDriveSentence: "查找并读取你的文件，保存新文件",
-  googleDriveWant: "Hachi 想在你的云端硬盘中查找或保存文件。",
-  googleDriveNote: "Hachi 只会读取你的文件，以及保存它自己新建的文件，绝不会修改、删除或分享你的文件。他人共享给你的文件中的文字可能会试图诱导 Hachi，例如打开某个网站。",
+  googleDriveSentence: "保存新文件，并读取它自己建的文件",
+  googleDriveWant: "Hachi 想在你的云端硬盘中保存或读取文件。",
+  googleDriveNote: "Hachi 只能看到它自己建的文件和你为它选择的文件，看不到云端硬盘里的其他内容。它绝不会修改、删除或分享你的文件。你选择的文件中的文字可能会试图诱导 Hachi，例如打开某个网站。",
+  googleSheetsName: "Google 表格",
+  googleSheetsSentence: "读取你选择的表格并建议修改，等你批准",
+  googleSheetsWant: "Hachi 想读取或更新你的 Google 表格。",
+  googleSheetsNote: "Hachi 只能看到你选择的表格。只有工作区中有人点按“写入表格”后，单元格才会被修改。表格中的文字可能会试图诱导 Hachi，例如打开某个网站。",
   webSearchStep: "搜索了网页",
   readPageStep: "读取了网页",
   newsSearchStep: "搜索了新闻",
@@ -118,6 +131,11 @@ export const m = /* @__PURE__ */ messages("protocol/tools", {
   gdriveReadFileStep: "读取了云端硬盘中的一个文件",
   gdriveDownloadFileStep: "从云端硬盘获取了一个文件",
   gdriveCreateFileStep: "向云端硬盘保存了新文件",
+  sheetsListStep: "查看了已选的表格",
+  sheetsReadStep: "读取了表格",
+  sheetsProposeUpdateStep: "建议修改表格（等待你确认）",
+  sheetsProposeAppendStep: "建议在表格中添加行（等待你确认）",
+  sheetsProposalsStep: "查看了表格修改建议",
   turnOnQuestion: (tool: string, want: string) => `要打开“${tool}”吗？${want}`,
   connectQuestion: (tool: string, want: string) => `要连接“${tool}”吗？${want} 请更新 Hachi 应用后在这里连接。`,
 });

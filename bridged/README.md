@@ -65,7 +65,12 @@ Data directory:
 
 ```
 <data>/store.db         ours: rooms, members, people, events, reactions, receipts, inbox_state, media, media_cache,
-                        uploads, outbox, account_state, ws_log, messages_fts, chats_fts, meta
+                        uploads, outbox, account_state, ws_log, messages_fts, chats_fts, meta. A table or
+                        index a newer binary adds is made on the first start after an update (the unread
+                        indexes of task #508 take about a second per million messages, once; if one
+                        cannot be built, say on a full disk, the start goes on without it, slower, with
+                        a warning in the log, and the next start tries again); an older binary opens
+                        the file all the same
 <data>/net/<network>.db bridgev2 + the network library (whatsmeow's device keys live here)
 <data>/media/           uploads, avatars of networks without direct media, and media saved before it,
                         served as mxc://hachi.local/<id>; deleted with its chat, unsent uploads after
@@ -95,13 +100,17 @@ Shapes follow `vendor/beeper-client-api-spec.json`; `fake-beeper/` is the refere
 - `GET /v1/chats` (limit, cursor, direction, accountIDs; with `preview`), `GET /v1/chats/search`
   (query, inbox, type, unreadOnly, scope, includeMuted, lastActivityBefore/After); both take our own
   `pinnedOnly` (the owner's pins alone, with the other filters and paged as ever: one complete answer
-  for a list's pins, however old they are),
+  for a list's pins, however old they are), and `GET /v1/chats` takes search's `inbox` and `unreadOnly`
+  too (ours, task #508: the main inbox, or its unread chats, alone with their previews, for the unread summary
+  and the main inbox's lists),
   `GET /v1/chats/{id}` (maxParticipantCount, -1 = all), `PATCH /v1/chats/{id}` `{draft}` (409 over
   a non-empty draft). A chat carries our own `isMessageRequest: true` (not Beeper's; task #371) while it is a
   message request on a network whose connector says so (X only: `bridges.Network.MessageRequests`), from
   bridgev2's bridge info (`com.beeper.message_request`); a reply accepts the request first, and its
   acceptance (by a reply or in the network's own app) is a `chat.upserted` without it
-- `GET|POST /v1/chats/{id}/messages`, `GET /v1/chats/{id}/messages/{mid}`; POST takes
+- `GET|POST /v1/chats/{id}/messages`, `GET /v1/chats/{id}/messages/{mid}`; GET takes cursor, direction and
+  our own `limit` (1 to 100, 20 without one as Beeper answers: the connector's `read_chat` asks for the page it
+  wants in one call, task #508); POST takes
   `{text, replyToMessageID, attachment:{uploadID, fileName, mimeType}}` and an `Idempotency-Key`
   header, and answers `{chatID, pendingMessageID}` (which stays the message's ID). The owner's own
   messages carry `seen` (Beeper's MessageSeen) once someone is known to have read them: in a

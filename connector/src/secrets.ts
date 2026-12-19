@@ -1,29 +1,24 @@
 // Where the tokens live: the Beeper API token, the J-Inbox device token, one Google refresh
-// token per Gmail account (`gmail:<address>`), and the keys that seal local files. On macOS they go to the login Keychain through
-// /usr/bin/security; the value is written via `security -i` on stdin so it never shows up in a
-// process list. Never in config files or logs.
+// token per Gmail account (`gmail:<address>`), and the keys that seal local files. Hosted, they are sealed in secrets.enc
+// (hosted/sealed-secrets.ts). Never in config files or logs.
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { normalizeGmailAddress } from "@j-inbox/protocol";
-import type { Runner } from "./runner.ts";
 
-export type SecretName = "beeper-token" | "device-token" | "gmail-cache-key" | "inbox-key" | "typesafe-api-key" | `gmail:${string}`;
+export type SecretName = "beeper-token" | "device-token" | "gmail-cache-key" | "inbox-key" | `gmail:${string}`;
 /**
  * The fixed names; Gmail accounts add `gmail:<address>` (gmailSecretName). `gmail-cache-key`: seals the Gmail metadata cache file (made by the
  * service when it runs a Gmail account; random, never leaves this Mac). `inbox-key`: seals inbox.db, the
  * inbox kept for sync (made by the service the first time it runs; random, never leaves this Mac).
  */
 export const SECRET_NAMES: readonly SecretName[] = ["beeper-token", "device-token", "gmail-cache-key", "inbox-key"];
-/** Kept by an older connector and no longer used, so only uninstall deletes them: the Jev key (Noise, taken out 2026-11-08). */
-export const LEGACY_SECRET_NAMES: readonly SecretName[] = ["typesafe-api-key"];
 
-/** Keychain account for a Gmail account's refresh token. */
+/** Secret name for a Gmail account's refresh token. */
 export function gmailSecretName(email: string): SecretName {
   const v = normalizeGmailAddress(email);
   if (!v || v !== email) throw new Error("invalid Gmail address");
   return `gmail:${v}`;
 }
-export const KEYCHAIN_SERVICE = "build.jsuite.j-inbox";
 
 export interface SecretStore {
   get(name: SecretName): Promise<string | null>;
@@ -31,52 +26,16 @@ export interface SecretStore {
   delete(name: SecretName): Promise<void>;
 }
 
-/** Bearer-token alphabets only: no whitespace, quotes or backslashes (they would break `security -i` parsing). */
+/** Bearer-token alphabets only: no whitespace, quotes or backslashes. */
 export function isStorableSecret(v: unknown): v is string {
   return typeof v === "string" && /^[A-Za-z0-9._~+/=:-]{8,4096}$/.test(v);
 }
 
 export function checkName(name: string): asserts name is SecretName {
-  if (SECRET_NAMES.includes(name as SecretName) || LEGACY_SECRET_NAMES.includes(name as SecretName)) return;
-  // gmail:<address>: only plain lower-case addresses (no quotes or spaces that could break `security -i`).
+  if (SECRET_NAMES.includes(name as SecretName)) return;
+  // gmail:<address>: only plain lower-case addresses.
   if (typeof name === "string" && name.startsWith("gmail:") && normalizeGmailAddress(name.slice(6)) === name.slice(6)) return;
   throw new Error("unknown secret name");
-}
-
-const SECURITY = "/usr/bin/security";
-const NOT_FOUND = 44;
-
-export class KeychainStore implements SecretStore {
-  private readonly run: Runner;
-  private readonly service: string;
-
-  constructor(o: { run: Runner; service?: string }) {
-    this.run = o.run;
-    this.service = o.service ?? KEYCHAIN_SERVICE;
-  }
-
-  async get(name: SecretName): Promise<string | null> {
-    checkName(name);
-    const r = await this.run([SECURITY, "find-generic-password", "-a", name, "-s", this.service, "-w"], { timeoutMs: 15_000 });
-    if (r.code === NOT_FOUND) return null;
-    if (r.code !== 0) throw new Error(`Keychain read failed (security exit ${r.code}). Is the login keychain unlocked?`);
-    const v = r.stdout.replace(/\r?\n$/, "");
-    return v.length ? v : null;
-  }
-
-  async set(name: SecretName, value: string): Promise<void> {
-    checkName(name);
-    if (!isStorableSecret(value)) throw new Error("This token has characters J-Inbox cannot store safely.");
-    const line = `add-generic-password -U -a "${name}" -s "${this.service}" -l "J-Inbox ${name}" -w "${value}"\n`;
-    const r = await this.run([SECURITY, "-i"], { stdin: line, timeoutMs: 15_000 });
-    if (r.code !== 0) throw new Error(`Keychain write failed (security exit ${r.code}). Is the login keychain unlocked?`);
-  }
-
-  async delete(name: SecretName): Promise<void> {
-    checkName(name);
-    const r = await this.run([SECURITY, "delete-generic-password", "-a", name, "-s", this.service], { timeoutMs: 15_000 });
-    if (r.code !== 0 && r.code !== NOT_FOUND) throw new Error(`Keychain delete failed (security exit ${r.code}).`);
-  }
 }
 
 export class MemorySecretStore implements SecretStore {

@@ -79,6 +79,16 @@ export type CollectOptions<T> = {
   deadline?: number;
   /** An item's time (epoch ms) in the walk order; with it, a scan cut short reports `horizon`. */
   timeOf?: (item: T) => number;
+  /**
+   * Task #508 (HAC-231, review): once `items` are kept, no further page past `ms` from the start: a page bigger than a
+   * caller's (pageLimit) of a list that is filtered here, page by page, takes about what a caller's page would, not the whole
+   * budget, and says how far it looked (hasMore, horizon), as a scan cut short for time does.
+   *
+   * Task #508 (review of audit inbox-1): `also`, an item `keep` left out that counts towards `items` all the same (a chat its
+   * own read mark left out, list_chats skipReadChats): the scan stops at the page it would have stopped at without the marks,
+   * with fewer items, and its cursor goes on after the last item it looked at.
+   */
+  enough?: { items: number; ms: number; also?: (item: T) => boolean };
 };
 
 /** The request was cancelled or its deadline passed: answer TIMEOUT. */
@@ -109,6 +119,8 @@ export async function collect<T>(o: CollectOptions<T>): Promise<Collected<T>> {
   const maxPages = o.maxPages ?? LIST_SCAN_MAX_PAGES;
   const t0 = now();
   const outOfTime = () => now() - t0 >= budget || (o.deadline !== undefined && now() >= o.deadline);
+  let also = 0;
+  const enough = () => o.enough !== undefined && items.length + also >= o.enough.items && now() - t0 >= o.enough.ms;
   let b = o.cursor?.b ?? null;
   let skipTo = o.cursor?.k ?? null;
   // A cursor minted on the newest page (b null) points into a page that new items keep pushing
@@ -144,7 +156,7 @@ export async function collect<T>(o: CollectOptions<T>): Promise<Collected<T>> {
       if (o.keep(item)) {
         items.push(item);
         after.push(here);
-      }
+      } else if (o.enough?.also?.(item)) also++;
       if (items.length >= o.limit) {
         const moreInPage = i < page.items.length - 1;
         const hasMore = moreInPage || pageHasMore;
@@ -154,7 +166,7 @@ export async function collect<T>(o: CollectOptions<T>): Promise<Collected<T>> {
     // An empty page ends the walk even if Beeper said hasMore (real iMessage history does this).
     if (!pageHasMore) return { items, after, hasMore: false, resume: null };
     b = page.oldestCursor;
-    if (pages >= maxPages || outOfTime()) return { items, after, hasMore: true, resume: { b, k: null }, ...(lastTime !== undefined ? { horizon: lastTime } : {}) };
+    if (pages >= maxPages || outOfTime() || enough()) return { items, after, hasMore: true, resume: { b, k: null }, ...(lastTime !== undefined ? { horizon: lastTime } : {}) };
   }
 }
 

@@ -10,7 +10,7 @@
 //   - A chat's messages: the newest SYNC_MESSAGES_PER_CHAT by sortKey (Beeper's sortKeys are numeric
 //     strings of any length: by length, then lexically; Gmail's is the message's time in ms), ties
 //     by message id. Older ones are read with read_chat.
-import { MAX_FRAME_BYTES, SYNC_MESSAGES_PER_CHAT, SYNC_WINDOW_DAYS, type ChatSummary, type MessageItem } from "@j-inbox/protocol";
+import { isMailID, MAX_FRAME_BYTES, SYNC_MESSAGES_PER_CHAT, SYNC_WINDOW_DAYS, type ChatSummary, type MessageItem } from "@j-inbox/protocol";
 
 export const WINDOW_MS = SYNC_WINDOW_DAYS * 24 * 3600_000;
 
@@ -22,7 +22,7 @@ export function activityOf(c: Pick<ChatSummary, "lastActivity">): number {
 
 /** In the window: active in the last SYNC_WINDOW_DAYS days, or a Beeper chat that is not archived. */
 export function inWindow(c: Pick<ChatSummary, "id" | "isArchived" | "lastActivity">, now: number): boolean {
-  if (!c.isArchived && !c.id.startsWith("gmail:")) return true;
+  if (!c.isArchived && !isMailID(c.id)) return true;
   const t = activityOf(c);
   return t >= 0 && t >= now - WINDOW_MS;
 }

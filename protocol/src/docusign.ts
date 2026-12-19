@@ -6,6 +6,7 @@
 import { array, boolean, enumOf, integer, object, optional, string, text } from "./schema.ts";
 import { uploadID } from "./uploads.ts";
 import { emailRecipient } from "./model.ts";
+import { DOCUSIGN_READ_GAP_MS } from "./limits.ts";
 
 /** The routes: start, callback and open are the web surface (/api/*, a human session), the doorbell is public. */
 export const DOCUSIGN_PATHS = { start: "/api/docusign/start", callback: "/api/docusign/callback", open: "/api/docusign/open", done: "/api/docusign/done", doneScript: "/api/docusign/done.js", webhookPrefix: "/webhooks/docusign/" } as const;
@@ -19,7 +20,7 @@ export const TOOL_CONNECT_CHANNEL = "hachi-tool-connect";
 export type DocusignPopupMessage = { tool: "docusign"; added: true; replaced: boolean } | { tool: "docusign"; error: string };
 /** The line in the owner's chat with Hachi that starts the turn after a draft's status changed (as routines' lines). */
 export const DOCUSIGN_TURN_PREFIX = "DocuSign update: ";
-/** Task #202: a scheduled task's line in the owner's chat with Hachi starts with this (cloud room.ts hachiRoutineTurn writes it; the web draws such a line as a quiet note). */
+/** Task #202: a scheduled task's line in the owner's chat with Hachi started with this (cloud room.ts wrote it until HAC-235 step 6 moved routines to reminders; such lines stay in the chats, and the web draws one as a quiet note). */
 export const ROUTINE_TURN_PREFIX = "Scheduled task: ";
 /** Our own id of a draft (never DocuSign's envelope id in a link). */
 export const dsDraftID = string({ min: 20, max: 20, pattern: /^dsd_[A-Za-z0-9_-]{16}$/, format: "docusign-draft-id" });
@@ -115,7 +116,8 @@ export const DOCUSIGN_TOOLS = {
     } as Record<string, string>,
   },
   docusign_get_status: {
-    description: "The status of a draft you made (live, at most once a minute per draft). Without draftId: your latest 20 drafts.",
+    // Task #489 (round 3): the cloud reads DocuSign at most once per DOCUSIGN_READ_GAP_MS for a draft (cloud timing.ts docusignRingGapMs), not once a minute as this said; the words read the number.
+    description: `The status of a draft you made (live, at most once every ${DOCUSIGN_READ_GAP_MS / 1000} seconds per draft). Without draftId: your latest 20 drafts.`,
     params: object({ draftId: optional(dsDraftID) }),
     paramDocs: { draftId: "Optional: the draft's id (dsd_...) from docusign_create_draft" } as Record<string, string>,
   },

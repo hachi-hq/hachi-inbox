@@ -1,4 +1,4 @@
-// HTML artifacts, "Pages" (task #305, 2026-12-02; design/html-artifacts.md and design/html-artifacts-plan.md): an
+// HTML artifacts, "Pages" (task #305, 2026-12-02; design/html-artifacts.md): an
 // artifact whose first file is index.html is shown as a page in a frame in the artifact pane. This file is the pure part
 // the cloud, the web and the web's mock all share: the sandbox's address, its headers, the bridge tag and the messages.
 //

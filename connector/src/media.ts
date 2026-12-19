@@ -35,7 +35,7 @@ export async function openMedia(client: BeeperClient, assets: AssetAllowlist, ur
   const len = lenHeader !== null && /^\d{1,16}$/.test(lenHeader) ? Number(lenHeader) : null;
   if (len !== null && len > MAX_MEDIA_BYTES) {
     cancel();
-    return { ok: false, error: makeError("TOO_LARGE", "This file is larger than J-Inbox relays (25 MiB).") };
+    return { ok: false, error: makeError("TOO_LARGE", `This file is larger than J-Inbox relays (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB).`) };
   }
   const mimeType = mimeOf(r.res.headers.get("content-type"));
   if (mimeType !== "application/octet-stream") return { ok: true, head: { mimeType, size: len }, body, cancel };

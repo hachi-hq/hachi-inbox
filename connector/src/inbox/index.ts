@@ -9,12 +9,12 @@
 //   - The owner's actions (dispatcher.ts): `begin` holds a chat's reads while an action on it runs,
 //     then reads it with the request's opId; `caused` covers what is not one chat's (a new email's
 //     thread, a removed account's chats).
-import type { ActionResult, ConnectorActionName, EventFrame, SyncChange, SyncFrame, SyncPullParams } from "@j-inbox/protocol";
+import { makeError, type ActionResult, type ConnectorActionName, type EventFrame, type SyncChange, type SyncFrame, type SyncPullParams } from "@j-inbox/protocol";
 import type { RequestContext } from "../actions.ts";
 import { InboxDB } from "./db.ts";
 import { FirstBuild, type FirstBuildOptions } from "./build.ts";
 import { InboxIngest, type ReadChat } from "./ingest.ts";
-import { syncPull, urlsOf, type PullOutcome } from "./pull.ts";
+import { invalidateSnapshots, syncPull, urlsOf, type PullOutcome } from "./pull.ts";
 import { SyncPusher } from "./push.ts";
 
 export { InboxDB, type SyncIntent } from "./db.ts";
@@ -25,6 +25,7 @@ export { SyncPusher, syncFrames } from "./push.ts";
 
 /** What the dispatcher asks of the inbox (dispatcher.ts). */
 export type SyncHooks = {
+  forgetOutlook?(accountID: string, opId?: string): boolean;
   pull(p: SyncPullParams): PullOutcome;
   begin(chatID: string, opId?: string): (ok: boolean) => Promise<void>;
   caused(action: ConnectorActionName, params: Record<string, unknown>, data: unknown, opId?: string): Promise<void>;
@@ -65,6 +66,13 @@ export type Inbox = SyncHooks & {
   pusher: SyncPusher;
   ready(): boolean;
   onEvent(f: EventFrame): void;
+  /**
+   * Gmail could no longer say what changed in this account (its history position expired: a week off, a long
+   * reconnect). What changed meanwhile (mail archived, read or deleted elsewhere, more new mail than the poller's resync
+   * names) would stay wrong here for good: every thread kept for the account is read again in the background, and its
+   * window is walked again for the threads not kept. Marked in inbox.db until those reads are done: a restart goes on.
+   */
+  gmailHistoryLost(email: string): void;
   /** Take out the chats time took out of the window. */
   sweep(): number;
   stop(): void;
@@ -72,16 +80,49 @@ export type Inbox = SyncHooks & {
 
 /** Open inbox.db and put the parts together. Throws when inbox.db cannot be opened (the service then goes without sync). */
 export function openInbox(o: InboxOptions): Inbox {
+  const blocked = new Set<string>();
   let pusher: SyncPusher | null = null;
   const db = InboxDB.open({ path: o.path, key: o.key, now: o.now, keep: o.keep, log: o.log, onChanges: (c: SyncChange[], background: boolean) => pusher?.push(c, background) });
   if (db.created) o.log?.("inbox: a new inbox.db (a new epoch)");
-  pusher = new SyncPusher({ epoch: db.epoch, send: o.send, connected: o.connected, coalesceMs: o.coalesceMs, buildCoalesceMs: o.buildCoalesceMs });
+  pusher = new SyncPusher({ epoch: db.epoch, send: o.send, connected: () => !blocked.size && o.connected(), coalesceMs: o.coalesceMs, buildCoalesceMs: o.buildCoalesceMs });
   const ingest = new InboxIngest({ db, read: o.read, now: o.now, log: o.log });
+  const forgetOutlook = (id: string, opId?: string) => {
+    try {
+      invalidateSnapshots(db);
+      pusher?.forgetMailbox(id);
+      db.forgetMailbox(id);
+      ingest.removeAccounts([id], opId);
+      blocked.delete(id);
+      return true;
+    } catch {
+      // Old cursors or queued frames may still contain a removed mailbox.
+      const first = !blocked.has(id);
+      blocked.add(id);
+      pusher?.stop();
+      if (first) o.log?.("inbox: sync disabled until Outlook cleanup succeeds");
+      return false;
+    }
+  };
   const build = new FirstBuild({ db, ingest, beeperPage: o.beeperPage, gmail: o.gmail, beeperReady: o.beeperReady, paceMs: o.paceMs, busy: o.busy, now: o.now, log: o.log });
   let allowedAt = Number.NEGATIVE_INFINITY;
+  // Review (task #499): the sweep runs in startService before the link starts, then from its timer, and the rereads below
+  // once from theirs: a read of inbox.db that throws there (a corrupt chats page, a row whose seal does not open) ended the
+  // start, or the process from the timer, at every start. Each is logged (once until it works again) and the connector goes on.
+  const failed = new Set<string>();
+  const guard = <T>(what: string, fn: () => T, none: T): T => {
+    try {
+      const r = fn();
+      failed.delete(what);
+      return r;
+    } catch (e) {
+      if (!failed.has(what)) o.log?.(`inbox: ${what} could not read inbox.db (${String((e as { code?: unknown })?.code ?? (e as Error)?.name ?? "error")}); the connector goes on`);
+      failed.add(what);
+      return none;
+    }
+  };
   const sweep = () => {
     if (!db.isOpen) return 0;
-    const out = db.outOfWindow();
+    const out = guard("the sweep of chats out of the window", () => db.outOfWindow(), [] as string[]);
     for (const id of out) ingest.removeChat(id);
     const now = (o.now ?? Date.now)();
     if (o.allow && now - allowedAt >= ALLOW_KEPT_EVERY_MS) {
@@ -91,16 +132,51 @@ export function openInbox(o: InboxOptions): Inbox {
     return out.length;
   };
   const sweeper = setInterval(sweep, o.sweepMs ?? 3600_000);
-  const pictures = setTimeout(() => (readForPictures({ db, ingest }, o.log), readForMailLabels({ db, ingest }, o.log), readForGmailPrimary({ db, ingest }, o.log)), o.picturesAfterMs ?? PICTURES_AFTER_MS);
+  // Gmail accounts whose kept threads are being read again (gmailHistoryLost): `recheck:gmail:<address>` -> which ask.
+  let asks = 0;
+  const rereadKept = (email: string, mark: string) => {
+    // Task #499 review: a read of inbox.db that throws here (a corrupt page) is logged; it never reaches Gmail's poller or a timer.
+    const ids = guard("the reread of an account's email threads", () => db.chatIDsOfAccounts([`gmail:${email}`]), null as string[] | null);
+    if (!ids) return;
+    o.log?.(`inbox: reading ${ids.length} kept email threads again (Gmail no longer had their changes)`);
+    void Promise.all(ids.map((id) => ingest.refresh(id, { background: true })))
+      .then(() => {
+        // Only this ask's: one made since reads them all again.
+        if (db.isOpen && !ingest.isStopped && db.meta(RECHECK_PREFIX + email) === mark) db.setMeta(RECHECK_PREFIX + email, null);
+      })
+      .catch(() => o.log?.("inbox: the reread of an account's email threads could not read inbox.db at its end; it is tried again at the next start"));
+  };
+  const gmailHistoryLost = (email: string) => {
+    if (!db.isOpen) return;
+    const mark = `${(o.now ?? Date.now)()}.${++asks}`;
+    db.setMeta(RECHECK_PREFIX + email, mark);
+    build.rewalkAccount(email);
+    rereadKept(email, mark);
+  };
+  const pictures = setTimeout(() => {
+    guard("the reread for people's pictures", () => readForPictures({ db, ingest }, o.log), 0);
+    guard("the reread for Gmail labels", () => readForMailLabels({ db, ingest }, o.log), 0);
+    guard("the reread for Gmail's Primary tab", () => readForGmailPrimary({ db, ingest }, o.log), 0);
+    // A re-read a restart cut short goes on.
+    guard(
+      "the list of Gmail rereads a restart cut short",
+      () => {
+        if (db.isOpen) for (const key of db.metaKeys(RECHECK_PREFIX)) rereadKept(key.slice(RECHECK_PREFIX.length), db.meta(key) ?? "");
+      },
+      undefined,
+    );
+  }, o.picturesAfterMs ?? PICTURES_AFTER_MS);
   return {
     db,
     ingest,
     build,
     pusher,
-    ready: () => db.isOpen && build.started,
+    ready: () => !blocked.size && db.isOpen && build.started,
     onEvent: (f) => ingest.onEvent(f),
+    gmailHistoryLost,
     sweep,
-    pull: (p) => syncPull(db, p, { allow: o.allow }),
+    pull: (p) => blocked.size ? { ok: false, error: makeError("NOT_SUPPORTED", "Inbox sync is unavailable.") } : syncPull(db, p, { allow: o.allow }),
+    forgetOutlook,
     begin: (chatID, opId) => ingest.begin(chatID, opId),
     async caused(action, params, data, opId) {
       const d = data as Record<string, any>;
@@ -108,7 +184,8 @@ export function openInbox(o: InboxOptions): Inbox {
       if ((action === "compose_email" || action === "forward_email" || action === "email_draft_save") && typeof d?.chatID === "string") return ingest.refresh(d.chatID, opId ? { opId } : {});
       if (action === "remove_account") {
         const ids = Array.isArray(d?.affectedAccountIDs) && d.affectedAccountIDs.length ? d.affectedAccountIDs : [params.accountID];
-        ingest.removeAccounts(ids.filter((x: unknown): x is string => typeof x === "string"), opId);
+        for (const id of ids) if (typeof id === "string" && id.startsWith("outlook:")) forgetOutlook(id, opId);
+        ingest.removeAccounts(ids.filter((x: unknown): x is string => typeof x === "string" && !x.startsWith("outlook:")), opId);
         for (const id of ids) if (typeof id === "string" && id.startsWith("gmail:")) build.forgetAccount(id.slice(6));
         return;
       }
@@ -178,6 +255,8 @@ export function allowKept(db: InboxDB, allow: (url: string) => void, log?: (msg:
  * after the connector starts (Beeper may still be coming up). A new inbox.db is built with them, so it is marked at once.
  */
 export const PICTURES_MARK = "pictures.v1";
+/** inbox.db meta: a Gmail account's kept threads are being read again (Inbox.gmailHistoryLost), `recheck:gmail:<address>`. */
+export const RECHECK_PREFIX = "recheck:gmail:";
 export const PICTURES_AFTER_MS = 60_000;
 
 export function readForPictures(inbox: Pick<Inbox, "db" | "ingest">, log?: (msg: string) => void): number {
@@ -211,7 +290,10 @@ export function readForMailLabels(inbox: Pick<Inbox, "db" | "ingest">, log?: (ms
   };
   const ids = unlabeled();
   if (!ids.length) return done(), 0;
-  void Promise.all(ids.map((id) => ingest.refresh(id, { background: true }))).then(done);
+  // done() reads inbox.db again: one that throws then (a corrupt page) is not an unhandled rejection; it is tried at the next start.
+  void Promise.all(ids.map((id) => ingest.refresh(id, { background: true })))
+    .then(done)
+    .catch(() => log?.("inbox: the reread for Gmail labels could not read inbox.db at its end; it is tried again at the next start"));
   log?.(`inbox: reading ${ids.length} kept email threads again for their Gmail labels`);
   return ids.length;
 }

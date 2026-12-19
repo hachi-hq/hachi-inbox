@@ -2,16 +2,16 @@
 //   config  ~/.config/j-inbox/config.json      cloud URL, Beeper URL, device id and name
 //   data    ~/Library/Application Support/j-inbox   idempotency journal, asset allowlist (hashes), draft store, upload store, To do store, inbox.db
 //   logs    ~/Library/Logs/j-inbox              audit.jsonl (metadata only), service.log
-// J_INBOX_CONFIG_DIR moves all of it, including the LaunchAgents dir, under one directory (tests).
+// J_INBOX_CONFIG_DIR moves all of it under one directory (tests).
 // Hosted (J_INBOX_HOSTED=1, a tenant's container in Hachi's cloud, design/cloud-hosting.md §2): all of
 // it under J_INBOX_DATA_DIR (default /data/connector), secrets sealed in secrets.enc there with the
 // data key in /run/hachi/data-key, hachi-bridged at http://127.0.0.1:23375 with HACHI_BRIDGED_TOKEN (the
-// only hosted engine since Beeper Server was removed, 2026-11-14). No launchd, Keychain or helper apps.
+// only hosted engine since Beeper Server was removed, 2026-11-14). No helper apps.
 // Self-hosted (task #293: the same image on the owner's own machine, no hostd, so no /run/hachi): the data key
 // is the container's own, beside J_INBOX_DATA_DIR (/data/data-key), made at its first start (hosted/self-hosted.ts).
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname, isAbsolute, join } from "node:path";
-import { BRIDGED_TOKEN_ENV, CONTAINER, HOSTED_ENGINE_ENV, HOSTED_ENGINES, ownId, type HostedEngine } from "@j-inbox/protocol";
+import { BRIDGED_TOKEN_ENV, CONTAINER, HOSTED_ENGINE_ENV, HOSTED_ENGINES, MAX_DEVICE_NAME_LENGTH, ownId, type HostedEngine } from "@j-inbox/protocol";
 import { parse } from "@j-inbox/protocol";
 
 export const DEFAULT_CLOUD_URL = "https://app.hachi.im";
@@ -27,14 +27,10 @@ export type Paths = {
   logDir: string;
   auditFile: string;
   serviceLog: string;
-  launchAgentsDir: string;
   secretsFile: string;
   idempotencyFile: string;
   assetsFile: string;
-  /** Names for numbers (contacts.ts): written by the helper app, which alone may read Contacts. */
-  contactsFile: string;
-  contactsHelperApp: string;
-  /** The sign-in window for website sign-ins (signin-window.ts), installed by install.sh. */
+  /** The sign-in window for website sign-ins (signin-window.ts). */
   signinHelperApp: string;
   /** Gmail accounts this connector runs (addresses and status; the tokens are in the Keychain). */
   gmailFile: string;
@@ -88,12 +84,9 @@ function hostedPaths(env: Record<string, string | undefined>): Paths {
     logDir,
     auditFile: join(logDir, "audit.jsonl"),
     serviceLog: join(logDir, "service.log"),
-    launchAgentsDir: join(dir, "LaunchAgents"),
     secretsFile: join(dir, "secrets.enc"),
     idempotencyFile: join(dataDir, "idempotency.json"),
     assetsFile: join(dataDir, "assets.json"),
-    contactsFile: join(dataDir, "contacts.json"),
-    contactsHelperApp: join(dir, "J-Inbox Contacts.app"),
     signinHelperApp: join(dir, "J-Inbox Sign-in.app"),
     gmailFile: join(dataDir, "gmail.json"),
     draftsFile: join(dataDir, `drafts${own}.json`),
@@ -140,19 +133,17 @@ export function resolvePaths(env: Record<string, string | undefined>): Paths {
   if (isHosted(env)) return hostedPaths(env);
   const override = env.J_INBOX_CONFIG_DIR;
   const home = env.HOME;
-  let configDir: string, dataDir: string, logDir: string, launchAgentsDir: string;
+  let configDir: string, dataDir: string, logDir: string;
   if (override !== undefined) {
     if (!override || !isAbsolute(override)) throw new Error("J_INBOX_CONFIG_DIR must be an absolute path.");
     configDir = override;
     dataDir = join(override, "data");
     logDir = join(override, "logs");
-    launchAgentsDir = join(override, "LaunchAgents");
   } else {
     if (!home || !isAbsolute(home)) throw new Error("HOME is not set.");
     configDir = join(home, ".config", "j-inbox");
     dataDir = join(home, "Library", "Application Support", "j-inbox");
     logDir = join(home, "Library", "Logs", "j-inbox");
-    launchAgentsDir = join(home, "Library", "LaunchAgents");
   }
   return {
     configDir,
@@ -162,12 +153,9 @@ export function resolvePaths(env: Record<string, string | undefined>): Paths {
     logDir,
     auditFile: join(logDir, "audit.jsonl"),
     serviceLog: join(logDir, "service.log"),
-    launchAgentsDir,
     secretsFile: join(configDir, "dev-secrets.json"),
     idempotencyFile: join(dataDir, "idempotency.json"),
     assetsFile: join(dataDir, "assets.json"),
-    contactsFile: join(dataDir, "contacts.json"),
-    contactsHelperApp: override !== undefined ? join(override, "J-Inbox Contacts.app") : join(home!, "Applications", "J-Inbox Contacts.app"),
     signinHelperApp: override !== undefined ? join(override, "J-Inbox Sign-in.app") : join(home!, "Applications", "J-Inbox Sign-in.app"),
     gmailFile: join(dataDir, "gmail.json"),
     draftsFile: join(dataDir, "drafts.json"),
@@ -232,7 +220,7 @@ function check(c: Record<string, unknown>): Config {
     out.deviceID = c.deviceID as string;
   }
   if (c.deviceName !== undefined) {
-    if (typeof c.deviceName !== "string" || c.deviceName.length < 1 || c.deviceName.length > 64 || /[\u0000-\u001f\u007f]/.test(c.deviceName)) throw new Error("The config's deviceName is invalid.");
+    if (typeof c.deviceName !== "string" || c.deviceName.length < 1 || c.deviceName.length > MAX_DEVICE_NAME_LENGTH || /[\u0000-\u001f\u007f]/.test(c.deviceName)) throw new Error("The config's deviceName is invalid.");
     out.deviceName = c.deviceName;
   }
   if (c.engine !== undefined) {

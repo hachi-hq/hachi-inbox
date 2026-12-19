@@ -1,19 +1,11 @@
 #!/usr/bin/env bun
 // j-inbox: the J-Inbox connector CLI.
-import { hostname } from "node:os";
 import { AuditLog } from "./audit.ts";
-import { isHosted, resolvePaths } from "./config.ts";
-import { terminalPrompt } from "./prompt.ts";
-import { realRunner } from "./runner.ts";
+import { resolvePaths } from "./config.ts";
 import { CONNECTOR_VERSION } from "./version.ts";
 import { UsageError, secretStore, type CliDeps, type Ctx, type Flags } from "./commands/context.ts";
-import { doctorCommand } from "./commands/doctor.ts";
 import { logsCommand } from "./commands/logs.ts";
-import { pairCommand, unpairCommand } from "./commands/pair.ts";
 import { runCommand } from "./commands/run.ts";
-import { setupCommand } from "./commands/setup.ts";
-import { statusCommand } from "./commands/status.ts";
-import { uninstallCommand } from "./commands/uninstall.ts";
 import { HOSTED_SUBCOMMANDS, hostedCommand } from "./commands/hosted.ts";
 
 export type { CliDeps } from "./commands/context.ts";
@@ -25,43 +17,22 @@ type Command = {
   run: (ctx: Ctx) => Promise<number>;
   /** Its one positional argument (flags.subcommand). */
   subcommands?: readonly string[];
-  /** Also in hosted mode (J_INBOX_HOSTED=1), which has no launchd, Keychain or terminal setup. */
-  hosted?: boolean;
-  /** Only in hosted mode: left out of the help on a Mac. */
+  /** Only in hosted mode: left out of the help. */
   hostedOnly?: boolean;
 };
 
 const COMMANDS: Record<string, Command> = {
-  setup: {
-    summary: "Set everything up: Beeper, the Beeper token, pairing, the background service",
-    flags: {
-      engine: "string",
-      "beeper-url": "string",
-      "beeper-token-stdin": "bool",
-      "cloud-url": "string",
-      name: "string",
-      "skip-pair": "bool",
-      "no-service": "bool",
-      yes: "bool",
-    },
-    run: setupCommand,
-  },
-  run: { summary: "Run the connector in the foreground (launchd runs this)", flags: {}, run: runCommand, hosted: true },
-  status: { summary: "Beeper, pairing, background service and cloud link at a glance", flags: {}, run: statusCommand },
-  logs: { summary: "Recent operations (metadata only: what, when, ok/error)", flags: { n: "string", service: "bool" }, run: logsCommand, hosted: true },
-  pair: { summary: "Pair this computer with your J-Inbox (shows a code to type in the web page)", flags: { force: "bool", name: "string", "cloud-url": "string" }, run: (c) => pairCommand(c) },
-  unpair: { summary: "Unpair this computer", flags: {}, run: unpairCommand },
-  doctor: { summary: "Find common problems and how to fix them", flags: {}, run: doctorCommand },
-  uninstall: { summary: "Remove the connector's service, tokens and files (Beeper is left alone)", flags: { yes: "bool", "keep-config": "bool" }, run: uninstallCommand },
-  hosted: { summary: "In Hachi's cloud container: run | provision | status (JSON on stdin and stdout)", flags: {}, run: hostedCommand, subcommands: HOSTED_SUBCOMMANDS, hosted: true, hostedOnly: true },
+  run: { summary: "Run the connector in the foreground", flags: {}, run: runCommand },
+  logs: { summary: "Recent operations (metadata only: what, when, ok/error)", flags: { n: "string", service: "bool" }, run: logsCommand },
+  hosted: { summary: "In Hachi's cloud container: run | provision | status (JSON on stdin and stdout)", flags: {}, run: hostedCommand, subcommands: HOSTED_SUBCOMMANDS, hostedOnly: true },
 };
 
 const GLOBAL: FlagSpec = { json: "bool", help: "bool", version: "bool", "config-dir": "string" };
-const SHORT: Record<string, string> = { h: "help", v: "version", n: "n", y: "yes" };
+const SHORT: Record<string, string> = { h: "help", v: "version", n: "n" };
 
 function usage(): string {
   const lines = [
-    `j-inbox ${CONNECTOR_VERSION}: links Beeper on this Mac to your J-Inbox (source available, FSL-1.1-ALv2).`,
+    `j-inbox ${CONNECTOR_VERSION}: links a Hachi inbox to your account (source available, FSL-1.1-ALv2).`,
     "",
     "Usage: j-inbox <command> [options]",
     "",
@@ -71,16 +42,12 @@ function usage(): string {
       .map(([n, c]) => `  ${n.padEnd(10)} ${c.summary}`),
     "",
     "Options:",
-    "  --json              machine-readable output (status, doctor, logs)",
+    "  --json              machine-readable output (logs)",
     "  --config-dir DIR    keep config, data and logs under DIR (J_INBOX_CONFIG_DIR)",
     "  -h, --help          this help",
     "  -v, --version       print the version",
     "",
-    "setup:   --beeper-url URL  --beeper-token-stdin  --cloud-url URL  --name NAME",
-    "         --skip-pair  --no-service  --yes",
-    "pair:    --force  --name NAME  --cloud-url URL",
     "logs:    -n N  --service",
-    "uninstall: --yes  --keep-config",
   ];
   return lines.join("\n");
 }
@@ -135,7 +102,6 @@ export async function main(argv: string[], deps: CliDeps): Promise<number> {
   try {
     const env = { ...deps.env };
     if (typeof flags["config-dir"] === "string") env.J_INBOX_CONFIG_DIR = flags["config-dir"];
-    if (isHosted(env) && !COMMANDS[command]!.hosted) throw new UsageError(`\`j-inbox ${command}\` is not available in hosted mode (J_INBOX_HOSTED=1): there is no launchd, Keychain or terminal here. Use \`j-inbox hosted\`.`);
     const paths = resolvePaths(env);
     const ctx: Ctx = { deps: { ...deps, env }, paths, secrets: secretStore({ ...deps, env }, paths), flags, json: flags.json === true, audit: new AuditLog({ path: paths.auditFile }) };
     return await COMMANDS[command]!.run(ctx);
@@ -150,16 +116,11 @@ export function realDeps(): CliDeps {
     env: process.env,
     out: (l) => process.stdout.write(l + "\n"),
     err: (l) => process.stderr.write(l + "\n"),
-    run: realRunner,
     fetchImpl: fetch,
-    prompt: terminalPrompt,
     readStdin: () => new Response(Bun.stdin.stream()).text(),
-    uid: process.getuid?.() ?? 501,
     sleep: (ms) => Bun.sleep(ms),
-    isTTY: !!process.stdin.isTTY,
     execPath: process.execPath,
     mainPath: Bun.main,
-    hostname,
     onSignal(cb) {
       process.on("SIGINT", cb);
       process.on("SIGTERM", cb);

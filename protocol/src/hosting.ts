@@ -86,7 +86,7 @@ export const CLOUD_URL_ENV = "HACHI_CLOUD_URL";
  * self-hosted inbox older than it gets "update your inbox" on the page. A connector says the version it was built as
  * (connector/src/version.ts); versions compare as x.y.z (model.ts versionAtLeast).
  */
-export const MIN_CONNECTOR_VERSION = "0.2.2";
+export const MIN_CONNECTOR_VERSION = "0.3.1";
 /**
  * Task #414: the oldest connector a self-hosted inbox (its owner's Mac app, Linux install or Docker container) may run, above
  * MIN_CONNECTOR_VERSION: /api/me says the later of the two for such a device, so the page asks its owner to update. 0.3.4

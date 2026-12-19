@@ -84,7 +84,13 @@ func (s *Store) Reactions(ctx context.Context, targetIDs []string) (map[string][
 	if len(targetIDs) == 0 {
 		return out, nil
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT event_id, room_id, target_id, sender, key, ts_ms FROM reactions WHERE target_id IN (`+placeholders(len(targetIDs))+`) ORDER BY ts_ms, event_id`, anySlice(targetIDs)...)
+	query := `SELECT event_id, room_id, target_id, sender, key, ts_ms FROM reactions WHERE target_id IN (` + placeholders(len(targetIDs)) + `) ORDER BY ts_ms, event_id`
+	run := s.db.QueryContext
+	if len(targetIDs) == 1 {
+		// One message: a chat's preview in a list (one text, so its statement is kept: read).
+		run = s.read
+	}
+	rows, err := run(ctx, query, anySlice(targetIDs)...)
 	if err != nil {
 		return nil, err
 	}

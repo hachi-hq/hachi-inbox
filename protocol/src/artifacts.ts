@@ -13,7 +13,7 @@
 //   private bucket under their own prefix. Kept readable, as the Vault is (decision D1 option A: no sealing of
 //   our own, so no key of ours can lose them; the platform encrypts at rest). Nothing of a chat comes to them by
 //   itself, only what Hachi put in an artifact.
-// - Behind the cloud's switch (ARTIFACTS_ON): on in production (2026-11-26), dev and tests; preview leaves it off. Off, nothing of this
+// - Behind the cloud's VAULT bucket. Without it, nothing of this
 //   exists: no tools are listed and every action answers as one that does not exist.
 // - Text up to MAX_ARTIFACT_TEXT_BYTES a file goes in the call; any other file is sent with curl to a one-time upload
 //   address (ARTIFACT_TRANSFER_PATH), as the Vault's vault_push does. The owner's page reads the bytes through
@@ -26,10 +26,11 @@
 // and in artifact_get's, which only the agent reads.
 //
 // Task #305 (Pages): an artifact whose first file is index.html is shown as a page in a sandbox frame
-// (artifact-page.ts). Its kind "html" is opt-in: only a list asked with `page: true` says it (an older page parses the
-// list strictly), and only while the cloud's HTML_ARTIFACTS_ON is on. The owner's page asks ARTIFACT_PAGE_PATH for the
+// (artifact-page.ts). Task ops14: one with an index.html anywhere in its files is too (artifactPageEntry). Its kind "html" is opt-in: only a list asked with `page: true` says it (an older page parses the
+// list strictly), and only while the cloud has Pages on (its sandbox set up). The owner's page asks ARTIFACT_PAGE_PATH for the
 // sandbox address of one version. Hachi learns how to write one from ARTIFACT_PAGE_DOCS.
 import { array, base64, boolean, enumOf, integer, isoDateTime, literal, nullable, object, optional, refine, string, text, type Infer, type Schema } from "./schema.ts";
+import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN } from "./limits.ts";
 import { cleanMimeType, fileName, sanitizeFileName } from "./uploads.ts";
 import { MAX_VAULT_FILE_BYTES, MAX_VAULT_INLINE_PULL_BYTES, VAULT_TRANSFER_TTL_MS } from "./vault.ts";
 import { hachiChatPerson, hachiChatRequestID, isHachiChatRequest } from "./hachi-chat.ts";
@@ -106,7 +107,8 @@ export const ARTIFACT_EDIT_PATH = "/api/artifacts/edit";
 /**
  * Task #305: the owner's page asks for the sandbox address of one version of a Page (session and CSRF, as every /api/
  * write): POST artifactPageRequest, answered with apiResponse(artifactPageTicket). NOT_FOUND when Pages are off, there is
- * no such version, or its first file is not html (the page then shows the download tile); BAD_PARAMS for a bad body;
+ * no such version, or it is not a Page (artifactPageEntry: no index.html, and its first file is not html; the page then
+ * shows the download tile); BAD_PARAMS for a bad body;
  * NOT_ALLOWED for anything but POST.
  */
 export const ARTIFACT_PAGE_PATH = "/api/artifacts/page";
@@ -127,7 +129,7 @@ const IMAGE_MIME = /^image\/(?:png|jpeg|gif|webp)$/;
  * The declared kind of a file. SVG is never "image": it is only ever downloaded. An artifact's kind is its latest
  * version's first file's. HTML (text/html, or a name ending .html or .htm, as an index.html kept as text/plain) is
  * "html" only with `opts.html` (task #305): the caller may show Pages (the cloud: a list asked with `page: true` while
- * HTML_ARTIFACTS_ON is on; the web: a Page about to be shown). Without it HTML is "other" (only downloaded), exactly as
+ * Pages are on; the web: a Page about to be shown). Without it HTML is "other" (only downloaded), exactly as
  * before task #305.
  */
 export function artifactViewer(mimeType: string, name: string, opts?: { html?: boolean }): ArtifactViewer {
@@ -159,6 +161,43 @@ export function artifactFileName(raw: unknown): string {
  */
 export function artifactNameKey(raw: unknown): string {
   return artifactFileName(raw).normalize("NFKC").toUpperCase().toLowerCase().normalize("NFC");
+}
+
+// Task ops14 (#22, from a customer visit): a Page was "an artifact whose FIRST file is html", so a tenant-check report
+// whose data.json came first, or an update that added index.html after the files already there (artifact_update appends
+// a new name last), was shown as plain files: index.html as text, the page never opened. A version is a Page when it
+// has an index.html (or index.htm, by its name's key, so any case) wherever it sits; else, as before, when its first file
+// is html. The cloud now keeps the entry first (artifactPageFirst, in the one place a version is written), and every
+// reader asks artifactPageEntry instead of files[0], so a version kept in the old order before this reads the same.
+const PAGE_ENTRY_KEYS = new Set(["index.html", "index.htm"]);
+
+/**
+ * Task ops14: the index of the file a Page opens at, -1 when the version is not a Page: its first index.html or
+ * index.htm (by artifactNameKey), else 0 when the first file is html (artifactViewer with `html`), else -1. Whether the
+ * caller may show Pages at all (the list's `page`, Pages being on) is the caller's, as for artifactViewer.
+ */
+export function artifactPageEntry(files: readonly { name: string; mimeType: string }[]): number {
+  const i = files.findIndex((f) => PAGE_ENTRY_KEYS.has(artifactNameKey(f.name)));
+  if (i >= 0) return i;
+  const first = files[0];
+  return first && artifactViewer(first.mimeType, first.name, { html: true }) === "html" ? 0 : -1;
+}
+
+/** Task ops14: the files with a Page's entry (artifactPageEntry) moved first, the others in their order; else as given. */
+export function artifactPageFirst<T extends { name: string; mimeType: string }>(files: readonly T[]): T[] {
+  const i = artifactPageEntry(files);
+  return i > 0 ? [files[i]!, ...files.slice(0, i), ...files.slice(i + 1)] : [...files];
+}
+
+/**
+ * Task ops14: an artifact's kind in the owner's list (artifactSummary's `viewer`), from its latest version's files:
+ * "html" when the caller may show Pages (`opts.html`) and the version is one (artifactPageEntry); else its first file's
+ * kind (artifactViewer), as before. Without `opts.html` exactly artifactViewer of the first file (an older page's list).
+ */
+export function artifactListViewer(files: readonly { name: string; mimeType: string }[], opts?: { html?: boolean }): ArtifactViewer {
+  if (opts?.html === true && artifactPageEntry(files) >= 0) return "html";
+  const first = files[0];
+  return first ? artifactViewer(first.mimeType, first.name, opts) : "other";
 }
 
 // ---- Schemas ----
@@ -273,7 +312,7 @@ export const artifactVersionView = object({
 });
 export type ArtifactVersionView = Infer<typeof artifactVersionView>;
 
-/** An artifact in the owner's list. `size`: its latest version's files together; `viewer`: its latest version's first file's kind. */
+/** An artifact in the owner's list. `size`: its latest version's files together; `viewer`: its latest version's first file's kind, or "html" for a Page (artifactListViewer). */
 export const artifactSummary = object({
   id: artifactID,
   title: artifactTitle,
@@ -355,7 +394,8 @@ export const artifactFileIn = object({
   form: optional(artifactFormIn),
 });
 export type ArtifactFileIn = Infer<typeof artifactFileIn>;
-const agentRequestID = string({ min: 12, max: 64 });
+/** Any request's length (limits.ts); artifactsCheck says it must be an hch_. Task #489: 12 at least before, an hch_'s old least. */
+const agentRequestID = string({ min: AGENT_REQUEST_ID_MIN, max: AGENT_REQUEST_ID_MAX });
 export const artifactCreateParams = {
   requestId: agentRequestID,
   title: artifactTitle,
@@ -492,7 +532,7 @@ export function artifactFilesCheck(files: readonly ArtifactFileIn[]): string | n
     if (seen.has(key)) return `Two files have the name ${artifactFileName(f.name)}: each file of an artifact has its own name.`;
     seen.add(key);
   }
-  if (formBytes > MAX_ARTIFACT_FORM_CALL_BYTES) return "The forms of this call are over 128 KiB together: give each form only the fields of that form, with label and source in a few words.";
+  if (formBytes > MAX_ARTIFACT_FORM_CALL_BYTES) return `The forms of this call are over ${MAX_ARTIFACT_FORM_CALL_BYTES / 1024} KiB together: give each form only the fields of that form, with label and source in a few words.`;
   return null;
 }
 
@@ -511,5 +551,5 @@ function artifactFormCheck(f: ArtifactFileIn): string | null {
 
 /** save_hachi_artifact_form's check (the page runs it too before it calls, and shows the same words). */
 export function artifactFormSaveCheck(changed: readonly ArtifactFormChange[]): string | null {
-  return artifactFormJsonBytes(changed) > MAX_ARTIFACT_FORM_SAVE_BYTES ? "Too many changes to save at once (over 192 KiB of text): save some of them, then the rest." : null;
+  return artifactFormJsonBytes(changed) > MAX_ARTIFACT_FORM_SAVE_BYTES ? `Too many changes to save at once (over ${MAX_ARTIFACT_FORM_SAVE_BYTES / 1024} KiB of text): save some of them, then the rest.` : null;
 }

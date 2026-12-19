@@ -79,6 +79,15 @@ export class SyncPusher {
     this.timer = setTimeout(() => this.flush(), wait);
   }
 
+  /** Keep the same seq stream, without a queued pre-removal preview. */
+  forgetMailbox(accountID: string) {
+    this.pending = this.pending.map((c) => {
+      const chatID = c.op === "chat.upsert" ? c.chat.id : c.chatID;
+      if (!chatID.startsWith(accountID + ":")) return c;
+      return { seq: c.seq, at: c.at, op: "chat.remove", chatID };
+    });
+  }
+
   /** Send what waits now. */
   flush() {
     clearTimeout(this.timer);

@@ -22,6 +22,10 @@
 //     messages that would fall out at once, and messages of a chat not kept, change nothing. The
 //     messages that changed go out in as many changes as their size needs (MAX_CHANGE_BYTES).
 //   - chat.remove forgets the chat and its messages; messages.remove only the ids that were kept.
+// A write that fails (a full disk or volume, a corrupt page, an I/O error) never throws: apply() and
+// setMeta() log it and keep nothing (the transaction is rolled back, no seq is used), and the
+// connector goes on; the chat is read again at its next change. Thrown, it ended the process.
+// Inside a transaction every statement throws (putMeta, not setMeta), so a failure rolls all of it back.
 // The changelog keeps at least `keep` (SYNC_CHANGELOG_KEEP) of the newest changes; `floor` is the
 // last seq thrown away, and a page whose cursor is older than it gets a snapshot.
 // beforeChange(): told a chat's id just before apply() may change it (inside the transaction, so
@@ -148,6 +152,8 @@ export class InboxDB {
   /** An id as its key column keeps it. */
   private readonly h: (id: string) => string;
   private closed = false;
+  /** Why writes of each kind are failing (logged once until one of that kind works again). */
+  private readonly failing = new Map<"change" | "compact", string>();
   private readonly watchers = new Set<(chatID: string) => void>();
 
   private constructor(db: Database, created: boolean, private readonly o: InboxDBOptions) {
@@ -249,9 +255,38 @@ export class InboxDB {
     return (this.db.query("SELECT value FROM meta WHERE key = ?").get(key) as { value: string } | null)?.value;
   }
 
+  /** Set (null: delete) a meta key on its own: a write that fails is logged, not thrown (write). Never inside a transaction: use putMeta. */
   setMeta(key: string, value: string | null) {
+    this.write("change", () => this.putMeta(key, value));
+  }
+
+  /**
+   * Set (null: delete) a meta key, throwing when it fails: inside a transaction, so that a failure rolls all of it back.
+   * Review (task #499): compact() wrote `floor` through setMeta, which swallowed the error, so a floor write that failed on
+   * its own (a statement-level I/O error) let the changelog's DELETE commit with `floor` still behind it: a page whose cursor
+   * fell in between was answered a delta missing the deleted changes.
+   */
+  private putMeta(key: string, value: string | null) {
     if (value === null) this.db.query("DELETE FROM meta WHERE key = ?").run(key);
     else this.db.query("INSERT INTO meta (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").run(key, value);
+  }
+
+  /**
+   * Run a write (a whole transaction); one that fails is logged, not thrown. False: nothing of it was kept. Each kind is
+   * logged once until one of its kind works again (a compaction that keeps failing is not logged at every change that works).
+   */
+  private write(kind: "change" | "compact", fn: () => void): boolean {
+    try {
+      fn();
+      this.failing.delete(kind);
+      return true;
+    } catch (e) {
+      const why = String((e as { code?: unknown })?.code ?? (e as Error)?.name ?? "error");
+      if (this.failing.get(kind) !== why)
+        this.o.log?.(kind === "compact" ? `inbox: inbox.db's changelog could not be trimmed (${why}); it keeps its older changes for now` : `inbox: inbox.db could not be written (${why}); the change is not kept`);
+      this.failing.set(kind, why);
+      return false;
+    }
   }
 
   /** Meta keys starting with `prefix`. */
@@ -272,7 +307,7 @@ export class InboxDB {
     if (this.closed) return [];
     const at = new Date(this.now()).toISOString();
     const out: SyncChange[] = [];
-    this.db.transaction(() => {
+    const change = this.db.transaction(() => {
       const chatID = intent.op === "chat.upsert" ? intent.chat?.id : intent.chatID;
       if (typeof chatID === "string")
         for (const w of this.watchers)
@@ -289,9 +324,12 @@ export class InboxDB {
         case "messages.remove":
           return this.removeMessages(intent.chatID, intent.messageIDs, at, opId, out);
       }
-    })();
+    });
+    // Rolled back (a full disk, say): the changes it listed were not kept.
+    if (!this.write("change", () => change())) return [];
     if (out.length) {
-      this.compact();
+      // A compaction that fails is rolled back whole (the DELETE with `floor`): tried again after the next change.
+      this.write("compact", () => this.compact());
       try {
         this.o.onChanges?.(out, background);
       } catch {}
@@ -402,7 +440,25 @@ export class InboxDB {
     this.db.query("UPDATE chats SET seq = ? WHERE chat_id = ?").run(seq, c);
   }
 
-  /** Keep the newest `keep` changes, with some slack so it is not done on every change. */
+  /** A removed mailbox must not be recoverable by asking for an old delta.
+   * Keep sequence numbers continuous, including for a chat already outside the window. */
+  forgetMailbox(accountID: string) {
+    const scrub = this.db.query("UPDATE changelog SET op = 'chat.remove', json = ? WHERE seq = ?");
+    const prefix = accountID + ":";
+    this.db.transaction(() => {
+      const rows = this.db.query("SELECT seq, at, op, op_id, json FROM changelog WHERE op <> 'chat.remove'").all() as ChangeRow[];
+      for (const r of rows) {
+        const change = this.changeOf(r);
+        const chatID = change.op === "chat.upsert" ? change.chat.id : change.chatID;
+        if (chatID.startsWith(prefix)) scrub.run(this.box.seal(JSON.stringify({ chatID })), r.seq);
+      }
+    })();
+  }
+
+  /**
+   * Keep the newest `keep` changes, with some slack so it is not done on every change. One transaction, and it throws when
+   * any part fails: the DELETE is never kept without `floor` moving with it (syncPull serves a delta to any cursor >= floor).
+   */
   private compact() {
     const head = this.head();
     const floor = this.floor();
@@ -411,7 +467,7 @@ export class InboxDB {
     const to = head - this.keep;
     this.db.transaction(() => {
       this.db.query("DELETE FROM changelog WHERE seq <= ?").run(to);
-      this.setMeta("floor", String(to));
+      this.putMeta("floor", String(to));
     })();
   }
 

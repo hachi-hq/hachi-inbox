@@ -159,6 +159,11 @@ function snapshotsOf(db: InboxDB, o: PullOptions): Snapshots {
   return r;
 }
 
+/** A page may be holding a pre-removal snapshot. Reject its next cursor and take a fresh one. */
+export function invalidateSnapshots(db: InboxDB) {
+  readers.get(db)?.open.clear();
+}
+
 /** How many snapshots of this inbox.db are being read (tests). */
 export function openSnapshots(db: InboxDB): number {
   return readers.get(db)?.open.size ?? 0;
