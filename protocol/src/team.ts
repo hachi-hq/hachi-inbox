@@ -4,12 +4,13 @@
 // invited. Off for every workspace until the operator turns it on for one (cloud team.ts): until then nothing below is
 // offered, and GET API_ROUTES.team says `on: false` with the Owner alone.
 //
-// The invitation is for an ADDRESS that has no Hachi account (an account that exists is never moved into a workspace).
+// The invitation is for an ADDRESS. Task:#542: an address with a Hachi account too (not one already in
+// the workspace): that account joins signed in (API_ROUTES.teamJoin) and keeps every space it is in; it is never moved.
 // It lasts TEAM_INVITE_HOURS (48: CASA 1.1.2, task #210). The person joins by proving the address is theirs, as every sign-in does (a code by email,
 // or Google): that sign-in makes their account as a Member of the workspace, and asks for no invite code. The link in
 // the invitation's email opens the sign-in page with what the invitation says (WEB_PAGES.signIn?join=<token>,
 // JOIN_PARAM); it is no secret that lets anyone in.
-import { accountEmail } from "./account.ts";
+import { accountEmail, accountUserID, joinToken } from "./account.ts";
 import { array, boolean, enumOf, id, integer, isoDateTime, nullable, object, optional, refine, string, type Infer } from "./schema.ts";
 
 /** A workspace takes this many people at most, its Owner among them; invitations not yet taken count too. */
@@ -110,6 +111,16 @@ export const joinView = object({
 export type JoinView = Infer<typeof joinView>;
 /** The invitation link's query parameter: WEB_PAGES.signIn?join=<token> (account.ts joinToken). ACCOUNT_AUTH_ROUTES.join takes it as ?t=. */
 export const JOIN_PARAM = "join";
+
+/**
+ * Task:#542: POST API_ROUTES.teamJoin, a signed-in account takes an invitation to its own address (the
+ * link's token: WEB_PAGES.signIn?join=<token>). A sign-in with `join` makes a NEW account a Member; an account that
+ * exists signs in as itself, and then its page sends this. The account keeps every space it is in (its own among them).
+ */
+export const teamJoinBody = object({ token: joinToken });
+/** The answer to API_ROUTES.teamJoin: the space joined (its id, for SPACE_HEADER) and the account's role there. */
+export const teamJoinResponse = object({ space: accountUserID, role: teamRole });
+export type TeamJoinResponse = Infer<typeof teamJoinResponse>;
 
 /**
  * GET ACCOUNT_AUTH_ROUTES.guestEnded, with the session cookie but no live session needed: whether the signed-in person

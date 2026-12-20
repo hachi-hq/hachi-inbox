@@ -206,7 +206,7 @@ func (c *Client) SendXChatPinConversation(ctx context.Context, targetConversatio
 		SetConversationID(selfConvID).
 		SetPinConversation(targetConversationID)
 
-	_, err := c.sendBuiltMessage(ctx, builder, selfConvID, messageID)
+	_, err := c.sendBuiltMessage(ctx, builder, selfConvID, messageID, false)
 	return err
 }
 
@@ -225,7 +225,7 @@ func (c *Client) SendXChatUnpinConversation(ctx context.Context, targetConversat
 		SetConversationID(selfConvID).
 		SetUnpinConversation(targetConversationID)
 
-	_, err := c.sendBuiltMessage(ctx, builder, selfConvID, messageID)
+	_, err := c.sendBuiltMessage(ctx, builder, selfConvID, messageID, false)
 	return err
 }
 

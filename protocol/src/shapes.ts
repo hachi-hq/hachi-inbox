@@ -109,16 +109,10 @@ export const TOOL_ROWS = [
   },
 ] as const;
 
-// ---------- the models the owner may pick (mcp-agents.ts) ----------
+// ---------- Hachi's level (HAC-207 PR-8: the old agent Worker's models and run kinds went with its runs) ----------
 
-/** The models the owner may pick for Hachi's own agent, in display order. */
-export const HACHI_MODELS = ["gpt-6.2-sol", "claude-haiku-5-5", "gemini-4-neon"] as const;
-/** Of those: Enterprise accounts only, and only while the agent Worker has the Google key. */
-export const HACHI_ENTERPRISE_MODELS: readonly (typeof HACHI_MODELS)[number][] = ["gemini-4-neon"];
-/** The older form of the model, still sent beside it (mcp-agents.ts says why; shapes-fn.ts hachiModelOfLevel: the model a level means). */
+/** set_hachi_agent's answer's level (mcp-agents.ts hachiAgentState: required for old iPhone builds, always "medium" now). */
 export const HACHI_AGENT_LEVELS = ["low", "medium", "high"] as const;
-/** What a run of Hachi's own agent is for (hachi-run.ts HachiRun.kind): a draft, a task, a synthetic test, or a turn of a chat with Hachi. The agent Worker refuses a run of any other kind. */
-export const HACHI_RUN_KINDS = ["draft", "task", "test", "chat"] as const;
 
 // ---------- ids (pup-ref.ts, hachi-chat.ts, hachi-hub.ts, mcp-agents.ts) ----------
 
@@ -208,8 +202,6 @@ export const ANSWER_TAG_CLOSE_RE = /<\/answer>$/i;
  * HUB_SKIP_TOOLS), the agent's runner and the agent Worker's own runs.
  */
 export const HACHI_SKIP_TOOLS: readonly string[] = ["hachi_setup", "register_wake_email", "register_wake_webhook", "register_wake_push", "upload_file", "upload_begin", "upload_chunk", "upload_commit"];
-/** The agent Worker's memory tools, which are also the two kinds of a memory ask (stories.ts MEMORY_ASK_KINDS). */
-export const HACHI_MEMORY_TOOLS = ["remember", "forget"] as const;
 /**
  * The kinds of step Hachi's own agent tells as it works, for the live progress on a card. The agent Worker sends the
  * kind; the cloud has the words for each (its stories.ts HACHI_STEP_WORDS, typed over this list).
@@ -304,12 +296,6 @@ export const PLAN_STATES = ["todo", "doing", "done"] as const;
 export const HACHI_HANDOFF_STATES = ["waiting", "done", "skipped", "timeout"] as const;
 /** What the hand-off card may do (web-apps.ts): read it, the owner is done, the owner skips it, read it with a small picture of the page. */
 export const HACHI_HANDOFF_OPS = ["status", "done", "skip", "preview"] as const;
-/** What the sign-in card may do (mcp-agents.ts): read it, send what the owner typed, "Not now", open Hachi's screen instead, the owner finished there. */
-export const HACHI_SIGN_IN_OPS = ["status", "fill", "cancel", "computer", "done"] as const;
-/** The sign-in card's states (mcp-agents.ts). */
-export const HACHI_SIGN_IN_STATES = ["preparing", "ready", "working", "code", "failed", "done", "cancelled"] as const;
-/** The fields the sign-in card may ask for. */
-export const HACHI_SIGN_IN_FIELDS = ["username", "password", "code"] as const;
 
 // ---------- how a draft or an ask ended (drafts.ts) ----------
 
@@ -328,22 +314,9 @@ export const WEB_APP_IDS = ["singlekey"] as const;
  */
 export const WEB_APP_PRESET_ROWS = [{ id: "singlekey", name: "SingleKey", host: "app.singlekey.com", loginUrl: "https://app.singlekey.com/login", loggedInPath: "/l/", proxyCountry: null, icon: "singlekey" }] as const;
 
-// ---------- routines (mcp-agents.ts) ----------
+// ---------- Hachi's memory (mcp-agents.ts hachiMemoryOwn) ----------
 
-export const HACHI_ROUTINE_REPEATS = ["once", "daily", "weekdays", "weekly", "monthly"] as const;
-export const HACHI_ROUTINE_DAYS = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"] as const;
-/** A routine's id: one the owner asked for (rtn_), or the morning brief. */
-export const HACHI_ROUTINE_ID_RE = /^(?:rtn_[a-f0-9]{16}|brief)$/;
-/** A routine's time: HH:MM on a 24-hour clock. */
-export const HACHI_ROUTINE_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
-
-// ---------- Hachi's memory (mcp-agents.ts) ----------
-
-/** The shared sections: about the owner, people, ongoing topics, how they write, standing instructions. */
-export const HACHI_MEMORY_SECTIONS = ["about", "people", "topics", "style", "instructions"] as const;
-/** The one section an agent keeps for itself. */
-export const HACHI_MEMORY_NOTES = "notes";
-/** Whose own layer: Hachi Main's (any other is a pup's id). */
+/** Whose MEMORY.md: Hachi Main's (any other is a pup's id). HAC-207 PR-9: the legacy memory's sections went. */
 export const HACHI_MEMORY_OWN_MAIN = "main";
 
 // ---------- the proxy pool's warning (the cloud's fleet.ts; the ops page's summary.ts, through shapes-fn.ts proxyPoolLowAt) ----------

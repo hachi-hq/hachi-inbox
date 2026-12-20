@@ -313,13 +313,16 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 			return false
 		}
 
-		txnID := evt.RequestID
-		if txnID == "" {
-			txnID = msgID
+		// Hachi (task #544): only the owner's own echo carries the request ID, so nobody else's message can be matched
+		// to one of the owner's sends; its send is restored (after a restart or a failed save) when bridgev2 matches it.
+		txnID := tc.echoTransactionID(evt.MessageData.SenderID, evt.RequestID)
+		echo := txnID != ""
+		if !echo {
+			txnID = networkid.TransactionID(msgID)
 		}
 		clientMsgID := evt.RequestID
 
-		return tc.queueXChatRemoteEventWithPortalRepair(ctx, evt.ConversationID, &simplevent.Message[*types.MessageData]{
+		return tc.queueXChatRemoteEventWithPortalRepair(ctx, evt.ConversationID, tc.restoringEcho(ctx, &simplevent.Message[*types.MessageData]{
 			EventMeta: simplevent.EventMeta{
 				Type: bridgev2.RemoteEventMessage,
 				LogContext: func(c zerolog.Context) zerolog.Context {
@@ -335,7 +338,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 				Timestamp:    methods.ParseMsecTimestamp(evt.Time),
 			},
 			ID:            MakeMessageID(msgID),
-			TransactionID: networkid.TransactionID(txnID),
+			TransactionID: txnID,
 			TargetMessage: MakeMessageID(msgID),
 			Data:          &evt.MessageData,
 			ConvertMessageFunc: func(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, data *types.MessageData) (*bridgev2.ConvertedMessage, error) {
@@ -376,7 +379,7 @@ func (tc *TwitterClient) HandleXChatEvent(ctx context.Context, rawEvt types.Twit
 				// This is typically the remote echo for a pending outgoing message; don't bridge again.
 				return bridgev2.UpsertResult{SaveParts: true, ContinueMessageHandling: false}, nil
 			},
-		})
+		}, echo, msgID))
 
 	case *types.MessageReactionCreate:
 		reaction := (*types.MessageReaction)(evt)
@@ -939,7 +942,9 @@ func (tc *TwitterClient) handlePollingMessage(
 		}
 	}
 
-	return tc.userLogin.QueueRemoteEvent(&simplevent.Message[*types.MessageData]{
+	// Hachi (task #544): see the X Chat message handler.
+	txnID := tc.echoTransactionID(evt.MessageData.SenderID, evt.RequestID)
+	return tc.userLogin.QueueRemoteEvent(tc.restoringEcho(ctx, &simplevent.Message[*types.MessageData]{
 		EventMeta: simplevent.EventMeta{
 			Type: bridgev2.RemoteEventMessage,
 			LogContext: func(c zerolog.Context) zerolog.Context {
@@ -956,14 +961,14 @@ func (tc *TwitterClient) handlePollingMessage(
 			Timestamp:    methods.ParseMsecTimestamp(evt.Time),
 		},
 		ID:            MakeMessageID(msgID),
-		TransactionID: networkid.TransactionID(evt.RequestID),
+		TransactionID: txnID,
 		TargetMessage: MakeMessageID(msgID),
 		Data:          &evt.MessageData,
 		ConvertMessageFunc: func(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, data *types.MessageData) (*bridgev2.ConvertedMessage, error) {
 			return tc.convertToMatrix(ctx, portal, intent, data), nil
 		},
 		ConvertEditFunc: tc.convertEditToMatrix,
-	}).Success
+	}, txnID != "", msgID)).Success
 }
 
 // updateTwitterUserInfo caches inbox users and updates ghost info when user data changes.

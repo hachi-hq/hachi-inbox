@@ -68,6 +68,12 @@ export const MAX_NAME_LENGTH = 200;
 export const MAX_REACTION_KEY_LENGTH = 256;
 export const MAX_PAGE_LIMIT = 50;
 /**
+ *:#11 (2026-12-20): the most messages one read_chat call answers. The cloud asks the computer for at most
+ * MAX_PAGE_LIMIT at a time (an older computer refuses more), so an agent's call past it is two pages, joined in the cloud
+ * (agent-api.ts runAgentAction).
+ */
+export const READ_CHAT_MAX_LIMIT = 100;
+/**
  * Task #508 (HAC-231): the most chats a list_chats page the cloud asks for itself may have (pageLimit, a cloudParam: its walk
  * of an agent's unread chats, room-read-marks.ts walkUnread). A page costs the computer about the same for 5 chats as for 50
  * (a request to the chat bridge and to Gmail each), so fewer, bigger pages make the walk shorter.
@@ -171,25 +177,13 @@ export const PUP_FILE_PATH_PARTS_MAX = 16;
 /** A name's limit in UTF-8 bytes, as Linux's. */
 export const PUP_FILE_NAME_MAX_BYTES = 255;
 
-// What a pup really gets on a run (hachi-chat.ts get_pup_config, Pup Tests). The agent Worker makes the answer.
-/** The longest system prompt answered (a pup's prompt with a full Memory and the longest instructions is far less). */
-export const PUP_CONFIG_PROMPT_MAX = 100_000;
-/** A tool's description, cut to this. */
-export const PUP_CONFIG_TOOL_TEXT_MAX = 8_000;
-/** A skill file's text, cut to this (a built-in skill's files are at most 64 KiB). */
-export const PUP_CONFIG_FILE_TEXT_MAX = 65_536;
-/** At most this many of the Worker's tools, skills, and files of one skill. */
-export const PUP_CONFIG_TOOLS_MAX = 64;
-export const PUP_CONFIG_SKILLS_MAX = 64;
-export const PUP_CONFIG_SKILL_FILES_MAX = 64;
-
 /** A step's detail, at most: a few words on a line of a request's story (stories.ts), and on a hub turn's step (hachi-hub.ts). */
 export const STEP_DETAIL_MAX = 120;
 /** A request's plan (stories.ts storyPlan, task #202): its items at most, and the characters of one item's text. */
 export const PLAN_ITEMS_MAX = 12;
 export const PLAN_ITEM_TEXT_MAX = 80;
 
-// A skill's limits (custom-skills.ts): the owner's own skills, and Hachi's own (agent/build-runner.ts, the guard's skill-install).
+// A skill's limits (custom-skills.ts): the owner's own skills, and Hachi's own (web/scripts/build-skills.ts; agent/build-runner.ts until HAC-207 PR-8).
 /** The most skills of their own one owner can have. */
 export const CUSTOM_SKILLS_MAX = 20;
 /** UTF-8 bytes per file. */
@@ -204,19 +198,6 @@ export const SKILL_PATH_MAX = 200;
 export const SKILL_NAME_MAX = 64;
 /** Characters of a skill's sentence (front matter description; the Agent Skills format's own maximum). */
 export const SKILL_SENTENCE_MAX = 1024;
-
-// Hachi's memory of its owner (mcp-agents.ts hachiMemory, task #56).
-/** Entries in the shared memory at most. */
-export const MAX_HACHI_MEMORY_ENTRIES = 120;
-/** Characters of an entry's key, and of its text. */
-export const MAX_HACHI_MEMORY_KEY = 80;
-export const MAX_HACHI_MEMORY_TEXT = 500;
-/** Hachi's nightly look back (mcp-agents.ts hachiDreams, task #130): the dreams kept, and the characters of one's summary. */
-export const HACHI_DREAMS_KEPT = 30;
-export const MAX_HACHI_DREAM_SUMMARY = 300;
-/** The owner's scheduled tasks (mcp-agents.ts hachiRoutine, task #130): how many at most, and the characters of what one says to do. */
-export const MAX_HACHI_ROUTINES = 10;
-export const MAX_HACHI_ROUTINE_TEXT = 500;
 
 /** Task #130 (plan §3.1): the most of the owner's sent text (mark_draft_sent `final`) Hachi's own agent keeps. (drafts.ts) */
 export const MAX_DRAFT_FINAL_LENGTH = 1000;
@@ -294,8 +275,6 @@ export const MAX_SNOOZE_MS = 604_800_000;
 export const GIFT_WARN_MS = 604_800_000;
 /** An agent's sign-in code (OAuth's device grant) works this long, in seconds: 10 minutes. (cloud oauth.ts; its words, cloud i18n/oauth.ts) */
 export const OAUTH_DEVICE_CODE_SECONDS = 600;
-/** After a pre-wake, Hachi's computer pauses again this long later if no work came: 15 minutes, in milliseconds. (the agent Worker, agent/src/index.ts; HAC-207: wake_hachi no longer wakes it) */
-export const PREWAKE_AWAKE_MS = 900_000;
 /** DocuSign is read live at most this often for one draft: 10 seconds, in milliseconds. (cloud timing.ts docusignRingGapMs; get_docusign_draft's words, actions.ts) */
 export const DOCUSIGN_READ_GAP_MS = 10_000;
 /** An answer of Google's MCP servers is read up to this size when the call names no other: 1 MiB. (cloud google-mcp.ts; its words, sheets.ts answerTooLarge) */
@@ -328,6 +307,11 @@ export const FEEDBACK_MAX_UPLOAD_BYTES = 94_371_840;
 export const FEEDBACK_MAX_MESSAGE_CHARS = 10_000;
 /** Task:#8: the feedback drafts a turn's story keeps (stories.ts storyFeedbackDraft), at most: the newest. */
 export const FEEDBACK_DRAFTS_MAX = 3;
+/**
+ *:#27: the pup drafts a turn's story keeps (stories.ts storyPupDraft), at most: as many as a chat's open
+ * cards (stories.ts HUB_OPEN_CARDS_MAX), so the open-card cap is the real one (no cap of its own: the owner's call).
+ */
+export const PUP_DRAFTS_MAX = 20;
 
 // ---------- The lengths of the ids the cloud makes and Hachi's agent Worker checks (task #489) ----------
 // Each is an id's whole length, its prefix too. The id's schema reads them, and so does every check outside the schemas
@@ -351,3 +335,6 @@ export const QUESTION_ID_MIN = 8;
 export const QUESTION_ID_MAX = 40;
 /** A question of its own kind that a page draws as its own card, a sign-in (qst_si_) or a hand-off (qst_hb_), at least (at most QUESTION_ID_MAX). */
 export const CARD_QUESTION_ID_MIN = 12;
+
+/** Task:#542: the spaces (workspaces) /api/me lists for a person, at most (web.ts meResponse.spaces). */
+export const ME_SPACES_MAX = 20;

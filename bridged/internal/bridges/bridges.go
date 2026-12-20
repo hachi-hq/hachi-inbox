@@ -78,6 +78,11 @@ type Network struct {
 	// the owner has not accepted it), and accepts one before a reply goes (bridgev2's portal.MessageRequest): the chats
 	// show it (isMessageRequest). X only for now (task #371).
 	MessageRequests bool
+	// ConfirmsUnknownSends: the connector never resends a send the network did not confirm. It waits for the
+	// network's own echo of that send (matched by its request ID), reports an uncertain echo timeout when none comes
+	// (UNKNOWN_OUTCOME), and a success when the echo does, even after that timeout or a restart: that success may
+	// mark an UNKNOWN_OUTCOME send sent. X only (task #544).
+	ConfirmsUnknownSends bool
 	// ReelStream (optional) is the playable video link of a message sharing a reel (or a video post), looked
 	// up on the network with the login's own session, nothing downloaded: Instagram's CDN, signed and
 	// expiring. `content` is the message's stored Matrix content. ErrNotAReel when it shares no video.

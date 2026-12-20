@@ -142,7 +142,7 @@ func (tc *TwitterClient) FetchMessages(ctx context.Context, fetchParams bridgev2
 		count = 50
 	}
 
-	parsed, err := tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, minSeqID, count, nil)
+	parsed, err := tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, minSeqID, count, nil, false)
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +221,7 @@ func (tc *TwitterClient) fetchXChatForwardCatchup(ctx context.Context, conversat
 		MaxMessages: count,
 		MaxPages:    maxPages,
 	}, func(ctx context.Context, cursor string, pageSize int) (*parsedXChatPage, error) {
-		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, pageSize, fetchParams.AnchorMessage)
+		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, pageSize, fetchParams.AnchorMessage, true)
 	})
 }
 
@@ -237,7 +237,7 @@ func (tc *TwitterClient) fetchCompleteXChatForwardCatchup(ctx context.Context, c
 		PageSize:        pageSize,
 		RequireComplete: true,
 	}, func(ctx context.Context, cursor string, pageSize int) (*parsedXChatPage, error) {
-		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, pageSize, fetchParams.AnchorMessage)
+		return tc.fetchXChatPage(ctx, fetchParams.Portal, conversationID, cursor, pageSize, fetchParams.AnchorMessage, true)
 	})
 }
 
@@ -386,10 +386,11 @@ func fetchXChatForwardCatchupPages(
 		Msg("XChat forward catchup finished")
 
 	return &bridgev2.FetchMessagesResponse{
-		Forward:                 true,
-		Messages:                collected,
-		HasMore:                 false,
-		AggressiveDeduplication: options.RequireComplete,
+		Forward:  true,
+		Messages: collected,
+		HasMore:  false,
+		// Hachi (task #544): bridgev2 only matches a backfilled echo to a pending send with aggressive deduplication.
+		AggressiveDeduplication: true,
 	}, nil
 }
 
@@ -429,7 +430,9 @@ func normalizeXChatBackfillEventConversation(evt *payload.MessageEvent, conversa
 	return eventConversationID == conversationID
 }
 
-func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Portal, conversationID, minSeqID string, count int, anchor *database.Message) (*parsedXChatPage, error) {
+// fetchXChatPage fetches one page of history. forward marks forward catch-up (anchor is nil when the chat has no
+// bridged message yet).
+func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Portal, conversationID, minSeqID string, count int, anchor *database.Message, forward bool) (*parsedXChatPage, error) {
 	settings := payload.DefaultGetConversationPageQuerySettings()
 	if count < settings.ConversationEventLimit {
 		settings.ConversationEventLimit = count
@@ -562,6 +565,8 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 		}
 		// Forward catch-up must not download media for messages it will discard.
 		if anchor != nil && !ts.IsZero() && (MakeMessageID(msgID) == anchor.ID || ts.Before(anchor.Timestamp)) {
+			// Hachi (task #544): an echo skipped here may still prove its send.
+			tc.catchUpSkipped(ctx, portal.PortalKey, forward, msg.MessageData.SenderID, msg.RequestID, msgID)
 			if ptr.Val(evt.SequenceId) == "" {
 				advanceCursor(msgID)
 			}
@@ -585,7 +590,7 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 			ConvertedMessage: converted,
 			Sender:           tc.MakeEventSender(msg.MessageData.SenderID),
 			ID:               MakeMessageID(msgID),
-			TxnID:            networkid.TransactionID(msgID),
+			TxnID:            tc.backfillTransactionID(ctx, portal.PortalKey, forward, msg.MessageData.SenderID, msg.RequestID, msgID, ts),
 			Timestamp:        ts,
 			StreamOrder:      streamOrder,
 		})
@@ -938,6 +943,15 @@ func (tc *TwitterClient) fetchRESTMessages(
 			continue
 		}
 
+		messageIDForBridge := canonicalID
+		if messageIDForBridge == "" {
+			messageIDForBridge = msg.ID
+		}
+		// Hachi (task #544): an echo skipped here may still prove its send.
+		skipped := func() {
+			tc.catchUpSkipped(ctx, fetchParams.Portal.PortalKey, fetchParams.Forward, msg.MessageData.SenderID, msg.RequestID, messageIDForBridge)
+		}
+
 		// Keep only messages strictly on the requested side of the anchor.
 		// This avoids poisoning the queue when transitioning from XChat IDs to REST IDs.
 		if fetchParams.AnchorMessage != nil {
@@ -945,17 +959,20 @@ func (tc *TwitterClient) fetchRESTMessages(
 			if canonicalID != "" && canonicalID == anchorID {
 				filteredAnchorCount++
 				filteredAnchorIDCount++
+				skipped()
 				continue
 			}
 			// Compatibility fallback for previously bridged rows keyed by entry ID.
 			if msg.ID == anchorID {
 				filteredAnchorCount++
 				filteredAnchorIDCount++
+				skipped()
 				continue
 			}
 			if fetchParams.Forward && !timestamp.IsZero() && timestamp.Before(fetchParams.AnchorMessage.Timestamp) {
 				filteredAnchorCount++
 				filteredAnchorTimeCount++
+				skipped()
 				continue
 			}
 			if !fetchParams.Forward && !timestamp.IsZero() && timestamp.After(fetchParams.AnchorMessage.Timestamp) {
@@ -965,10 +982,6 @@ func (tc *TwitterClient) fetchRESTMessages(
 			}
 		}
 
-		messageIDForBridge := canonicalID
-		if messageIDForBridge == "" {
-			messageIDForBridge = msg.ID
-		}
 		if timestamp.IsZero() && messageIDForBridge != "" {
 			timestamp = methods.ParseSnowflake(messageIDForBridge)
 		}
@@ -982,7 +995,7 @@ func (tc *TwitterClient) fetchRESTMessages(
 			ConvertedMessage: converted,
 			Sender:           tc.MakeEventSender(msg.MessageData.SenderID),
 			ID:               MakeMessageID(messageIDForBridge),
-			TxnID:            networkid.TransactionID(messageIDForBridge),
+			TxnID:            tc.backfillTransactionID(ctx, fetchParams.Portal.PortalKey, fetchParams.Forward, msg.MessageData.SenderID, msg.RequestID, messageIDForBridge, timestamp),
 			Timestamp:        timestamp,
 			StreamOrder:      streamOrder,
 		})
@@ -996,6 +1009,8 @@ func (tc *TwitterClient) fetchRESTMessages(
 		Messages: backfillMessages,
 		HasMore:  hasMore,
 		Forward:  fetchParams.Forward,
+		// Hachi (task #544): bridgev2 only matches a backfilled echo to a pending send with aggressive deduplication.
+		AggressiveDeduplication: fetchParams.Forward,
 	}
 	if conv, ok := fetchParams.BundledData.(*types.Conversation); ok && conv != nil {
 		result.ReadUpTo = methods.ParseSnowflake(conv.LastReadEventID)

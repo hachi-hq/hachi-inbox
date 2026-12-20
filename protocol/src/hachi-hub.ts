@@ -15,13 +15,13 @@
 // files (the limits and the name rules of a pup's Files) is held to them by protocol/test/hachi-hub.test.ts.
 import { array, base64, boolean, discriminated, enumOf, formatIssues, id, integer, isoDateTime, jsonObject, literal, nullable, number, object, optional, parse, refine, string, text, type Infer, type Issue, type Schema } from "./schema.ts";
 import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, HACHI_CHAT_ANSWER_MAX, HACHI_CHAT_EPOCH_MAX, HACHI_CHAT_EPOCH_MIN, HACHI_CHAT_PARTS_MAX, HACHI_CHAT_WRITING_MAX, HACHI_DELIVERY_ID_MAX, HACHI_DELIVERY_ID_MIN, HUB_STEERS_MAX, MAX_FRAME_BYTES, PUP_INSTRUCTIONS_MAX, RECONNECT_MAX_MS, RECONNECT_MIN_MS, SKILL_NAME_MAX, SKILL_SENTENCE_MAX, STEP_DETAIL_MAX } from "./limits.ts";
-import { BOX_SKILL_STAGING_PREFIX, CONTROL_CHARS_RE, CUSTOM_SKILL_ID_RE, HACHI_CHAT_EPOCH_RE, HACHI_CHAT_REQUEST_ID_RE, HACHI_DELIVERY_ID_RE, HACHI_MEMORY_TOOLS, HACHI_SKIP_TOOLS, HUB_PROXY_COUNTRY_RE, LONE_SURROGATE_RE, NAME_FORMAT_CHARS_RE, PUP_FILES_HIDDEN_ANY, PUP_FILES_HIDDEN_ROOT, PUP_ID_PATTERN, TOOL_NAME_RE } from "./shapes.ts";
+import { BOX_SKILL_STAGING_PREFIX, CONTROL_CHARS_RE, CUSTOM_SKILL_ID_RE, HACHI_CHAT_EPOCH_RE, HACHI_CHAT_REQUEST_ID_RE, HACHI_DELIVERY_ID_RE, HACHI_SKIP_TOOLS, HUB_PROXY_COUNTRY_RE, LONE_SURROGATE_RE, NAME_FORMAT_CHARS_RE, PUP_FILES_HIDDEN_ANY, PUP_FILES_HIDDEN_ROOT, PUP_ID_PATTERN, TOOL_NAME_RE } from "./shapes.ts";
 import { pupID, pupName } from "./pup-ref.ts";
 
 // ---------- version, paths, keys ----------
 
 /**
- * The hub protocol's version: the one this file speaks, and the only one the room serves (HUB_PROTOCOL_MIN is the same).
+ * The hub protocol's version: the one this file speaks, and the newest the room serves (from HUB_PROTOCOL_MIN).
  * Both sides check every frame strictly (an unknown field is refused), so a newer side never sends an older one what it
  * does not know: the daemon says its version in hello.v, the room answers welcome.v = that version. A hello.v the room
  * does not serve (hubVersionServed): closed with TOO_OLD (the daemon dials again after HUB_TOO_OLD_WAIT_MS). The room
@@ -72,8 +72,8 @@ import { pupID, pupName } from "./pup-ref.ts";
  *    workspace's draft or ask, as a pup's) is the owner's line in a session of Hachi's, one per incoming chat. All of them
  *    run in the Owner's Main's lane: one thread (turn.threadEpoch is Main's generation), one queue, one folder and one
  *    memory lane ("main"), as a pup's sessions run in their pup's. The room sends such a turn only to a daemon whose hello
- *    said v14 or newer (HUB_HACHI_SESSIONS_V): an older one would run it as a pup's ("main/*"), so the room keeps such a
- *    workspace's hand-offs on the old path.
+ *    said v14 or newer (HUB_HACHI_SESSIONS_V): an older one would run it as a pup's ("main/*"). HAC-207 PR-4: hand-offs
+ *    have no other path, so v14 is the oldest version served (HUB_PROTOCOL_MIN).
  *  - v15 (task #510): steering. While a turn runs, the room sends each new line of its chat into it at once (`steer`, with
  *    the room's own UUID `inputId`), never to an older daemon (hubSteers). The daemon gives it to the model inside the
  *    same running turn and answers every steer once with `steered`: delivered only when the model runtime echoed that
@@ -109,8 +109,11 @@ export const HUB_HACHI_TAB_NOTE = "(This tab is one more view of your one conver
 export function hubTabLine(tab: { main: true } | { title: string; session: string }): string {
   return "main" in tab ? "[tab: Main]" : `[tab: ${tab.title.replace(/[\[\]\r\n]+/g, " ").trim().slice(0, 80) || "Untitled"} (${tab.session})]`;
 }
-/** The oldest hello.v the room still serves. */
-export const HUB_PROTOCOL_MIN = 12;
+/**
+ * The oldest hello.v the room still serves. HAC-207 PR-4: HUB_HACHI_SESSIONS_V, since Hachi's hand-offs run only on the
+ * machine (there is no old path left for a workspace whose machine is older): an older daemon is closed TOO_OLD.
+ */
+export const HUB_PROTOCOL_MIN = HUB_HACHI_SESSIONS_V;
 /** Whether the room serves a daemon that says hello with version `v`. */
 export function hubVersionServed(v: number): boolean {
   return Number.isInteger(v) && v >= HUB_PROTOCOL_MIN && v <= HUB_PROTOCOL_VERSION;
@@ -251,14 +254,21 @@ export const HUB_PUT_TOOLS: ReadonlySet<string> = new Set(["artifact_create", "a
  * HACHI-AX #9: never on Hachi's own turns, which are refused a call of one).
  * Task:#8 draft_feedback {kind, message}: a card with feedback to Hachi's team the agent drafted for the owner,
  * whose button opens the page's feedback form with it (the owner sends it there); neither of its answers starts a turn.
+ * Task:#27 report_misrouted {chatID, why}: a pup's turn hands back a chat dynamic delegation sorted to it
+ * (listed on a pup's turn only; only an automatic hand-off the turn takes up, of a chat it read): the chat goes back to the
+ * owner (You) and the hand-off ends; the why is kept for Hachi's team, never shown to the owner.
+ *:#27 draft_pup {name, instructions, avatar?}: a card with a new pup Hachi drafted, which the person
+ * reviews and creates on the web (create_pup {card}); pups_overview {}: the workspace's pups, read only (how many of
+ * MAX_PUPS, each one's id, name and the start of its instructions, and whether one more can be made). Both are Hachi's
+ * alone: never listed on a pup's turn (refused there), and draft_pup is refused in a session of Hachi's own (a hand-off's).
  */
 /** HAC-235: the room's reminder tools of a hub turn (room-reminders.ts): an agent's own reminders, set, read and changed by it. */
 export const HUB_REMINDER_TOOLS_LIST = ["schedule_reminder", "list_reminders", "snooze_reminder", "update_reminder", "cancel_reminder", "reminder_log"] as const;
-export const HUB_ROOM_TOOLS: ReadonlySet<string> = new Set(["mark_session_done", "handoff_browser", "create_task", "update_task", "list_tasks", "withdraw_card", "ask_tool", ...HUB_REMINDER_TOOLS_LIST, "draft_feedback"]);
+export const HUB_ROOM_TOOLS: ReadonlySet<string> = new Set(["mark_session_done", "handoff_browser", "create_task", "update_task", "list_tasks", "withdraw_card", "ask_tool", ...HUB_REMINDER_TOOLS_LIST, "draft_feedback", "report_misrouted", "draft_pup", "pups_overview"]);
 /**
- * HAC-235: the agent Worker's routine tools, which the room's reminder tools replace (step 6: on every hub turn, a Member's
- * own Main's too): neither listed nor run. The Worker still lists them until its routine code goes; the routines it kept
- * moved to reminders (cloud Room.migrateRoutines).
+ * HAC-235: the agent Worker's old routine tools, which the room's reminder tools replaced (step 6). The Worker no longer has
+ * them (HAC-207 PR-8; PR-9 deleted the routines it kept, all moved to reminders first); the names stay refused (neither
+ * listed nor run) so a stale model call never reaches the Worker.
  */
 export const HUB_WORKER_ROUTINE_TOOLS: ReadonlySet<string> = new Set(["schedule_routine", "list_routines", "cancel_routine"]);
 /** The one built-in skill a hub chat may read (the generic PDF-form guide): the others name tools the machine lacks. */
@@ -272,11 +282,11 @@ export function hubSkillReadable(id: unknown): id is string {
   return typeof id === "string" && (id === HUB_BUILT_IN_SKILL || CUSTOM_SKILL_ID_RE.test(id));
 }
 /**
- * The agent Worker's memory tools. A daemon is never listed them, and the room refuses its call of one: its memory is
- * files the model writes itself. The Worker's scope they come with stays (its Monid web tools and the routines are listed
- * by it too). Their names: shapes.ts HACHI_MEMORY_TOOLS.
+ * The agent Worker's old memory tools. A daemon is never listed them, and the room refuses its call of one: its memory is
+ * files the model writes itself. The Worker no longer has them (HAC-207 PR-8; PR-9 deleted the legacy memory they wrote);
+ * the names stay refused so a stale model call never reaches the Worker.
  */
-export const HUB_WORKER_MEMORY_TOOLS: ReadonlySet<string> = new Set(HACHI_MEMORY_TOOLS);
+export const HUB_WORKER_MEMORY_TOOLS: ReadonlySet<string> = new Set(["remember", "forget"]);
 /** Whether the room lists (and runs) the agent Worker's tool `name`. */
 export function hubWorkerToolListed(name: string): boolean {
   return !HUB_WORKER_MEMORY_TOOLS.has(name);

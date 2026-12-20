@@ -20,6 +20,8 @@ export const TOOL_CONNECT_CHANNEL = "hachi-tool-connect";
 export type DocusignPopupMessage = { tool: "docusign"; added: true; replaced: boolean } | { tool: "docusign"; error: string };
 /** The line in the owner's chat with Hachi that starts the turn after a draft's status changed (as routines' lines). */
 export const DOCUSIGN_TURN_PREFIX = "DocuSign update: ";
+/** Task #489 D: how the owner line starts that wakes Hachi when people answered its Google Sheets proposals (a room line). */
+export const SHEETS_TURN_PREFIX = "Google Sheets update: ";
 /** Task #202: a scheduled task's line in the owner's chat with Hachi started with this (cloud room.ts wrote it until HAC-235 step 6 moved routines to reminders; such lines stay in the chats, and the web draws one as a quiet note). */
 export const ROUTINE_TURN_PREFIX = "Scheduled task: ";
 /** Our own id of a draft (never DocuSign's envelope id in a link). */

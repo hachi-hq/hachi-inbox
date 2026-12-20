@@ -31,19 +31,17 @@
 // An ask (asks.ts) is a drq_ whose get_request says kind ask: the agent decides between a draft
 // (submit_result), a task (report_task with the same id) or both. Its wake-up is a draft's (kind draft:
 // the installed plugins and saved routines know no other), with words that leave the choice open.
-import { array, boolean, enumOf, httpUrl, integer, isoDateTime, nullable, object, optional, refine, string, text, type Infer, type Schema } from "./schema.ts";
+import { array, boolean, enumOf, httpUrl, integer, isoDateTime, literal, nullable, object, optional, refine, string, text, type Infer } from "./schema.ts";
 import { errorBody } from "./error-schema.ts";
-import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, HACHI_DREAMS_KEPT, MAX_HACHI_DREAM_SUMMARY, MAX_HACHI_MEMORY_ENTRIES, MAX_HACHI_MEMORY_KEY, MAX_HACHI_MEMORY_TEXT, MAX_HACHI_ROUTINES, MAX_HACHI_ROUTINE_TEXT, MAX_NAME_LENGTH } from "./limits.ts";
-import { AGENT_REQUEST_ID_RE, HACHI_AGENT_LEVELS, HACHI_MEMORY_NOTES, HACHI_MEMORY_OWN_MAIN, HACHI_MEMORY_SECTIONS, HACHI_MODELS, HACHI_ROUTINE_DAYS, HACHI_ROUTINE_ID_RE, HACHI_ROUTINE_REPEATS, HACHI_ROUTINE_TIME_RE, HACHI_SIGN_IN_FIELDS, HACHI_SIGN_IN_OPS, HACHI_SIGN_IN_STATES, MCP_AGENT_ID_RE, TIME_ZONE_RE } from "./shapes.ts";
-import { HACHI_SIGN_IN_WORKER_OPS } from "./shapes-made.ts";
-import { hachiScreenURL, hachiSignInViewerURL, sanitizeLine } from "./textutil.ts";
+import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, MAX_NAME_LENGTH } from "./limits.ts";
+import { AGENT_REQUEST_ID_RE, HACHI_AGENT_LEVELS, HACHI_MEMORY_OWN_MAIN, MCP_AGENT_ID_RE, TIME_ZONE_RE } from "./shapes.ts";
+import { sanitizeLine } from "./textutil.ts";
 import { DRAFT_DELIVERIES, draftText } from "./drafts.ts";
 import { DELEGATION_WORK_STATES, MAX_DELEGATION_REASON_LENGTH, delegationReason } from "./delegations.ts";
-import { AGENT_ANSWER_MAX_LENGTH, ASK_FILES_MAX, ASK_FILE_MAX_BYTES, QUESTION_CHOICES_MAX, QUESTION_PARTS_MAX, questionChoices, questionPartAsk, questionText, signInQuestionID } from "./stories.ts";
+import { AGENT_ANSWER_MAX_LENGTH, ASK_FILES_MAX, ASK_FILE_MAX_BYTES, QUESTION_CHOICES_MAX, QUESTION_PARTS_MAX, questionChoices, questionPartAsk, questionText } from "./stories.ts";
 import { uploadID } from "./uploads.ts";
 import { pupRef } from "./pup-ref.ts";
 import { HACHI_CHAT_ANSWER_MAX, HACHI_CHAT_FILE_INLINE_MAX_BYTES, HACHI_CHAT_TURN_FILES_MAX, PUP_ID_PATTERN, PUP_ID_RESERVED, hachiChatAnswerText, hachiChatSummaryText } from "./hachi-chat.ts";
-import type { Plan } from "./plans.ts";
 import { m } from "./i18n/mcp-agents.ts";
 
 /** The MCP endpoint's path: shapes.ts. */
@@ -119,119 +117,34 @@ export function signsInWithOAuth(provider: McpProvider): boolean {
 export const MCP_SIGNIN_ENDS = ["signed_out", "session_idle", "session_year", "refresh_reused", "refresh_lapsed", "agent_revoked"] as const;
 export type McpSigninEnd = (typeof MCP_SIGNIN_ENDS)[number];
 /**
- * Task #283 (2026-12-01): the owner picks the MODEL Hachi's own agent runs on, from this short list (display order;
- * the thinking effort is ours, per model, no knob): GPT-6.2 Sol (the default; low effort, medium on the Max plan and
- * Enterprise), Claude Haiku 5.5 (high effort) and Gemini 4 Neon (low effort; Enterprise accounts only, through Google
- * Cloud's Vertex AI, and only while the agent Worker has the Google key: HACHI_ENTERPRISE_MODELS). The list: shapes.ts.
- */
-export { HACHI_MODELS } from "./shapes.ts";
-export type HachiModel = (typeof HACHI_MODELS)[number];
-export const DEFAULT_HACHI_MODEL: HachiModel = "gpt-6.2-sol";
-/** Proper names (not translated). */
-export const HACHI_MODEL_NAMES: Record<HachiModel, string> = { "gpt-6.2-sol": "GPT-6.2 Sol", "claude-haiku-5-5": "Claude Haiku 5.5", "gemini-4-neon": "Gemini 4 Neon" };
-/** Enterprise accounts only, and only while the agent Worker has the Google key. The list: shapes.ts. */
-export { HACHI_ENTERPRISE_MODELS } from "./shapes.ts";
-/**
- * The older form of the model (task #56, #130), kept for compatibility (task #283): the iPhone app in the wild, older web
- * pages and MCP callers still send and read a level, and the cloud still sends one in a run (Sol's effort). low = Claude
- * Haiku 5.5; medium and high = GPT-6.2 Sol (high: at medium effort, on the plans of PLAN_HACHI_HIGH). Stored levels
- * convert on read (hachiModelOfLevel); the answer's level is hachiLevelOfModel. The list: shapes.ts.
+ * The older form of a model pick (task #56, #130, #283), kept for compatibility: the iPhone app in the wild parses
+ * set_hachi_agent's answer strictly and requires a level. HAC-207 PR-7: Hachi's turns run on the company's machine, which
+ * has its own model, so there is no pick any more; the cloud answers the constant "medium". The list: shapes.ts.
  */
 export { HACHI_AGENT_LEVELS } from "./shapes.ts";
 export type HachiAgentLevel = (typeof HACHI_AGENT_LEVELS)[number];
-/** Task #130, #283: the plans whose Sol runs at medium effort (level high; Enterprise counts as Max). */
-export const PLAN_HACHI_HIGH: Record<Plan, boolean> = { free: false, plus: false, pro: false, max: true };
-/** Task #283: the model an older level means: low -> Claude Haiku 5.5; medium, high -> GPT-6.2 Sol. The function: shapes-fn.ts. */
-export { hachiModelOfLevel } from "./shapes-fn.ts";
-/** Task #283: the level a model shows as to old clients and in a run: Haiku low, Neon high, Sol high on PLAN_HACHI_HIGH else medium. */
-export function hachiLevelOfModel(model: HachiModel, plan: Plan): HachiAgentLevel {
-  if (model === "claude-haiku-5-5") return "low";
-  if (model === "gemini-4-neon") return "high";
-  return PLAN_HACHI_HIGH[plan] ? "high" : "medium";
-}
 /**
- * Hachi's own agent as the owner's settings show it. Task #283: model (the one it runs on) and models (what this owner may
- * pick, display order) only in the answer to a request that sent model or models: true (old clients parse it strictly).
+ * Hachi's own agent as the owner's settings show it. HAC-207 PR-7: `level` stays required (old iPhone builds parse it
+ * strictly), always "medium"; the answer has no model nor models any more (an old client's schema has them optional).
  */
 export const hachiAgentState = object({
   enabled: boolean(),
   agentID: nullable(mcpAgentID),
   level: enumOf(HACHI_AGENT_LEVELS),
-  model: optional(enumOf(HACHI_MODELS)),
-  models: optional(array(enumOf(HACHI_MODELS), { max: 8 })),
 });
 export type HachiAgentState = Infer<typeof hachiAgentState>;
 /**
- * Hachi's memory of its owner (task #56), in the owner's settings: what it knows about them (about), who people are to them
- * (people), ongoing topics (topics), how they write (style) and standing instructions, only ones the owner gave (instructions).
- * Kept sealed in Hachi's own agent; the owner reads, edits and deletes it here. The list: shapes.ts.
+ * Whose MEMORY.md on the company's machine (get_memory_file, put_memory_file): "main" (the person's own Hachi Main) or a
+ * pup's id ("hachi" is refused, as for a pup). HAC-207 PR-9: the legacy sealed memory of Hachi's agent Worker (its five
+ * sections and each agent's notes, get_hachi_memory / edit_hachi_memory) is gone.
  */
-export { HACHI_MEMORY_SECTIONS } from "./shapes.ts";
-export type HachiMemorySection = (typeof HACHI_MEMORY_SECTIONS)[number];
-/** The memory's entries at most, and the characters of an entry's key and text: limits.ts. */
-export { MAX_HACHI_MEMORY_ENTRIES, MAX_HACHI_MEMORY_KEY, MAX_HACHI_MEMORY_TEXT } from "./limits.ts";
-/**
- * HAC-102 (step 3, memory in two layers): what an agent keeps for itself, apart from the shared sections above: one more
- * section, `notes`, one layer per agent (`own`: "main" is Hachi Main's, else a pup's id). Only an answer to a call that
- * names `own` has entries of it; an answer without `own` keeps to the five sections. The two words: shapes.ts.
- */
-export { HACHI_MEMORY_NOTES, HACHI_MEMORY_OWN_MAIN } from "./shapes.ts";
-export const HACHI_MEMORY_ENTRY_SECTIONS = [...HACHI_MEMORY_SECTIONS, HACHI_MEMORY_NOTES] as const;
-/** Whose own layer: "main" (Hachi Main) or a pup's id ("hachi" is refused, as for a pup). */
+export { HACHI_MEMORY_OWN_MAIN } from "./shapes.ts";
 export const hachiMemoryOwn = refine(string({ min: 1, max: 32, pattern: PUP_ID_PATTERN, format: "hachi-memory-own" }), (v) => (v !== HACHI_MEMORY_OWN_MAIN && PUP_ID_RESERVED.includes(v) ? "must be main or a pup id" : null));
-export const hachiMemoryEntry = object({
-  // Checked against the six; typed as the five, as before: every page so far reads the shared memory alone and keys its
-  // words by section (web connected.tsx). An answer to a call with own is HachiMemoryNote[].
-  section: enumOf(HACHI_MEMORY_ENTRY_SECTIONS) as Schema<HachiMemorySection>,
-  key: string({ min: 1, max: MAX_HACHI_MEMORY_KEY }),
-  text: string({ min: 1, max: MAX_HACHI_MEMORY_TEXT }),
-  at: isoDateTime(),
-  /** Task #130 (added 2026-11-23): the owner wrote or edited it (Settings): Hachi never changes or forgets it. Absent: Hachi's. */
-  owner: optional(boolean()),
-});
-export type HachiMemoryEntry = Infer<typeof hachiMemoryEntry>;
-/** HAC-102: an entry of one agent's own layer, as get_hachi_memory / edit_hachi_memory with own answer it. */
-export type HachiMemoryNote = Omit<HachiMemoryEntry, "section"> & { section: typeof HACHI_MEMORY_NOTES };
-export const hachiMemory = object({ items: array(hachiMemoryEntry, { max: MAX_HACHI_MEMORY_ENTRIES }) });
-export type HachiMemory = Infer<typeof hachiMemory>;
-
-/**
- * Task #130 (the memory plan, phase 3): Hachi's nightly look back at its log ("dream") and what it changed in the memory,
- * for Settings > Hachi > Memory ("Last night: 3 new, 2 updated, 1 removed"). The latest dream's changes, entry by entry
- * (before and after; null: none), and the owner's undo of that one (only while the memory has not changed since).
- */
-/** The dreams kept, and the characters of one's summary: limits.ts. */
-export { HACHI_DREAMS_KEPT, MAX_HACHI_DREAM_SUMMARY } from "./limits.ts";
-export const MAX_HACHI_DREAM_CHANGES = 240;
-export const hachiDreamChange = object({
-  section: enumOf(HACHI_MEMORY_SECTIONS),
-  key: string({ min: 1, max: MAX_HACHI_MEMORY_KEY }),
-  before: nullable(string({ min: 1, max: MAX_HACHI_MEMORY_TEXT })),
-  after: nullable(string({ min: 1, max: MAX_HACHI_MEMORY_TEXT })),
-});
-export type HachiDreamChange = Infer<typeof hachiDreamChange>;
-const dreamCount = integer({ min: 0, max: MAX_HACHI_DREAM_CHANGES });
-export const hachiDream = object({ at: isoDateTime(), added: dreamCount, updated: dreamCount, removed: dreamCount, summary: string({ min: 0, max: MAX_HACHI_DREAM_SUMMARY }) });
-export type HachiDream = Infer<typeof hachiDream>;
-/** get_hachi_dreams, undo_hachi_dream: the dreams kept (newest first), the latest one's changes, and (undo) what the undo did. */
-export const hachiDreams = object({
-  dreams: array(hachiDream, { max: HACHI_DREAMS_KEPT }),
-  latest: nullable(object({ at: isoDateTime(), changes: array(hachiDreamChange, { max: MAX_HACHI_DREAM_CHANGES }) })),
-  undo: optional(object({ undone: boolean(), restored: optional(integer({ min: 0, max: MAX_HACHI_DREAM_CHANGES })), message: optional(string({ min: 1, max: 300 })) })),
-});
-export type HachiDreams = Infer<typeof hachiDreams>;
 
 /** Task #130: the owner's IANA time zone as their device has it (set_time_zone), for Hachi's nightly dream at ~03:00 there. The pattern: shapes.ts. */
 export { TIME_ZONE_RE } from "./shapes.ts";
 export const timeZoneName = string({ min: 1, max: 64, pattern: TIME_ZONE_RE });
 
-/**
- * Task #130 (the memory plan, phase 7): the owner's scheduled tasks ("routines"), made by asking Hachi in their own chat
- * with it ("every weekday at 8, brief me"), run as a turn of that chat at their time, in the owner's zone; and the
- * morning brief, a routine of its own (id "brief") turned on in Settings. For Settings > Hachi > Scheduled. The repeats,
- * the days and the patterns of an id and a time: shapes.ts.
- */
-export { HACHI_ROUTINE_DAYS, HACHI_ROUTINE_REPEATS } from "./shapes.ts";
 /**
  * The owner's usage this month (task #61, 2026-11-19): one bar per plan, the real cost of everything the owner's AI uses,
  * in micro-dollars: triage's classifier (triage), Hachi's model (model), Hachi's computer, awake and its disk (computer), and
@@ -244,8 +157,11 @@ export const HACHI_USAGE_SOURCES = ["triage", "model", "computer", "web"] as con
 export type HachiUsageSource = (typeof HACHI_USAGE_SOURCES)[number];
 /** The monthly amount when the account's plan cannot be read ($20); a plan's own is PLAN_USAGE_USD (plans.ts). */
 export const DEFAULT_HACHI_USAGE_LIMIT_MICRO = 20_000_000;
+/**
+ * HAC-207 PR-7: what get_hachi_usage's `computer` once said (Hachi's computer of before: its state, disk, CPUs, memory).
+ * The cloud always answers null; the shape stays for the clients that parse it.
+ */
 export const HACHI_COMPUTER_STATES = ["none", "asleep", "working"] as const;
-/** Hachi's computer as it last reported (never woken to be looked at). */
 export const hachiComputer = object({
   state: enumOf(HACHI_COMPUTER_STATES),
   diskUsedBytes: nullable(integer({ min: 0, max: 10_000_000_000_000 })),
@@ -255,66 +171,20 @@ export const hachiComputer = object({
   memMiB: nullable(integer({ min: 1, max: 1_048_576 })),
 });
 export type HachiComputer = Infer<typeof hachiComputer>;
-/** Task #75: what hachi_screen does: open the screen (a link), say the viewer is still open, close it, or sign out of every site in its browser. */
+/**
+ * Task #75: what hachi_screen does. HAC-207 PR-7: only `signout` is left (sign out of every site in the cloud browser
+ * Hachi's web tools use). The others (Hachi's computer's screen of before) stay in the list so an older page or app that
+ * sends one is answered NOT_SUPPORTED (open) or with no link (keep, close, preview), never BAD_PARAMS.
+ */
 export const HACHI_SCREEN_OPS = ["open", "keep", "close", "signout", "preview"] as const;
 export type HachiScreenOp = (typeof HACHI_SCREEN_OPS)[number];
-/** Task #75: opening the screen may make the computer first (a new owner's), then start its desktop: up to a minute. */
+/** Signing out waits on the agent Worker's browser (Browser Use): up to a minute. */
 export const HACHI_SCREEN_TIMEOUT_MS = 60_000;
-/** Task #75: a link to Hachi's computer's screen for the owner's viewer (open), or nothing (keep, close). */
-export const hachiScreenLink = object({
-  url: nullable(refine(string({ min: 1, max: 4096 }), (v) => (hachiScreenURL(v) ? null : "must be a link to Hachi's screen"))),
-  expiresAt: nullable(isoDateTime()),
-});
+/** hachi_screen's answer: never a link any more (HAC-207 PR-7); both fields stay, null, for the clients that parse them. */
+export const hachiScreenLink = object({ url: literal(null), expiresAt: literal(null) });
 export type HachiScreenLink = Infer<typeof hachiScreenLink>;
-/**
- * Task #80 (2026-11-21; a review): the sign-in card. Hachi's own agent asked the owner to sign in to a site
- * (a question whose id starts with qst_si_, stories.ts); the owner types into hidden fields here and the values go through
- * the cloud to Hachi's computer, where a program types them into a fresh browser window of the site Hachi was on, while
- * Hachi itself is stopped there. Hachi never sees them; nothing keeps them on the way. `status` reads the card's state,
- * `fill` sends what the owner typed, `cancel` is "Not now", `computer` opens Hachi's screen on the sign-in window instead,
- * `done` says the owner finished signing in on that screen. The agent Worker has one more of its own (release: the
- * cloud says the question is over, so the computer is Hachi's again, with no answer from the Worker). The card's list:
- * shapes.ts. The Worker's list is made from it in shapes-made.ts. The agent Worker reads both.
- */
-export { HACHI_SIGN_IN_OPS } from "./shapes.ts";
-export type HachiSignInOp = (typeof HACHI_SIGN_IN_OPS)[number];
-export { HACHI_SIGN_IN_WORKER_OPS } from "./shapes-made.ts";
-export type HachiSignInWorkerOp = (typeof HACHI_SIGN_IN_WORKER_OPS)[number];
-/** preparing: Hachi's computer is being made safe to type into (the fields wait); ready: the fields; working: being typed and sent; code: the site asks for a one-time code; failed: it could not go on (the computer is the way left); done; cancelled. The list: shapes.ts. */
-export { HACHI_SIGN_IN_STATES } from "./shapes.ts";
-export type HachiSignInState = (typeof HACHI_SIGN_IN_STATES)[number];
-/** The fields the card may ask for. The list: shapes.ts. */
-export { HACHI_SIGN_IN_FIELDS } from "./shapes.ts";
-export type HachiSignInField = (typeof HACHI_SIGN_IN_FIELDS)[number];
-/** Filling may wait for the site to answer, and opening the screen may start its desktop first. */
+/** hachi_handoff's wait (the live view of Hachi's browser may start first). Once the sign-in card's (task #80) too. */
 export const HACHI_SIGN_IN_TIMEOUT_MS = 90_000;
-/** A site as the card names it: a plain lowercase host name (no scheme, port or path), from the browser's own address. */
-export const signInHost = string({ min: 1, max: 253, pattern: /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)*[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/, format: "hostname" });
-/** The id of the step the card shows (empty from an agent Worker from before steps). */
-export const signInStep = string({ min: 0, max: 64, pattern: /^[A-Za-z0-9_-]*$/ });
-/** What the owner typed: sent once to Hachi's computer, kept nowhere. At least one. */
-export const hachiSignInValues = refine(
-  object({ username: optional(string({ min: 1, max: 320 })), password: optional(string({ min: 1, max: 1024 })), code: optional(string({ min: 1, max: 32 })) }),
-  (v) => (v.username === undefined && v.password === undefined && v.code === undefined ? "must have at least one value" : null),
-);
-export type HachiSignInValues = Infer<typeof hachiSignInValues>;
-/** The card as Hachi's computer has it. `codeHost`: the site asking for a code (state code); `viewer`: Hachi's screen on the sign-in window (op computer). */
-export const hachiSignInView = object({
-  // hch_: a sign-in asked in a turn of the owner's chat with Hachi (the inbox takes those too: cloud isSignInRequest, which calls shapes-fn.ts isAgentRequestID).
-  requestId: string({ min: AGENT_REQUEST_ID_MIN, max: AGENT_REQUEST_ID_MAX, pattern: /^(?:drq|dlg|hch)_[A-Za-z0-9_-]+$/ }),
-  questionId: signInQuestionID,
-  host: signInHost,
-  state: enumOf(HACHI_SIGN_IN_STATES),
-  fields: array(enumOf(HACHI_SIGN_IN_FIELDS), { max: HACHI_SIGN_IN_FIELDS.length }),
-  message: nullable(string({ min: 1, max: 300 })),
-  codeHost: nullable(signInHost),
-  /** Review: the step the card shows (new for each page or code shown); a fill names it, an older one is refused. */
-  step: signInStep,
-  viewer: nullable(object({ url: refine(string({ min: 1, max: 4096 }), (v) => (hachiSignInViewerURL(v) ? null : "must be a link to Hachi's screen")), expiresAt: isoDateTime() })),
-  /** HAC-102 item 9: the sign-in is in Hachi's browser in the cloud (its live view; no fields on the card). */
-  browser: optional(boolean()),
-});
-export type HachiSignInView = Infer<typeof hachiSignInView>;
 /** A share in basis points: 10 000 is all of it. */
 export const HACHI_USAGE_ALL_BP = 10_000;
 const BP = { min: 0, max: HACHI_USAGE_ALL_BP };

@@ -672,6 +672,7 @@ type apiRequestOpts struct {
 	WithClientUUID   bool
 	Headers          map[string]string
 	DontReadResponse bool
+	MessageSend      bool // Hachi (task #544): see MakeRequestParams.MessageSend
 }
 
 func (c *Client) makeAPIRequest(ctx context.Context, opts apiRequestOpts) (*http.Response, []byte, error) {
@@ -715,6 +716,7 @@ func (c *Client) makeAPIRequest(ctx context.Context, opts apiRequestOpts) (*http
 		Payload:      payload,
 		ContentType:  opts.ContentType,
 		DontReadBody: opts.DontReadResponse,
+		MessageSend:  opts.MessageSend,
 	})
 }
 

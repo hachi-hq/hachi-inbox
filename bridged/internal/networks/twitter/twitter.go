@@ -33,6 +33,8 @@ func Network() bridges.Network {
 		Name: "twitter", BridgeID: "local-twitter", Type: "twitter", DisplayName: "X", ChatNetwork: "Twitter/X",
 		NewConnector: newConnector,
 		LoginError:   loginError,
+		// A send X did not confirm waits for X's echo, never resent (task #544).
+		ConfirmsUnknownSends: true,
 		// From an app that can run them (the iPhone app), the sign-in's requests to X go out on the phone's network:
 		// X's Cloudflare turns away sign-ins from Hachi's servers. X's scripts (abs.twimg.com) and X Chat's
 		// passcode servers (Juicebox realms) are fetched by the bridge, with the connector's own Chrome-like

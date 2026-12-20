@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"strings"
 	"time"
@@ -24,7 +25,17 @@ var (
 	ErrRequestFailed       = errors.New("failed to send request")
 	ErrResponseReadFailed  = errors.New("failed to read response body")
 	ErrMaxRetriesReached   = errors.New("maximum retries reached")
+	// ErrSendOutcomeUnknown (Hachi, task #544): a message send may have reached X, but no readable confirmation came
+	// back (the connection broke, X answered 5xx, or the 2xx answer could not be read). The send must not be replayed:
+	// X may already have the message, and its echo will carry the request ID.
+	ErrSendOutcomeUnknown = errors.New("X did not confirm the message send")
 )
+
+// neverConnected reports whether a request failed before a connection to X (or its proxy) existed, so nothing was sent.
+func neverConnected(err error) bool {
+	var opErr *net.OpError
+	return errors.As(err, &opErr) && (opErr.Op == "dial" || opErr.Op == "proxyconnect")
+}
 
 func (c *Client) MakeRequest(ctx context.Context, url string, method string, headers http.Header, payload []byte, contentType types.ContentType) (*http.Response, []byte, error) {
 	var pl io.Reader
@@ -47,6 +58,9 @@ type MakeRequestParams struct {
 	Payload      io.Reader
 	ContentType  types.ContentType
 	DontReadBody bool
+	// MessageSend (Hachi, task #544) marks a message send: it is never retried, and a failure that may have happened
+	// after X took it returns ErrSendOutcomeUnknown.
+	MessageSend bool
 }
 
 func (c *Client) MakeRequestFull(ctx context.Context, params MakeRequestParams) (*http.Response, []byte, error) {
@@ -85,6 +99,18 @@ func (c *Client) MakeRequestFull(ctx context.Context, params MakeRequestParams) 
 				Str("response_body", string(respDat)).
 				Msg("Request failed")
 			return nil, respDat, err
+		} else if params.MessageSend && !errors.Is(err, ErrRedirectAttempted) {
+			// A message send is never replayed: the first attempt may already have reached X. (A redirect is X
+			// turning the send away, handled below as before.)
+			if neverConnected(err) {
+				log.Err(err).Dur("duration", dur).Msg("Message send failed before connecting")
+				return nil, nil, err
+			}
+			log.Err(err).
+				Dur("duration", dur).
+				Str("response_body", string(respDat)).
+				Msg("Message send outcome unknown, not retrying")
+			return nil, respDat, fmt.Errorf("%w: %w", ErrSendOutcomeUnknown, err)
 		} else if attempts > MaxHTTPRetries {
 			log.Err(err).
 				Dur("duration", dur).

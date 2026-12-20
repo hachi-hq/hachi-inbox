@@ -342,21 +342,12 @@ export type HachiArtifactAction = (typeof HACHI_ARTIFACT_ACTIONS)[number];
 export function isHachiArtifactAction(v: unknown): v is HachiArtifactAction {
   return typeof v === "string" && (HACHI_ARTIFACT_ACTIONS as readonly string[]).includes(v);
 }
-/**
- * Task #307: the skills' agent tool: Hachi's own agent's alone (Hachi Main and its pups), on every account with it (no
- * Enterprise), in a turn of the owner's chat only: it proposes an edit of a skill, which the owner approves on a card.
- */
-export const HACHI_SKILL_ACTIONS = Object.freeze(["propose_skill_edit"] as const satisfies readonly ActionName[]);
-export type HachiSkillAction = (typeof HACHI_SKILL_ACTIONS)[number];
-export function isHachiSkillAction(v: unknown): v is HachiSkillAction {
-  return typeof v === "string" && (HACHI_SKILL_ACTIONS as readonly string[]).includes(v);
-}
-/** Hachi's own agent's alone: the Vault's, the artifacts' and (task #307) the skills'. */
+/** Hachi's own agent's alone: the Vault's and the artifacts'. (HAC-207 PR-7: the skills' propose_skill_edit, the old agent Worker's, is gone.) */
 export function isHachiOwnAction(v: unknown): boolean {
-  return isHachiOnlyAction(v) || isHachiArtifactAction(v) || isHachiSkillAction(v);
+  return isHachiOnlyAction(v) || isHachiArtifactAction(v);
 }
 
-/** Catalogue actions every allowed agent may call: everything except the owner-only ones and Hachi's own (the Vault's, the artifacts' and the skills'). */
+/** Catalogue actions every allowed agent may call: everything except the owner-only ones and Hachi's own (the Vault's and the artifacts'). */
 export const AGENT_CATALOGUE_ACTIONS = ACTION_NAMES.filter((n) => ACTIONS[n].humanOnly !== true && !isHachiOwnAction(n));
 
 export function isAgentActionName(v: unknown): v is AgentActionName {

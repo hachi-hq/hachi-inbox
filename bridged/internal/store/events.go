@@ -273,6 +273,29 @@ func (s *Store) RedactEvent(ctx context.Context, eventID string) error {
 	return nil
 }
 
+// HideEvent takes an event out of its room's timeline and search (hidden), and tells clients it is gone
+// (message.deleted): a copy of a message that turned out to be another event's (task #544). Hiding one already hidden
+// tells clients again.
+func (s *Store) HideEvent(ctx context.Context, eventID string) error {
+	s.writeMu.Lock()
+	e, err := s.GetEvent(ctx, eventID)
+	if err != nil {
+		s.writeMu.Unlock()
+		return err
+	}
+	_, err = s.db.ExecContext(ctx, `UPDATE events SET hidden = 1 WHERE rowid = ?`, e.RowID)
+	if err == nil {
+		_, err = s.db.ExecContext(ctx, `DELETE FROM messages_fts WHERE rowid = ?`, e.RowID)
+	}
+	s.writeMu.Unlock()
+	if err != nil {
+		return err
+	}
+	s.emit(Change{Kind: MessageDeleted, ChatID: e.RoomID, MessageIDs: []string{eventID}})
+	s.emit(Change{Kind: ChatUpserted, ChatID: e.RoomID})
+	return nil
+}
+
 // SetSendStatus records how a message sent through the API is doing.
 func (s *Store) SetSendStatus(ctx context.Context, eventID, status, reason, message string) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE events SET send_status = ?, send_reason = ?, send_message = ?, send_ms = ?

@@ -65,6 +65,9 @@ type TwitterClient struct {
 	xchatFailuresLoaded   bool
 
 	xchatGapCatchupPausedUntil atomic.Int64
+
+	// Hachi (task #544): request IDs of sends this run is still waiting on (unconfirmed_hachi.go).
+	sendsInFlight sync.Map
 }
 
 var _ bridgev2.NetworkAPI = (*TwitterClient)(nil)

@@ -364,11 +364,18 @@ func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 		},
 	}
 	txnID := networkid.TransactionID(messageID)
+	// Hachi (task #544): the request ID is saved against this event before X sees the send, and cleared once X
+	// confirms or refuses it. A send whose outcome is unknown stays pending until its echo (unconfirmed_hachi.go).
+	if err := tc.rememberSend(ctx, msg, messageID); err != nil {
+		return nil, err
+	}
+	defer func() { tc.settleSend(ctx, messageID, message, err) }()
 	if sendMode == messageSendREST {
 		resp, err := tc.sendDirectMessageREST(ctx, msg, conversationID, messageID, text, opts, dbMsg, txnID)
 		// Hachi (task #371): X refuses a REST reply to a 1:1 chat that is still an X Chat request (error 349).
 		// Accept the request over X Chat, then send once more: the send then goes over X Chat.
 		if err != nil && tc.acceptRequestAfterRefusedReply(ctx, msg, err) {
+			tc.forgetSend(ctx, messageID) // refused for certain; the new send has its own request ID
 			return tc.HandleMatrixMessage(context.WithValue(ctx, hachiRequestRetryKey{}, true), msg)
 		}
 		return resp, err
@@ -376,7 +383,7 @@ func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 
 	// The mutation response includes the real XChat sequence ID, so ignore the
 	// later remote echo instead of leaving the send pending.
-	msg.AddPendingToIgnore(txnID)
+	tc.ignoreEcho(msg, txnID)
 
 	var resp *response.SendMessageMutationResponse
 	if sendMode == messageSendXChatPlaintext {
@@ -385,15 +392,29 @@ func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 		resp, err = tc.client.SendEncryptedMessage(ctx, opts)
 	}
 	if err != nil {
-		msg.RemovePending(txnID)
+		if errors.Is(err, twittermeow.ErrSendOutcomeUnknown) {
+			return tc.awaitEcho(ctx, msg, dbMsg, txnID, err)
+		}
 		if sendMode == messageSendXChatEncrypted && errors.Is(err, crypto.ErrKeyNotFound) {
 			if msg.Content.MsgType == event.MsgFile || msg.Content.MsgType == event.CapMsgSticker {
+				tc.stopIgnoringEcho(msg, txnID)
 				return nil, fmt.Errorf("%w %s without an X Chat conversation token", bridgev2.ErrUnsupportedMessageType, msg.Content.MsgType)
 			}
 			zerolog.Ctx(ctx).Debug().
 				Str("conversation_id", conversationID).
 				Msg("Falling back to REST API for message send (key/token not found)")
-			return tc.sendDirectMessageREST(ctx, msg, conversationID, messageID, text, opts, dbMsg, txnID)
+			// Hachi (task #544): the echo stays ignored through the REST send, since X Chat catch-up can meet it too.
+			restResp, restErr := tc.sendDirectMessageREST(ctx, msg, conversationID, messageID, text, opts, dbMsg, txnID)
+			if restErr != nil && tc.stopIgnoringEcho(msg, txnID) {
+				return tc.awaitEcho(ctx, msg, dbMsg, txnID, restErr)
+			} else if restResp != nil && !restResp.Pending {
+				restResp.RemovePending = txnID
+			}
+			return restResp, restErr
+		}
+		// Hachi (task #544): an echo catch-up already met means X has the message despite the error.
+		if tc.stopIgnoringEcho(msg, txnID) {
+			return tc.awaitEcho(ctx, msg, dbMsg, txnID, err)
 		}
 		return nil, wrapTwitterMatrixError(err)
 	}
@@ -403,9 +424,9 @@ func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 		Any("response", resp).
 		Msg("XChat send message response")
 
+	// Hachi (task #544): X answered without a readable confirmation, so it may have the message: wait for its echo.
 	if resp == nil || resp.Data.XChatSendCreateMessageEvent.EncodedMessageEvent == "" {
-		msg.RemovePending(txnID)
-		return nil, bridgev2.WrapErrorInStatus(errors.New("XChat send message response did not include an encoded message event")).WithSendNotice(true).WithErrorAsMessage()
+		return tc.awaitEcho(ctx, msg, dbMsg, txnID, errors.New("XChat send message response did not include an encoded message event"))
 	}
 	evt, err := twittermeow.DecodeSendMessageMutationMessageEvent(resp.Data.XChatSendCreateMessageEvent.EncodedMessageEvent)
 	if err != nil {
@@ -414,17 +435,19 @@ func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 			Str("conversation_id", conversationID).
 			Str("message_id", messageID).
 			Msg("Failed to decode XChat send message response")
-		msg.RemovePending(txnID)
-		return nil, bridgev2.WrapErrorInStatus(fmt.Errorf("failed to decode XChat send message response: %w", err)).WithSendNotice(true).WithErrorAsMessage()
+		return tc.awaitEcho(ctx, msg, dbMsg, txnID, fmt.Errorf("failed to decode XChat send message response: %w", err))
 	} else if evt != nil && evt.SequenceId != nil && *evt.SequenceId != "" {
+		// Hachi (task #544): an answer about another message is no confirmation of this one.
+		if field := tc.xchatSendMismatch(evt, conversationID, messageID); field != "" {
+			return tc.awaitEcho(ctx, msg, dbMsg, txnID, fmt.Errorf("XChat send message response has another message's %s", field))
+		}
 		zerolog.Ctx(ctx).Debug().
 			Str("conversation_id", conversationID).
 			Str("message_id", messageID).
 			Msg("Decoded XChat send message event")
 		dbMsg.ID = MakeMessageID(*evt.SequenceId)
 	} else {
-		msg.RemovePending(txnID)
-		return nil, bridgev2.WrapErrorInStatus(errors.New("XChat send message response did not include a message ID")).WithSendNotice(true).WithErrorAsMessage()
+		return tc.awaitEcho(ctx, msg, dbMsg, txnID, errors.New("XChat send message response did not include a message ID"))
 	}
 
 	return &bridgev2.MatrixMessageResponse{
@@ -489,7 +512,7 @@ func (tc *TwitterClient) sendDirectMessageREST(
 	text string,
 	opts twittermeow.SendEncryptedMessageOpts,
 	dbMsg *database.Message,
-	_ networkid.TransactionID,
+	txnID networkid.TransactionID,
 ) (*bridgev2.MatrixMessageResponse, error) {
 	conversationID = ConvertConversationIDToRESTAPI(conversationID)
 	log := zerolog.Ctx(ctx)
@@ -563,19 +586,38 @@ func (tc *TwitterClient) sendDirectMessageREST(
 	}
 
 	resp, err := tc.client.SendDirectMessage(ctx, pl)
-	if err != nil {
+	if errors.Is(err, twittermeow.ErrSendOutcomeUnknown) {
+		// Hachi (task #544): X may have the message; never send it again, wait for its echo.
+		return tc.awaitEcho(ctx, msg, dbMsg, txnID, err)
+	} else if err != nil {
 		return nil, wrapTwitterMatrixError(err)
 	}
 
 	// Extract the message ID from the response
+	confirmed := false
 	if resp != nil && len(resp.Entries) > 0 {
 		for _, entry := range resp.Entries {
 			parsed := entry.ParseWithErrorLog(log)
-			if msgEvt, ok := parsed.(*types.Message); ok && msgEvt.ConversationID == conversationID {
+			// Hachi (task #544): only the send itself confirms it (not another sender's message or another request).
+			msgEvt, ok := parsed.(*types.Message)
+			if !ok {
+				continue
+			}
+			if tc.confirmedSendIdentity(msgEvt, conversationID, messageID) {
 				dbMsg.ID = MakeMessageID(msgEvt.ID)
+				confirmed = true
 				break
 			}
+			if msgEvt.RequestID == "" && msgEvt.ConversationID == conversationID &&
+				MakeUserLoginID(msgEvt.MessageData.SenderID) == tc.userLogin.ID {
+				log.Warn().Str("message_id", msgEvt.ID).Str("request_id", messageID).
+					Msg("X's send response has an own message without a request ID, waiting for the echo")
+			}
 		}
+	}
+	if !confirmed {
+		// Hachi (task #544): a 2xx answer without the message is no confirmation; its echo still identifies it.
+		return tc.awaitEcho(ctx, msg, dbMsg, txnID, errors.New("X's send response did not include the message"))
 	}
 
 	return &bridgev2.MatrixMessageResponse{

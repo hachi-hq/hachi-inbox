@@ -44,8 +44,9 @@ import { HACHI_CHAT_PARTS_MAX, HACHI_CHAT_WRITING_MAX, hachiChatAt, hachiChatReq
 import { hachiDaemonLiveFields, hachiDaemonLoginLiveFields, hachiStepLiveFields, hachiTurnLiveFields } from "./hachi-hub.ts";
 import { approvalView, canonicalOrigin } from "./agent.ts";
 import { accountEmail, accountUserID, userFlags } from "./account.ts";
+import { teamRole } from "./team.ts";
 import { deviceKind } from "./pairing.ts";
-import { HACHI_BROWSER_LIVE_ORIGIN, HACHI_SCREEN_STREAM_ORIGIN, INSTAGRAM_EMBED_ORIGIN, X_EMBED_ORIGIN } from "./textutil.ts";
+import { HACHI_BROWSER_LIVE_ORIGIN, INSTAGRAM_EMBED_ORIGIN, X_EMBED_ORIGIN } from "./textutil.ts";
 import { eventFrame } from "./frames.ts";
 import type { ActionName } from "./actions.ts";
 import {
@@ -58,7 +59,9 @@ import {
   MAX_APPROVAL_BATCH,
   MAX_DEVICE_NAME_LENGTH,
   MAX_FRAME_BYTES,
+  MAX_NAME_LENGTH,
   MAX_PENDING_APPROVALS_PER_ROOM,
+  ME_SPACES_MAX,
   X_POST_NAME_MAX,
   X_POST_TEXT_MAX,
 } from "./limits.ts";
@@ -133,6 +136,43 @@ export const ME_DEVICE_KIND_HEADER = "x-j-inbox-device-kind";
  * pages and iPhone builds from before parse both strictly.
  */
 export const PICTURE_AT_HEADER = "x-j-inbox-picture-at";
+
+// --- several spaces (task #542) ---
+// A person may be in several spaces (workspaces): their own (its id is theirs) and teams they joined. Each request works
+// in one of them, its ACTIVE space: the one the client names, or with none named the person's default one (their own
+// first: what every client from before gets, unchanged).
+/**
+ * The space an /api request works in (its id: /api/me's spaces[].id). Present means checked: a space the person is not
+ * in is refused (403 NOT_ALLOWED), never swapped for another; a value that is no id is BAD_PARAMS. Absent: the default.
+ */
+export const SPACE_HEADER = "x-hachi-workspace";
+/** The same for /live (a WebSocket cannot send a header): the query parameter `?w=<id>` on LIVE_PATH. */
+export const LIVE_SPACE_PARAM = "w";
+/**
+ * The same for a page the browser opens itself (no header goes with a navigation), the same letter: `?w=<id>` on the start
+ * of each sign-in that connects something (Gmail, Outlook, DocuSign, Google's tools, Raft, the spreadsheet pick page, an
+ * agent's consent and device pages). Checked as SPACE_HEADER (403 NOT_ALLOWED / 400 BAD_PARAMS); the sign-in keeps it in
+ * its own sealed state (never the way back's query) and the way back to the app's page says it again with `?w=`.
+ * Absent: the default space, as before.
+ */
+export const SPACE_PARAM = LIVE_SPACE_PARAM;
+/**
+ * GET /api/me with this header ("1") also says the person's spaces (meResponse.spaces) and the one this request works in
+ * (meResponse.activeSpace). Only to a client that asks: pages and iPhone builds from before parse /api/me strictly.
+ */
+export const ME_SPACES_HEADER = "x-hachi-spaces";
+/** A space as /api/me lists it. */
+export const meSpace = object({
+  id: accountUserID,
+  /** The team's name, else its Owner's name; null: neither. */
+  name: nullable(string({ min: 1, max: MAX_NAME_LENGTH })),
+  role: teamRole,
+  /** The person's own space: they are its Owner and its id is theirs. */
+  personal: boolean(),
+  /** A Guest's end (it may be past: the space then refuses them); null for the Owner and a Member. */
+  endsAt: nullable(isoDateTime()),
+});
+export type MeSpace = Infer<typeof meSpace>;
 /** The most an uploaded picture may weigh (the page sends about a tenth of it). */
 export const PROFILE_PICTURE_MAX_BYTES = 512 * 1024;
 /** The side, in pixels, of the square the page makes of a picture before it uploads it. */
@@ -274,7 +314,7 @@ export const API_ROUTES = {
    * apiResponse(teamView). Web only; /api/me says nothing of it (older iPhone apps read it strictly).
    */
   team: { method: "GET", path: "/api/team" },
-  /** The Owner invites an address with no Hachi account. Body: teamInviteBody. Response: apiResponse(teamView). The email goes out now. */
+  /** The Owner invites an address (task #542: one with an account too, unless it is in this space already: CONFLICT). Body: teamInviteBody. Response: apiResponse(teamView). The email goes out now. */
   teamInvite: { method: "POST", path: "/api/team/invites" },
   /** The Owner sends an open invitation's email again; its days start again. Response: apiResponse(teamView). */
   teamInviteAgain: { method: "POST", path: "/api/team/invites/{id}/send" },
@@ -284,8 +324,24 @@ export const API_ROUTES = {
   teamRemove: { method: "POST", path: "/api/team/people/{id}/remove" },
   /** HACHI-USER-OPS #10: the Owner extends a Guest's access (ended or not): it ends `days` from now. Body: teamExtendBody. Response: apiResponse(teamView). */
   teamExtend: { method: "POST", path: "/api/team/people/{id}/extend" },
-  /** A Member or a Guest leaves: their own account is closed and they are signed out. Response: `{left: true}`. */
+  /**
+   * A Member or a Guest leaves the space the request works in. Response: `{left: true}`. Task:#542: an
+   * account that is in another space too (its own among them) keeps its account and those spaces, and stays signed in;
+   * one whose only space this was is closed, as before (the page signs out).
+   */
   teamLeave: { method: "POST", path: "/api/team/leave" },
+  /**
+   * Task:#542: the signed-in account takes an invitation to its own address. Body: teamJoinBody {token}.
+   * Response: apiResponse(teamJoinResponse) {space, role}. No such open invitation (ended, taken, taken back, teams off):
+   * NOT_FOUND; one for another address: NOT_ALLOWED; already in that space: CONFLICT; no place left: CONFLICT; too many
+   * tries: RATE_LIMITED.
+   */
+  teamJoin: { method: "POST", path: "/api/team/join" },
+  /**
+   * Task:#542: an account that is only in others' spaces (it joined a team by invitation) makes its own
+   * space, as a new account gets (the default plan). No body. Response: apiResponse(meSpace). It has one already: CONFLICT.
+   */
+  spacePersonal: { method: "POST", path: "/api/spaces/personal" },
   /**
    * Task #343: the signed-in person deletes their own account (Settings, under Sign out). Body: deleteAccountBody.
    * Response: deleteAccountResponse. An Owner with Members: CONFLICT (remove them first). Web pages, the iPhone app's among them.
@@ -726,9 +782,9 @@ const PAGE_FRAME_SRC_RE = /^https?:\/\/\*\.[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d{1,5
 
 /**
  * WEB_HTML_HEADERS for the app's pages: frames only from Instagram's embeds and X's, nothing else of ours or anyone's
- * (since 2026-11-12 an email is drawn in the page itself); and, besides our own address, two connections: ElevenLabs'
- * speech-to-text (task #296: the Hachi chat's voice input, VOICE_ORIGIN, with a single-use token of ours) and the stream of
- * Hachi's computer's screen (task #97: drawn in the page, web/src/screen/viewer.ts; before, InstaBox's viewer in a frame).
+ * (since 2026-11-12 an email is drawn in the page itself); and, besides our own address, one connection: ElevenLabs'
+ * speech-to-text (task #296: the Hachi chat's voice input, VOICE_ORIGIN, with a single-use token of ours). HAC-207 PR-7:
+ * the stream of Hachi's computer's screen (task #97) is gone with that computer.
  * The end-to-end run (e2e/flow/browser_flow.py) checks that the policy ends with this whole connect-src, in this order.
  * Task #305: `pageFrameSrc` (artifactPageFrameSrc, e.g. "https://*.hachiusercontent.com"), given only while Pages are
  * on, also lets the artifact pane frame the Pages' sandbox. It goes last in frame-src, before connect-src, which stays
@@ -742,7 +798,7 @@ export function appHtmlHeaders(o: { pageFrameSrc?: string; frameAncestor?: strin
   const page = o.pageFrameSrc ? ` ${o.pageFrameSrc}` : "";
   const base = o.frameAncestor ? WEB_HTML_HEADERS["Content-Security-Policy"].replace("frame-ancestors 'none'", `frame-ancestors ${o.frameAncestor}`) : WEB_HTML_HEADERS["Content-Security-Policy"];
   const { "X-Frame-Options": xfo, ...rest } = WEB_HTML_HEADERS;
-  return { ...rest, ...(o.frameAncestor ? {} : { "X-Frame-Options": xfo }), "Content-Security-Policy": `${base}; frame-src ${INSTAGRAM_EMBED_ORIGIN}/ ${X_EMBED_ORIGIN}/embed/ ${HACHI_BROWSER_LIVE_ORIGIN}/${page}; connect-src 'self' ${VOICE_ORIGIN} ${HACHI_SCREEN_STREAM_ORIGIN}/v1/machines/` };
+  return { ...rest, ...(o.frameAncestor ? {} : { "X-Frame-Options": xfo }), "Content-Security-Policy": `${base}; frame-src ${INSTAGRAM_EMBED_ORIGIN}/ ${X_EMBED_ORIGIN}/embed/ ${HACHI_BROWSER_LIVE_ORIGIN}/${page}; connect-src 'self' ${VOICE_ORIGIN}` };
 }
 
 
@@ -892,6 +948,10 @@ export const meResponse = object({
   hachiAgent: optional(boolean()),
   /** Each active draft request's metadata (added 2026-11-03), from the cloud alone: what a chat's first frame needs of them, with the account confirmed and nothing read from the computer. Absent: a cloud that does not say yet; list_drafts then has the first word. */
   drafts: optional(array(draftMeta, { max: MAX_ACTIVE_DRAFTS })),
+  /** Task:#542, only with ME_SPACES_HEADER: the person's spaces, their default one first. */
+  spaces: optional(array(meSpace, { min: 1, max: ME_SPACES_MAX })),
+  /** Task:#542, only with ME_SPACES_HEADER: the space this request worked in (SPACE_HEADER, or the default). */
+  activeSpace: optional(accountUserID),
 });
 
 export const deviceView = object({

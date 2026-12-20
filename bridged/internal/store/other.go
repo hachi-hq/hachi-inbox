@@ -304,7 +304,8 @@ func (s *Store) outbox(ctx context.Context, where string, args ...any) (*OutboxE
 }
 
 // SetOutbox moves a send to another state. Only pending sends move (a late status after a
-// restart's UNKNOWN_OUTCOME must not resurrect it). Reports whether it moved.
+// restart's UNKNOWN_OUTCOME must not resurrect it). Reports whether it moved. A send's outcome goes through
+// SettleOutbox, which moves its message with it.
 func (s *Store) SetOutbox(ctx context.Context, eventID, state, reason, message string) (bool, error) {
 	res, err := s.db.ExecContext(ctx, `UPDATE outbox SET state = ?, reason = ?, message = ?, updated_ms = ? WHERE event_id = ? AND state = ?`,
 		state, reason, message, s.nowMS(), eventID, OutboxPending)
@@ -315,9 +316,66 @@ func (s *Store) SetOutbox(ctx context.Context, eventID, state, reason, message s
 	return n > 0, nil
 }
 
+// settleHook runs inside SettleOutbox's transaction, between its two writes (tests only).
+var settleHook func(eventID, state string)
+
+// SettleOutbox finishes a send: its outbox entry moves to state and its message's send status to sendStatus, in one
+// transaction under the write lock, so two outcomes racing (an X send's echo timeout and its late confirmation, task
+// #544) can never leave the outbox and the visible message disagreeing. Only a pending entry moves, or, when
+// unknownReason is set, one that failed with that reason (a send whose outcome was unknown, now confirmed). Reports
+// whether it moved.
+func (s *Store) SettleOutbox(ctx context.Context, eventID, state, reason, message, sendStatus, unknownReason string) (bool, error) {
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback()
+	now := s.nowMS()
+	res, err := tx.ExecContext(ctx, `UPDATE outbox SET state = ?, reason = ?, message = ?, updated_ms = ?
+		WHERE event_id = ? AND (state = ? OR (? <> '' AND state = ? AND reason = ?))`,
+		state, reason, message, now, eventID, OutboxPending, unknownReason, OutboxFailed, unknownReason)
+	if err != nil {
+		return false, err
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return false, nil
+	}
+	if settleHook != nil {
+		settleHook(eventID, state)
+	}
+	res, err = tx.ExecContext(ctx, `UPDATE events SET send_status = ?, send_reason = ?, send_message = ?, send_ms = ?
+		WHERE event_id = ? AND (send_status IS NOT ? OR send_reason IS NOT ?)`, sendStatus, reason, message, now, eventID, sendStatus, reason)
+	if err != nil {
+		return false, err
+	}
+	changed, _ := res.RowsAffected()
+	var room string
+	if changed > 0 {
+		_ = tx.QueryRowContext(ctx, `SELECT room_id FROM events WHERE event_id = ?`, eventID).Scan(&room)
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	if changed > 0 {
+		s.emit(Change{Kind: MessageUpserted, ChatID: room, MessageIDs: []string{eventID}})
+	}
+	return true, nil
+}
+
 // PendingOutbox lists sends still waiting for the network.
 func (s *Store) PendingOutbox(ctx context.Context) ([]OutboxEntry, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT event_id, room_id, idem_key, state, reason, message FROM outbox WHERE state = ?`, OutboxPending)
+	return s.outboxList(ctx, `WHERE state = ?`, OutboxPending)
+}
+
+// FailedOutbox lists failed sends with this reason.
+func (s *Store) FailedOutbox(ctx context.Context, reason string) ([]OutboxEntry, error) {
+	return s.outboxList(ctx, `WHERE state = ? AND reason = ?`, OutboxFailed, reason)
+}
+
+func (s *Store) outboxList(ctx context.Context, where string, args ...any) ([]OutboxEntry, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT event_id, room_id, idem_key, state, reason, message FROM outbox `+where, args...)
 	if err != nil {
 		return nil, err
 	}

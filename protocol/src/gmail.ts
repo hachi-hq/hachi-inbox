@@ -177,7 +177,8 @@ export const GMAIL_ADDED_QUERY = "added=gmail";
  * looks, and adds it again if it is not there).
  */
 /** `plan` (task #105): the account's plan connects no more chat apps (email included; no plan has a limit since 2026-12-01). */
-export const GMAIL_CONNECT_ERRORS = ["offline", "update", "refused", "denied", "scope", "state", "google", "rate_limited", "unavailable", "unconfirmed", "plan", "unreachable"] as const;
+/** `other_space` (task #542): the account is connected in another of the person's spaces already (one space each). */
+export const GMAIL_CONNECT_ERRORS = ["offline", "update", "refused", "denied", "scope", "state", "google", "rate_limited", "unavailable", "unconfirmed", "plan", "unreachable", "other_space"] as const;
 export type GmailConnectError = (typeof GMAIL_CONNECT_ERRORS)[number];
 
 /** The connector polls Gmail history this often per account. */

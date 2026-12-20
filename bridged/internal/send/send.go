@@ -2,7 +2,8 @@
 // as PENDING and to the outbox, hands it to bridgev2 as a Matrix event from Me, and the network's
 // MessageStatus moves it to SUCCESS or a failure. An Idempotency-Key header makes a retried POST
 // answer the first send. Nothing is re-sent after a restart: a send still pending then is marked
-// failed with UNKNOWN_OUTCOME (it may or may not have reached the network).
+// failed with UNKNOWN_OUTCOME (it may or may not have reached the network). On a network whose
+// connector confirms such a send later by its own echo (X, task #544), that confirmation moves it to SUCCESS.
 package send
 
 import (
@@ -31,12 +32,17 @@ const (
 	StatusFailPermanent = "FAIL_PERMANENT"
 )
 
-// ReasonUnknownOutcome marks a send interrupted by a restart.
+// ReasonUnknownOutcome marks a send whose outcome is unknown: interrupted by a restart, or (X) never confirmed by
+// the network in time. It is never resent by itself. On X a later confirmation moves it to sent (task #544).
 const ReasonUnknownOutcome = "UNKNOWN_OUTCOME"
 
 type Sender struct {
 	Store *store.Store
 	Log   zerolog.Logger
+	// Confirmed (task #544, set by the app; X only) reports whether a network has proof it took a send: for X, its
+	// message saved for the send's event, which happens only once X confirmed that exact send. Recover settles such a
+	// send as sent instead of failing it.
+	Confirmed func(ctx context.Context, eventID string) bool
 	// Wait for in-flight queue calls on shutdown.
 	inflight chan struct{}
 }
@@ -151,14 +157,15 @@ func (s *Sender) Queue(b *bridges.Bridge, evt *event.Event, outboxID string) {
 	}()
 }
 
+// fail finishes a pending send as failed (the outbox and the visible message together).
 func (s *Sender) fail(ctx context.Context, eventID, status, reason, msg string) {
-	if moved, _ := s.Store.SetOutbox(ctx, eventID, store.OutboxFailed, reason, msg); moved {
-		_ = s.Store.SetSendStatus(ctx, eventID, status, reason, msg)
+	if _, err := s.Store.SettleOutbox(ctx, eventID, store.OutboxFailed, reason, msg, status, ""); err != nil {
+		s.Log.Err(err).Str("event_id", eventID).Msg("Failed to record a failed send")
 	}
 }
 
-// OnStatus applies the network's MessageStatus to a send.
-func (s *Sender) OnStatus(ctx context.Context, st *bridgev2.MessageStatus, info *bridgev2.MessageStatusEventInfo) {
+// OnStatus applies the network's MessageStatus to a send. b is the bridge that sent it (nil: none in particular).
+func (s *Sender) OnStatus(ctx context.Context, b *bridges.Bridge, st *bridgev2.MessageStatus, info *bridgev2.MessageStatusEventInfo) {
 	eventID := string(info.SourceEventID)
 	if _, err := s.Store.OutboxByEvent(ctx, eventID); err != nil {
 		if st.Status != event.MessageStatusSuccess && st.Status != event.MessageStatusPending {
@@ -170,10 +177,26 @@ func (s *Sender) OnStatus(ctx context.Context, st *bridgev2.MessageStatus, info 
 	if msg == "" && st.InternalError != nil {
 		msg = st.InternalError.Error()
 	}
+	// Task #544 (X only): the connector stopped waiting for X's echo of a send X did not confirm. The message may
+	// have gone through, so it is an unknown outcome, never resent by itself; the echo, if it comes, still marks it
+	// sent (the success below).
+	confirmsLate := b != nil && b.Net.ConfirmsUnknownSends
+	if confirmsLate && st.Status != event.MessageStatusSuccess && st.Status != event.MessageStatusPending && st.Status != "" &&
+		st.ErrorReason == event.MessageStatusTooOld && !st.IsCertain {
+		s.fail(ctx, eventID, StatusFailPermanent, ReasonUnknownOutcome, msg)
+		return
+	}
 	switch st.Status {
 	case event.MessageStatusSuccess:
-		if moved, _ := s.Store.SetOutbox(ctx, eventID, store.OutboxSent, "", ""); moved {
-			_ = s.Store.SetSendStatus(ctx, eventID, StatusSuccess, "", "")
+		// On X a success can also confirm a send whose outcome was unknown (restart or echo timeout): the connector
+		// reports one only for X's own echo of that send, matched by its request ID. Elsewhere a late success
+		// after a restart does not resurrect the send.
+		unknown := ""
+		if confirmsLate {
+			unknown = ReasonUnknownOutcome
+		}
+		if _, err := s.Store.SettleOutbox(ctx, eventID, store.OutboxSent, "", "", StatusSuccess, unknown); err != nil {
+			s.Log.Err(err).Str("event_id", eventID).Msg("Failed to record a sent message")
 		}
 	case event.MessageStatusPending, "":
 	case event.MessageStatusRetriable:
@@ -183,17 +206,48 @@ func (s *Sender) OnStatus(ctx context.Context, st *bridgev2.MessageStatus, info 
 	}
 }
 
-// Recover fails every send left pending by a previous run (no automatic resend).
+// Recover fails every send left pending by a previous run (no automatic resend), and returns how many. A send the
+// network confirmed (Confirmed) is settled as sent instead: one whose status a stop or a failed write left pending, or
+// left UNKNOWN_OUTCOME (X's late confirmation of a send it timed out on). Refusals are never touched.
 func (s *Sender) Recover(ctx context.Context) (int, error) {
 	pending, err := s.Store.PendingOutbox(ctx)
 	if err != nil {
 		return 0, err
 	}
+	failed := 0
 	for _, o := range pending {
+		if s.settleConfirmed(ctx, o.EventID) {
+			continue
+		}
 		s.fail(ctx, o.EventID, StatusFailPermanent, ReasonUnknownOutcome,
 			"hachi-bridged restarted before the network confirmed this message; it may or may not have been delivered")
+		failed++
 	}
-	return len(pending), nil
+	if s.Confirmed == nil {
+		return failed, nil
+	}
+	unknown, err := s.Store.FailedOutbox(ctx, ReasonUnknownOutcome)
+	if err != nil {
+		return failed, err
+	}
+	for _, o := range unknown {
+		s.settleConfirmed(ctx, o.EventID)
+	}
+	return failed, nil
+}
+
+// settleConfirmed settles a pending or UNKNOWN_OUTCOME send the network confirmed (Confirmed) as sent, as a late success
+// does (OnStatus).
+func (s *Sender) settleConfirmed(ctx context.Context, eventID string) bool {
+	if s.Confirmed == nil || !s.Confirmed(ctx, eventID) {
+		return false
+	}
+	if _, err := s.Store.SettleOutbox(ctx, eventID, store.OutboxSent, "", "", StatusSuccess, ReasonUnknownOutcome); err != nil {
+		s.Log.Err(err).Str("event_id", eventID).Msg("Failed to record a sent message the network confirmed")
+		return false
+	}
+	s.Log.Info().Str("event_id", eventID).Msg("The network confirmed a send whose status was not saved: settled as sent")
+	return true
 }
 
 // Drain waits for in-flight queue calls (shutdown), at most d.

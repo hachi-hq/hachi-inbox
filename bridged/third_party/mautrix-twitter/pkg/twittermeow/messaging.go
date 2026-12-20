@@ -493,7 +493,7 @@ func (c *Client) SendUnencryptedMessage(ctx context.Context, opts SendEncryptedM
 	if err != nil {
 		return nil, err
 	}
-	return c.sendMessageMutation(ctx, pl)
+	return c.sendMessageMutation(ctx, pl, true)
 }
 
 // SendEncryptedEditOpts contains options for sending an encrypted message edit.
@@ -505,7 +505,10 @@ type SendEncryptedEditOpts struct {
 	Entities                []*payload.RichTextEntity
 }
 
-func (c *Client) sendMessageMutation(ctx context.Context, pl *payload.SendMessageMutationPayload) (*response.SendMessageMutationResponse, error) {
+// sendMessageMutation posts one XChat message event. messageSend (Hachi, task #544) marks a new message: it is never
+// retried, and an answer without a readable confirmation returns ErrSendOutcomeUnknown (X may already have it). A
+// message event in the answer confirms the send even if GraphQL errors come with it.
+func (c *Client) sendMessageMutation(ctx context.Context, pl *payload.SendMessageMutationPayload, messageSend bool) (*response.SendMessageMutationResponse, error) {
 	token, err := c.ensureConversationToken(ctx, pl.Variables.ConversationID)
 	if err != nil {
 		return nil, fmt.Errorf("get conversation token: %w", err)
@@ -530,31 +533,46 @@ func (c *Client) sendMessageMutation(ctx context.Context, pl *payload.SendMessag
 		Origin:         endpoints.BASE_URL,
 		ContentType:    types.ContentTypeJSON,
 		Body:           jsonBody,
+		MessageSend:    messageSend,
 	})
 	if err != nil {
 		return nil, err
 	}
+	unconfirmed := func(err error) error {
+		if messageSend {
+			return fmt.Errorf("%w: %w", ErrSendOutcomeUnknown, err)
+		}
+		return err
+	}
 
 	var resp response.SendMessageMutationResponse
 	if err := json.Unmarshal(respBody, &resp); err != nil {
-		return nil, err
+		return nil, unconfirmed(fmt.Errorf("unreadable send message mutation response: %w", err))
 	}
-	if len(resp.Errors) > 0 {
-		return nil, fmt.Errorf("send message mutation error: %s", resp.Errors[0].Message)
+	if len(resp.Errors) > 0 && (!messageSend || resp.Data.XChatSendCreateMessageEvent.EncodedMessageEvent == "") {
+		if !messageSend {
+			return nil, fmt.Errorf("send message mutation error: %s", resp.Errors[0].Message)
+		}
+		// A message send X clearly refused failed; any other error (a timeout, an internal error) may come after X
+		// took the message (send_errors_hachi.go).
+		if refusal, refused := sendMutationRefusal(respBody); refused {
+			return nil, fmt.Errorf("send message mutation error: %w", refusal)
+		}
+		return nil, unconfirmed(fmt.Errorf("send message mutation error: %s", resp.Errors[0].Message))
 	}
 	if resp.Data.XChatSendCreateMessageEvent.EncodedMessageEvent == "" {
-		return nil, fmt.Errorf("send message mutation returned no encoded message event")
+		return nil, unconfirmed(fmt.Errorf("send message mutation returned no encoded message event"))
 	}
 	evt, err := DecodeSendMessageMutationMessageEvent(resp.Data.XChatSendCreateMessageEvent.EncodedMessageEvent)
 	if err != nil {
-		return nil, fmt.Errorf("decode send message mutation response: %w", err)
+		return nil, unconfirmed(fmt.Errorf("decode send message mutation response: %w", err))
 	} else if evt.Detail != nil && evt.Detail.MessageFailureEvent != nil {
 		return nil, XChatSendFailure{Type: payload.FailureType(ptr.Val(evt.Detail.MessageFailureEvent.FailureType))}
 	}
 	return &resp, nil
 }
 
-func (c *Client) sendBuiltMessage(ctx context.Context, builder *crypto.MessageBuilder, conversationID, messageID string) (*response.SendMessageMutationResponse, error) {
+func (c *Client) sendBuiltMessage(ctx context.Context, builder *crypto.MessageBuilder, conversationID, messageID string, messageSend bool) (*response.SendMessageMutationResponse, error) {
 	for attempt := 0; ; attempt++ {
 		keyVersion := c.latestConversationKeyVersion(ctx, conversationID)
 		encodedMCE, encodedSig, err := builder.BuildForSend(ctx)
@@ -570,7 +588,7 @@ func (c *Client) sendBuiltMessage(ctx context.Context, builder *crypto.MessageBu
 			MessageID:                    messageID,
 			EncodedMessageCreateEvent:    encodedMCE,
 			EncodedMessageEventSignature: sigPtr,
-		}))
+		}), messageSend)
 		var failure XChatSendFailure
 		if attempt > 0 || !errors.As(err, &failure) || failure.Type != payload.FailureTypeNonLatestCkeyVersion {
 			return resp, err
@@ -628,7 +646,7 @@ func (c *Client) SendXChatReaction(ctx context.Context, conversationID, targetMe
 		builder.SetReactionAdd(targetMessageSequenceID, emoji)
 	}
 
-	return c.sendBuiltMessage(ctx, builder, conversationID, messageID)
+	return c.sendBuiltMessage(ctx, builder, conversationID, messageID, false)
 }
 
 // SendEncryptedEdit sends a message edit via the XChat protocol.
@@ -651,7 +669,7 @@ func (c *Client) SendEncryptedEdit(ctx context.Context, opts SendEncryptedEditOp
 		SetConversationID(opts.ConversationID).
 		SetMessageEdit(opts.TargetMessageSequenceID, opts.UpdatedText, opts.Entities)
 
-	return c.sendBuiltMessage(ctx, builder, opts.ConversationID, messageID)
+	return c.sendBuiltMessage(ctx, builder, opts.ConversationID, messageID, false)
 }
 
 // SendEncryptedMessage sends an encrypted message via the XChat protocol.
@@ -682,7 +700,7 @@ func (c *Client) SendEncryptedMessage(ctx context.Context, opts SendEncryptedMes
 		builder.SetEntities(opts.Entities)
 	}
 
-	return c.sendBuiltMessage(ctx, builder, opts.ConversationID, messageID)
+	return c.sendBuiltMessage(ctx, builder, opts.ConversationID, messageID, true)
 }
 
 func (c *Client) getXChatInboxPage(ctx context.Context, url string, variables FormEncoder, opName, responseKey string) (*response.XChatInboxPage, error) {
@@ -1344,13 +1362,18 @@ func (c *Client) SendDirectMessage(ctx context.Context, pl *payload.SendDirectMe
 		Referer:        fmt.Sprintf("%s/%s", endpoints.BASE_MESSAGES_URL, pl.ConversationID),
 		Origin:         endpoints.BASE_URL,
 		ContentType:    types.ContentTypeJSON,
+		MessageSend:    true,
 	})
 	if err != nil {
 		return nil, err
 	}
 
 	data := response.TwitterInboxData{}
-	return &data, json.Unmarshal(respBody, &data)
+	if err := json.Unmarshal(respBody, &data); err != nil {
+		// Hachi (task #544): X answered 2xx, so it may well have the message.
+		return nil, fmt.Errorf("%w: unreadable send response: %w", ErrSendOutcomeUnknown, err)
+	}
+	return &data, nil
 }
 
 func (c *Client) AddXChatPublicKey(ctx context.Context, vars *payload.AddXChatPublicKeyMutationVariables) (*response.AddXChatPublicKeyResponse, error) {

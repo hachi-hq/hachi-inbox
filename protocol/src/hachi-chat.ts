@@ -18,12 +18,6 @@ import {
   HACHI_CHAT_PARTS_MAX,
   HACHI_CHAT_SUMMARY_MAX,
   MAX_PUP_FILES,
-  PUP_CONFIG_FILE_TEXT_MAX,
-  PUP_CONFIG_PROMPT_MAX,
-  PUP_CONFIG_SKILLS_MAX,
-  PUP_CONFIG_SKILL_FILES_MAX,
-  PUP_CONFIG_TOOLS_MAX,
-  PUP_CONFIG_TOOL_TEXT_MAX,
   PUP_FILE_NAME_MAX_BYTES,
   PUP_FILE_PATH_MAX,
   PUP_FILE_PATH_PARTS_MAX,
@@ -41,7 +35,7 @@ import { mimeType } from "./model.ts";
 import { MAX_UPLOAD_BYTES, fileName, uploadID } from "./uploads.ts";
 import { AVATAR_CODE_MAX, avatarCode, isPupID, isSessionOwnerID, pupID, pupName, sessionOwnerID } from "./pup-ref.ts";
 import { pupTemplateRef } from "./pup-library.ts";
-import { DOCUSIGN_TURN_PREFIX, ROUTINE_TURN_PREFIX } from "./docusign.ts";
+import { DOCUSIGN_TURN_PREFIX, ROUTINE_TURN_PREFIX, SHEETS_TURN_PREFIX } from "./docusign.ts";
 
 /** The story chat of the turns (stories.ts requestStory.chatID): no chat of the inbox has this id. The word: shapes.ts. */
 export { HACHI_CHAT_STORY_CHAT } from "./shapes.ts";
@@ -248,7 +242,7 @@ export const CARD_ANSWER_PREFIX = 'Answer to "';
  * by how it starts. Any other such message is the workspace's Owner's: the cloud's answer says so (hachi-chat.ts view).
  * A page draws such a line, which names nobody, as a quiet note.
  */
-export const roomLineBefore = (text: string): boolean => [ROUTINE_TURN_PREFIX, DOCUSIGN_TURN_PREFIX, PUP_ASK_PREFIX, CARD_ANSWER_PREFIX].some((p) => text.startsWith(p));
+export const roomLineBefore = (text: string): boolean => [ROUTINE_TURN_PREFIX, DOCUSIGN_TURN_PREFIX, SHEETS_TURN_PREFIX, PUP_ASK_PREFIX, CARD_ANSWER_PREFIX].some((p) => text.startsWith(p));
 
 /**
  * The chat as the owner's page reads it: its messages, oldest first; the turn running now (its request id: its story
@@ -404,7 +398,7 @@ export function hachiChatSkillChange(told: string, now: string | undefined, name
 // Task #277: a pup's id, name and avatar moved to pup-ref.ts (a module that imports nothing of the protocol's but schema.ts),
 // so drafts.ts, stories.ts, asks.ts and mcp-agents.ts can name a pup (pupRef) without an import cycle through this file.
 // Re-exported here unchanged: every import from hachi-chat.ts keeps working.
-export { AVATAR_CODE_MAX, AVATAR_CODE_PATTERN, AVATAR_WORD_MAX, HACHI_OWN_SESSIONS, PUP_ID_PATTERN, PUP_ID_RESERVED, PUP_NAME_MAX, avatarCode, isPupID, isSessionOwnerID, pupID, pupName, pupRef, sessionOwnerID, type PupRef } from "./pup-ref.ts";
+export { AVATAR_CODE_MAX, AVATAR_CODE_PATTERN, AVATAR_WORD_MAX, HACHI_HATS, HACHI_OWN_SESSIONS, HACHI_PROPS, isKnownAvatar, PUP_ID_PATTERN, PUP_ID_RESERVED, PUP_NAME_MAX, avatarCode, isPupID, isSessionOwnerID, pupID, pupName, pupRef, sessionOwnerID, type PupRef } from "./pup-ref.ts";
 
 // HAC-102 (pups): more than one chat. Hachi Main is the chat above, addressed with no labels at all, exactly as before.
 // A pup is a named helper of the owner's (its id a slug the cloud makes from the owner's name for it); a pup has sessions,
@@ -422,8 +416,17 @@ export const HACHI_CHAT_WITH_LONG_DOC = `Optional (task #275): true, each messag
 export const HACHI_CHAT_WITH_BIG_FILES_DOC = `Optional (task #281): true, each message carries all its files (up to ${HACHI_CHAT_FILES_MAX}, each up to ${HACHI_CHAT_FILE_MAX_BYTES / (1024 * 1024)} MiB). Without it a message carries at most ${HACHI_CHAT_FILES_BEFORE_MAX} files of at most ${HACHI_CHAT_FILE_BEFORE_MAX_BYTES / (1024 * 1024)} MiB (what a message could carry before), the others named in its words, so a page or iPhone build that parses strictly against the old limits still reads the chat.`;
 /** A session's id, minted by the cloud (hcs_). The pattern: shapes.ts. */
 export { HACHI_SESSION_ID_PATTERN } from "./shapes.ts";
-/** Pups an owner may have, and sessions a pup may have (task #281, 2026-12-01: 500; it was 50). */
-export const MAX_PUPS = 20;
+/**
+ * Pups a workspace may have (:#27, 2026-12-19: 1000, "as many as they want"; it was 20, a guess of
+ * HAC-102's), and sessions a pup may have (task #281, 2026-12-01: 500; it was 50).
+ */
+export const MAX_PUPS = 1000;
+/**
+ *:#27: the pups a list held before. A page or iPhone build from before parses list_pups strictly against
+ * it and would refuse the whole list for one more, so only a client that asks (`allPups: true`) gets every pup; any other
+ * gets the oldest this many.
+ */
+export const MAX_PUPS_BEFORE = 20;
 export const MAX_HACHI_SESSIONS_PER_PUP = 500;
 /**
  * Task #281: the sessions a list held before. A page or iPhone build from before parses list_hachi_sessions and list_pups
@@ -444,6 +447,8 @@ export const HACHI_CHAT_WITH_LEAD_DOC = "Optional (HACHI-USER-OPS #20): true, an
 export const HACHI_CHAT_WITH_PARTS_DOC = "Optional (task #510): true, an answer of a turn on the company's machine carries each message the turn wrote with the time it began (`parts`), so the page draws each at its own time. Without it such an answer's `text` is all its parts, a blank line between two, with no `lead`, so a page or iPhone build that parses strictly and never heard of `parts` still reads the whole answer.";
 /** The chat actions' `withDuring` (HACHI-USER-OPS #20), in each one's paramDocs. */
 export const HACHI_CHAT_WITH_DURING_DOC = "Optional (HACHI-USER-OPS #20): true, a message a person wrote while a turn was at work says which turn (`during`: its request id), so every page draws it in the same place. Without it the answer is as before, so a page or iPhone build that parses strictly and never heard of it still reads it.";
+/** list_pups' `allPups` (:#27), in its paramDocs. */
+export const HACHI_PUPS_ALL_DOC = `Optional: true, every pup (up to ${MAX_PUPS}). Without it the oldest ${MAX_PUPS_BEFORE} (what a list held before), so a page or iPhone build that parses strictly against the old length still reads it.`;
 export const HACHI_SESSIONS_ALL_DOC = `Optional (task #281): true, every session of a pup (up to ${MAX_HACHI_SESSIONS_PER_PUP}). Without it a pup's newest ${MAX_HACHI_SESSIONS_BEFORE} sessions by their last activity (what a list held before), so a page or iPhone build that parses strictly against the old length still reads it.`;
 export const HACHI_SESSION_TITLE_MAX = 80;
 /** What the owner wrote for a pup to follow, at most: limits.ts. */
@@ -541,32 +546,6 @@ export type PupFile = Infer<typeof pupFile>;
 /** put_pup_file's answer: the saved file's size and hash (the next save's base). */
 export const pupFileSaved = object({ path: pupFilePath, size: pupFileBytes, hash: pupFileHash });
 export type PupFileSaved = Infer<typeof pupFileSaved>;
-
-// Pup Tests, task #11: what a pup really gets on a run, for the owner's read-only look (get_pup_config,
-// ops.hachi.im's Pup Tests tab). Made by the agent Worker from the run's own code (agent/src/pup-config.ts, which reads
-// its limits where this file does: limits.ts).
-
-/** The longest prompt, a tool's description, a skill file's text, and how many tools, skills and files of one skill: limits.ts. */
-export { PUP_CONFIG_FILE_TEXT_MAX, PUP_CONFIG_PROMPT_MAX, PUP_CONFIG_SKILLS_MAX, PUP_CONFIG_SKILL_FILES_MAX, PUP_CONFIG_TOOLS_MAX, PUP_CONFIG_TOOL_TEXT_MAX } from "./limits.ts";
-/** At most this many of the inbox's tools. */
-export const PUP_CONFIG_CLOUD_TOOLS_MAX = 256;
-/** A tool's name (the Worker's and the inbox's are snake_case). */
-const pupConfigToolName = string({ min: 1, max: 64, pattern: /^[a-z][a-z0-9_]*$/, format: "tool-name" });
-/**
- * get_pup_config's answer. `systemPrompt`: the whole system prompt of a chat turn of that pup, with its Memory as a turn
- * starting now reads it. `instructions`: what the owner wrote for the pup (also inside the prompt), when there is some.
- * `skills`: the built-in skills (`on`: not turned off or deleted by the owner; a run lists those on and installed on its
- * computer), each file with its text. `tools`: the agent Worker's own tools that turn is offered, by name and description.
- * `cloudTools`: the names of the inbox's tools that turn sees over MCP.
- */
-export const pupConfig = object({
-  systemPrompt: text({ min: 1, max: PUP_CONFIG_PROMPT_MAX }),
-  instructions: optional(pupInstructions),
-  skills: array(object({ id: skillIDShape, name: string({ min: 1, max: 120 }), description: text({ max: 1024 }), on: boolean(), files: array(object({ path: string({ min: 1, max: 200 }), text: text({ max: PUP_CONFIG_FILE_TEXT_MAX }) }), { max: PUP_CONFIG_SKILL_FILES_MAX }) }), { max: PUP_CONFIG_SKILLS_MAX }),
-  tools: array(object({ name: pupConfigToolName, description: text({ max: PUP_CONFIG_TOOL_TEXT_MAX }) }), { max: PUP_CONFIG_TOOLS_MAX }),
-  cloudTools: array(pupConfigToolName, { max: PUP_CONFIG_CLOUD_TOOLS_MAX }),
-});
-export type PupConfig = Infer<typeof pupConfig>;
 
 /** Spread into the params of the chat's actions: which chat. Both absent: Main. */
 export const hachiChatAt = { pup: optional(sessionOwnerID), session: optional(hachiSessionID) };

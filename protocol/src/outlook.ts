@@ -20,6 +20,8 @@ export const MICROSOFT_SCOPE = ["openid", "profile", "offline_access", ...MICROS
 export const OUTLOOK_CONNECT_ERRORS = [
   "offline", "update", "refused", "denied", "scope", "state", "microsoft", "rate_limited", "unavailable", "temporary",
   "unconfirmed", "plan", "admin", "policy", "mailbox", "wrong_account", "limit",
+  // Task:#542: the mailbox is connected in another of the person's spaces already (one space each).
+  "other_space",
 ] as const;
 export type OutlookConnectError = (typeof OUTLOOK_CONNECT_ERRORS)[number];
 /** The connector's outlook_connect refusal (NOT_ALLOWED) for a mailbox past MAX_OUTLOOK_ACCOUNTS: the Worker answers "limit", not "policy". */

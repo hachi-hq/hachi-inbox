@@ -101,6 +101,8 @@ func (tc *TwitterClient) catchupXChatConversationGap(
 	state := stateValue.(*xchatGapCatchupState)
 	state.Lock()
 	defer state.Unlock()
+	// Hachi (task #544): this catch-up holds no portal lock (see backfillTransactionID).
+	ctx = outsidePortalLock(ctx)
 
 	log := zerolog.Ctx(ctx).With().
 		Str("component", "xchat_gap_catchup").

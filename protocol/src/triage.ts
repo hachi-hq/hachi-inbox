@@ -47,7 +47,8 @@
 // Dynamic delegation v2 (HAC-118, added 2026-12-03): the four kinds stop deciding who gets a message. One Jev call per new
 // message picks the helper row that gets it (triageHelper: You, Hachi, each pup, each external agent with a "what it does"
 // line, each category's helper) and answers noise yes/no, needs-a-reply yes/no, urgency and inject in the same call. The top
-// pick wins; Sensitivity (triageRouting.personal / .noise) moves the You margin and the noise bar. Overrides (an app, a
+// pick wins (no bar since:#28, 2026-12-20); Sensitivity (triageRouting.noise) moves the noise bar
+// (triageRouting.personal is kept so older apps still parse, and does nothing). Overrides (an app, a
 // person or group chat, an email sender -> a helper or Noise) win over sorting; the old pins are Overrides with the same ids.
 // New owner-only actions: get/set_triage_routing, list_triage_routes (triageRouteView = the v1 view + to/noise/reply),
 // list_triage_overrides, save_triage_override (Send to… with `now`), delete_triage_override, set_triage_noise (Not noise);
@@ -495,18 +496,8 @@ export function triageNoiseBar(sensitivity: TriageSensitivity, mailCategory?: st
   if (!mailCategory) return TRIAGE_NOISE_BAR[sensitivity];
   return (mailCategory === "promotions" ? TRIAGE_NOISE_BAR_PROMOTIONS : TRIAGE_NOISE_BAR_OTHER_TABS)[sensitivity];
 }
-/** You wins when p(You) - p(best helper) >= the margin. Normal 0 = the top pick (bench). */
-export const TRIAGE_PERSONAL_MARGIN: Record<TriageSensitivity, number> = { low: 0.2, normal: 0, high: -0.2 };
 /** Needs a reply when Jev's reply answer >= this (no setting). */
 export const TRIAGE_REPLY_BAR = 0.5;
-/**
- * Task #395: a row besides You (Hachi, a pup, a category) is picked only from this probability on (by the Personal setting:
- * higher keeps more with You); below it the message stays with You. v1 asked each category alone and caught it from 0.7
- * (TRIAGE_CATEGORY_THRESHOLD); v2's one choice with no bar handed the owner's friends' "sounds good!" and GitHub bots' notices
- * to a category's agent (the #395 bench of the owner's 773 chats: 22 notices handed over and 20 of the 55 messages that
- * needed the owner gone from For You; with the bar at Normal, 0 and 0).
- */
-export const TRIAGE_ROW_BAR: Record<TriageSensitivity, number> = { low: 0.5, normal: 0.7, high: 0.85 };
 
 /**
  * Legacy (HAC-118 rework, 2026-12-03): external agent rows at most, and the most a row's "what it does" line may be. Agents are
@@ -523,6 +514,7 @@ export type TriageAgentRow = Infer<typeof triageAgentRow>;
  */
 export const triageRouting = object({
   agents: array(triageAgentRow, { max: MAX_TRIAGE_AGENT_ROWS }),
+  /** Legacy (:#28, 2026-12-20): does nothing; the top pick always wins. Kept so older apps still parse. */
   personal: triageSensitivity,
   noise: triageSensitivity,
   /**
@@ -641,7 +633,7 @@ export function triageOverrideSaveProblem(p: TriageOverrideSave): string | null 
 export const TRIAGE_SEND_TO_WHY = ["suspicious", "too_long", "unchecked", "no_agent", "busy"] as const;
 export type TriageSendToWhy = (typeof TRIAGE_SEND_TO_WHY)[number];
 export const triageOverrideSaved = object({
-  /** Absent only with `only`. */
+  /** Absent only with `only`, and with Send to… Hachi (no Override kept: triageSendOnceID). */
   override: optional(triageOverride),
   /** The Override this one replaced (the same sender): what Send to…'s Undo puts back. */
   replaced: optional(triageOverride),
@@ -653,6 +645,17 @@ export const triageOverrideSaved = object({
 export type TriageOverrideSaved = Infer<typeof triageOverrideSaved>;
 /** Send to…'s Undo window (cloud): the Undo line's 5 s where the chat is (Store noticeMs) plus room for two round trips and the room's queue. */
 export const SEND_TO_DELAY_MS = 10_000;
+/**
+ * Send to… Hachi hands this chat's message to Hachi but keeps no Override (Hachi is never where Auto-sort sends a sender, so
+ * a kept one would only act as You). Its Undo is delete_triage_override with this id: one the page and the cloud both work
+ * out from the chat (SHA-256 of it, base64url, after a prefix no Override id has: those are 43 characters with none).
+ */
+export async function triageSendOnceID(chatID: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`send-once\u0000${chatID}`)));
+  let bin = "";
+  for (const b of digest) bin += String.fromCharCode(b);
+  return `once_${btoa(bin).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "")}`;
+}
 
 // ------------------------------------------------------------------ v2 phase 2 (HAC-118, chalk 2026-12-03): new people
 

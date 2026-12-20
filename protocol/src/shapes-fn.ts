@@ -11,7 +11,7 @@
 //    that the runner does not use, but it keeps every other kind of line. So a file the runner uses costs it only the
 //    functions it calls, and the runner's text does not change when a function is added here.
 import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, CARD_QUESTION_ID_MIN, COOKIE_HEADER_MAX, HACHI_CHAT_EPOCH_MAX, HACHI_CHAT_EPOCH_MIN, HACHI_CHAT_MESSAGE_ID_MAX, HACHI_CHAT_MESSAGE_ID_MIN, HACHI_DELIVERY_ID_MAX, HACHI_DELIVERY_ID_MIN, MAX_ID_LENGTH, QUESTION_ID_MAX, STEP_DETAIL_MAX } from "./limits.ts";
-import { AGENT_REQUEST_ID_RE, ANSWER_TAG_CLOSE_RE, ANSWER_TAG_OPEN_RE, ASK_ID_RE, HACHI_CHAT_EPOCH_RE, HACHI_CHAT_MESSAGE_ID_RE, HACHI_CHAT_REQUEST_ID_RE, HACHI_DELIVERY_ID_RE, HANDOFF_QUESTION_ID_RE, ID_CHARS_RE, LONE_SURROGATE_RE, PERSON_KEY_RE, PROXY_LOW_PERCENT, PROXY_POOL_LOW_SLOTS, PUP_FILES_HIDDEN_ANY, PUP_FILES_HIDDEN_ROOT, SIGN_IN_QUESTION_ID_RE, WWW_PREFIX_RE, X_DATA_RE, type HACHI_AGENT_LEVELS, type HACHI_MODELS } from "./shapes.ts";
+import { AGENT_REQUEST_ID_RE, ANSWER_TAG_CLOSE_RE, ANSWER_TAG_OPEN_RE, ASK_ID_RE, HACHI_CHAT_EPOCH_RE, HACHI_CHAT_MESSAGE_ID_RE, HACHI_CHAT_REQUEST_ID_RE, HACHI_DELIVERY_ID_RE, HANDOFF_QUESTION_ID_RE, ID_CHARS_RE, LONE_SURROGATE_RE, PERSON_KEY_RE, PROXY_LOW_PERCENT, PROXY_POOL_LOW_SLOTS, PUP_FILES_HIDDEN_ANY, PUP_FILES_HIDDEN_ROOT, SIGN_IN_QUESTION_ID_RE, WWW_PREFIX_RE, X_DATA_RE } from "./shapes.ts";
 
 // ---------- a pup's Files (hachi-chat.ts; the agent Worker's pup-files.ts) ----------
 
@@ -22,13 +22,6 @@ import { AGENT_REQUEST_ID_RE, ANSWER_TAG_CLOSE_RE, ANSWER_TAG_OPEN_RE, ASK_ID_RE
  */
 export function isPupFileHidden(name: string, root: boolean): boolean {
   return name.startsWith(".") || (PUP_FILES_HIDDEN_ANY as readonly string[]).includes(name) || (root && (PUP_FILES_HIDDEN_ROOT as readonly string[]).includes(name));
-}
-
-// ---------- the model (mcp-agents.ts; the agent Worker's models.ts) ----------
-
-/** Task #283: the model an older level means: low -> Claude Haiku 5.5; medium, high -> GPT-6.2 Sol. */
-export function hachiModelOfLevel(level: (typeof HACHI_AGENT_LEVELS)[number]): (typeof HACHI_MODELS)[number] {
-  return level === "low" ? "claude-haiku-5-5" : "gpt-6.2-sol";
 }
 
 // ---------- a person's key (the cloud's hachi-people.ts; the agent Worker's labels.ts) ----------

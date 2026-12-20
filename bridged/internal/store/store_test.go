@@ -272,6 +272,48 @@ func TestListRoomsPinnedPaging(t *testing.T) {
 	}
 }
 
+// Task #544: a hidden copy leaves the timeline, search and the chat's preview, and clients are told it is gone.
+func TestHideEvent(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	room(t, s, "!a", "l1", "A", true)
+	msg(t, s, "!a", "$1", 1000, "first", false)
+	msg(t, s, "!a", "$2", 2000, "sample reply", true)
+	var mu sync.Mutex
+	var got []Change
+	s.SetNotifier(func(c Change) { mu.Lock(); got = append(got, c); mu.Unlock() })
+	if err := s.HideEvent(ctx, "$2"); err != nil {
+		t.Fatal(err)
+	}
+	if e, err := s.GetEvent(ctx, "$2"); err != nil || !e.Hidden || e.Deleted {
+		t.Fatalf("hidden event: %+v %v", e, err)
+	}
+	evs, _, err := s.ListEvents(ctx, "!a", nil, false, 10, false)
+	if err != nil || len(evs) != 1 || evs[0].ID != "$1" {
+		t.Fatalf("timeline: %v %v", evs, err)
+	}
+	if hits, _, err := s.SearchEvents(ctx, SearchQuery{Query: "sample"}); err != nil || len(hits) != 0 {
+		t.Fatalf("search finds the hidden event: %v %v", hits, err)
+	}
+	if last, err := s.LastEvent(ctx, "!a"); err != nil || last.ID != "$1" {
+		t.Fatalf("chat preview: %+v %v", last, err)
+	}
+	mu.Lock()
+	var deleted []string
+	for _, c := range got {
+		if c.Kind == MessageDeleted && c.ChatID == "!a" {
+			deleted = append(deleted, c.MessageIDs...)
+		}
+	}
+	mu.Unlock()
+	if len(deleted) != 1 || deleted[0] != "$2" {
+		t.Fatalf("message.deleted: %v (%+v)", deleted, got)
+	}
+	if err := s.HideEvent(ctx, "$nope"); !errors.Is(err, ErrNotFound) {
+		t.Fatalf("unknown event: %v", err)
+	}
+}
+
 func TestSearchEvents(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
@@ -426,5 +468,73 @@ func TestCollectUnsignedRefs(t *testing.T) {
 	}
 	if n, err = s.CollectUnsignedRefs(ctx); err != nil || n != 0 {
 		t.Fatalf("second run: %d %v", n, err)
+	}
+}
+
+// Task #544: a send's outcome moves its outbox entry and its visible message together. An X echo timeout that has
+// already marked the outbox failed cannot overwrite the message after the echo's confirmation: the confirmation
+// waits for the timeout's transaction, then moves both to sent.
+func TestSettleOutboxIsAtomic(t *testing.T) {
+	s := open(t)
+	ctx := context.Background()
+	if _, err := s.CreateRoom(ctx, Room{ID: "!r", BridgeID: "local-twitter"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.AddOutbox(ctx, OutboxEntry{EventID: "$1", RoomID: "!r"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.InsertEvent(ctx, &Event{ID: "$1", RoomID: "!r", Sender: "@me:hachi.local", TSMS: 1, Type: "TEXT", IsSender: true, SendStatus: "PENDING"}); err != nil {
+		t.Fatal(err)
+	}
+	paused, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	settleHook = func(eventID, state string) {
+		if eventID == "$1" && state == OutboxFailed {
+			once.Do(func() {
+				close(paused)
+				<-release
+			})
+		}
+	}
+	t.Cleanup(func() { settleHook = nil })
+	timedOut := make(chan bool)
+	go func() {
+		moved, _ := s.SettleOutbox(ctx, "$1", OutboxFailed, "UNKNOWN_OUTCOME", "timeout", "FAIL_PERMANENT", "")
+		timedOut <- moved
+	}()
+	<-paused // the timeout has moved the outbox, not yet the message
+	confirmed := make(chan bool)
+	go func() {
+		moved, _ := s.SettleOutbox(ctx, "$1", OutboxSent, "", "", "SUCCESS", "UNKNOWN_OUTCOME")
+		confirmed <- moved
+	}()
+	select {
+	case <-confirmed:
+		t.Fatal("the confirmation ran inside the timeout's update")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(release)
+	if !<-timedOut || !<-confirmed {
+		t.Fatal("both outcomes should apply, in turn")
+	}
+	o, _ := s.OutboxByEvent(ctx, "$1")
+	e, _ := s.GetEvent(ctx, "$1")
+	if o.State != OutboxSent || e.SendStatus != "SUCCESS" || e.SendReason != "" {
+		t.Fatalf("outbox %s, message %s %s", o.State, e.SendStatus, e.SendReason)
+	}
+	// The other order: a timeout after the confirmation changes neither record.
+	if moved, _ := s.SettleOutbox(ctx, "$1", OutboxFailed, "UNKNOWN_OUTCOME", "timeout", "FAIL_PERMANENT", ""); moved {
+		t.Fatal("a stale timeout moved a sent message")
+	}
+	if e, _ = s.GetEvent(ctx, "$1"); e.SendStatus != "SUCCESS" {
+		t.Fatalf("stale timeout overwrote the message: %s", e.SendStatus)
+	}
+	// Without the unknown reason (any network but X), a failed send stays failed.
+	if err := s.AddOutbox(ctx, OutboxEntry{EventID: "$2", RoomID: "!r"}); err != nil {
+		t.Fatal(err)
+	}
+	_, _ = s.SettleOutbox(ctx, "$2", OutboxFailed, "UNKNOWN_OUTCOME", "restart", "FAIL_PERMANENT", "")
+	if moved, _ := s.SettleOutbox(ctx, "$2", OutboxSent, "", "", "SUCCESS", ""); moved {
+		t.Fatal("a late success resurrected a send without the X rule")
 	}
 }

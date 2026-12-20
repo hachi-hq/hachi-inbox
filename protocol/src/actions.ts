@@ -35,9 +35,11 @@ import {
   MAX_CURSOR_LENGTH,
   MAX_FILTER_IDS,
   MAX_PAGE_LIMIT,
+  READ_CHAT_MAX_LIMIT,
   MAX_WALK_PAGE_LIMIT,
   MAX_QUERY_LENGTH,
   MAX_REACTION_KEY_LENGTH,
+  MAX_REACTIONS_PER_MESSAGE,
   MAX_SEARCH_LIMIT,
   MAX_TITLE_LENGTH,
   MAX_SEND_TEXT_LENGTH,
@@ -58,7 +60,7 @@ import {
 } from "./model.ts";
 import { errorBody, type ErrorCode } from "./error-schema.ts";
 import { planKeepParams, planLimitsView } from "./plans.ts";
-import { HACHI_CHAT_AT_DOCS, HACHI_CHAT_FILES_MAX, HACHI_CHAT_WITH_WHO_DOC, HACHI_CHAT_WITH_DURING_DOC, HACHI_CHAT_WITH_LEAD_DOC, HACHI_CHAT_WITH_PARTS_DOC, HACHI_CHAT_WITH_WHY_DOC, HACHI_CHAT_FILE_MAX_BYTES, HACHI_CHAT_IMAGE_SIDE_MAX, HACHI_CHAT_WITH_BIG_FILES_DOC, HACHI_CHAT_WITH_DIMS_DOC, HACHI_CHAT_WITH_PEOPLE_DOC, HACHI_CHAT_WITH_FILES_DOC, HACHI_CHAT_WITH_LONG_DOC, HACHI_SESSIONS_ALL_DOC, MAX_HACHI_SESSIONS_PER_PUP, MAX_PUPS, hachiChatAt, hachiChatPerson, hachiChatRequestID, hachiChatFileDims, hachiChatTextOrNone, hachiChatView, hachiPupView, hachiSessionID, hachiSessionTitle, hachiSessionView, pupFile, pupFilePath, pupFileSaved, pupFilesList, pupConfig, pupID, sessionOwnerID, MAX_PUP_FILE_BYTES, PUP_FILE_CHUNK_BYTES, pupInstructions, pupName, avatarCode, avatarCodeOrNone } from "./hachi-chat.ts";
+import { HACHI_CHAT_AT_DOCS, HACHI_CHAT_FILES_MAX, HACHI_CHAT_WITH_WHO_DOC, HACHI_CHAT_WITH_DURING_DOC, HACHI_CHAT_WITH_LEAD_DOC, HACHI_CHAT_WITH_PARTS_DOC, HACHI_CHAT_WITH_WHY_DOC, HACHI_CHAT_FILE_MAX_BYTES, HACHI_CHAT_IMAGE_SIDE_MAX, HACHI_CHAT_WITH_BIG_FILES_DOC, HACHI_CHAT_WITH_DIMS_DOC, HACHI_CHAT_WITH_PEOPLE_DOC, HACHI_CHAT_WITH_FILES_DOC, HACHI_CHAT_WITH_LONG_DOC, HACHI_SESSIONS_ALL_DOC, HACHI_PUPS_ALL_DOC, MAX_HACHI_SESSIONS_PER_PUP, MAX_PUPS, hachiChatAt, hachiChatPerson, hachiChatFileDims, hachiChatTextOrNone, hachiChatView, hachiPupView, hachiSessionID, hachiSessionTitle, hachiSessionView, pupFile, pupFilePath, pupFileSaved, pupFilesList, pupID, sessionOwnerID, MAX_PUP_FILE_BYTES, PUP_FILE_CHUNK_BYTES, pupInstructions, pupName, avatarCode, avatarCodeOrNone } from "./hachi-chat.ts";
 import { microsoftGuid, outlookAccount, outlookDraftMessageID, outlookGrant, outlookKey, parseOutlookAccountID, parseOutlookChatID } from "./outlook.ts";
 import { oauthToken } from "./gmail.ts";
 import { MAIL_FOLDERS, MAIL_LABELS, MAIL_LABEL_OPS, mailInboxSettings, mailInboxShown } from "./mail.ts";
@@ -90,11 +92,11 @@ import { ARTIFACT_BASE_DOCS, ARTIFACT_FORMS_GET_DOCS, ARTIFACT_FORM_DOCS, ARTIFA
 import { MAX_HACHI_CONTEXT, listHachiContextResult } from "./hachi-context.ts";
 import { aiConsentSet, aiConsentView } from "./ai-consent.ts";
 import { HUB_MEMORY_FILE_MAX, hachiMemoryFile, hubFileHash } from "./hachi-hub.ts";
-import { ASK_FILES_MAX, QUESTION_PARTS_MAX, SKILL_EDIT_CHOICES, answerPartText, answerText, docusignDraftView, memoryAskID, questionChoice, questionID, requestStory, handoffQuestionID, isHandoffQuestion, signInQuestionID, storyRequestID } from "./stories.ts";
+import { ASK_FILES_MAX, QUESTION_PARTS_MAX, answerPartText, answerText, docusignDraftView, questionChoice, questionID, requestStory, handoffQuestionID, isHandoffQuestion, storyRequestID } from "./stories.ts";
 import { chatLastAgent, taskReportID } from "./asks.ts";
 import { MAX_STORED_UPLOADS, MAX_UPLOAD_BYTES, MAX_UPLOAD_CHUNKS, fileName, uploadApprovalID, uploadChunkData, uploadID, uploadInfo, uploadOwner } from "./uploads.ts";
 import { syncPullParams, syncPullResult } from "./sync.ts";
-import { HACHI_AGENT_LEVELS, HACHI_MODELS, HACHI_MEMORY_ENTRY_SECTIONS, HACHI_MEMORY_NOTES, hachiMemoryOwn, HACHI_SCREEN_OPS, HACHI_SIGN_IN_OPS, hachiScreenLink, hachiSignInValues, hachiSignInView, signInStep, MAX_HACHI_MEMORY_KEY, MAX_HACHI_MEMORY_TEXT, agentTest, hachiAgentState, hachiDreams, hachiMemory, hachiUsage, timeZoneName, isMcpAgentID, mcpAgentID, mcpAgentName, mcpAgentView, mcpAgentsResult, manusApiKey, webhookKey } from "./mcp-agents.ts";
+import { hachiMemoryOwn, HACHI_SCREEN_OPS, hachiScreenLink, agentTest, hachiAgentState, hachiUsage, timeZoneName, isMcpAgentID, mcpAgentID, mcpAgentName, mcpAgentView, mcpAgentsResult, manusApiKey, webhookKey } from "./mcp-agents.ts";
 import { connectedByView } from "./connected-by.ts";
 import { hachiReminderID, hachiReminderLog, hachiReminderOwnerID, hachiReminders } from "./reminders.ts";
 import { CONFIRM_YES, isConfirmQuestion, toolID, toolsView } from "./tools.ts";
@@ -102,7 +104,7 @@ import { sheetProposalID, sheetProposalView, sheetProposalsPage, sheetSourcesVie
 import { HANDOFF_CHOICES, HACHI_HANDOFF_OPS, hachiHandoffView, webAppConnectResult, webAppFinishResult, webAppID, webAppsView } from "./web-apps.ts";
 import { dsDraftID } from "./docusign.ts";
 import { anySkillID, skillID, skillsView } from "./skills.ts";
-import { SKILL_EDIT_CHANGES_MAX, SKILL_EDIT_TEXT_MAX, SKILL_FILES_MAX, customSkillFiles, customSkillID, skillEditChange, skillEditWhy, skillUploadFile } from "./custom-skills.ts";
+import { SKILL_FILES_MAX, customSkillFiles, customSkillID, skillUploadFile } from "./custom-skills.ts";
 import { boxSkillFolder, boxSkillPath, boxSkillSaved, boxSkillWhose, boxSkillsList } from "./box-skills.ts";
 import { CHAT_APP_KEYS, CHAT_APP_NAMES, SIGNIN_RESPONSE_MAX_HEADERS, SIGNIN_RESPONSE_PART_BASE64, chatApp, chatLoginFields, chatLoginSessionID, chatLoginState, connectableChatApp, loginFlowID, loginStepID, signinFields, signinHeader } from "./chat-login.ts";
 // Task #489: the limits its texts say. A description or a paramDoc that says a limit as a number reads the constant its
@@ -234,7 +236,7 @@ const idList = <T>(s: Schema<T>) => array(s, { min: 1, max: MAX_FILTER_IDS });
 const sendText = text({ min: 1, max: MAX_SEND_TEXT_LENGTH });
 const page = <T>(item: Schema<T>, max: number) => ({ items: array(item, { max }), hasMore: boolean(), nextCursor: nullable(pageCursor) });
 /** read_chat's answer (also search_messages' `thread`, task #508). */
-const readChatResult = object({ chat: chatSummary, ...page(messageItem, MAX_PAGE_LIMIT) });
+const readChatResult = object({ chat: chatSummary, ...page(messageItem, READ_CHAT_MAX_LIMIT) });
 /**
  * Task #508: one chat of read_chats' answer: read_chat's own answer for it (`ok: true`), or why it was not read (`ok: false`,
  * the error read_chat would have answered with). A chat that failed never fails the call.
@@ -394,6 +396,24 @@ const searchRecentMail = object({ chatID, subject: string({ min: 0, max: MAX_TIT
 /** search_messages' one-line words to an agent (task #290's note, task #508's next). */
 const searchLine = string({ min: 1, max: 300 });
 /**
+ *:#11: read_chat's answer as an agent gets it (agent-read.ts compactReadChat): a message without chatID, accountID,
+ * senderAvatarURL and sortKey, its reactions counted per reaction (ownReaction: the owner's own); a later page (a cursor was
+ * given) names its chat by chatID and accountID instead of `chat`.
+ */
+const { chatID: _mChat, accountID: _mAccount, senderAvatarURL: _mAvatar, sortKey: _mSort, reactions: _mReactions, ...agentMessageShape } = messageItem.shape;
+export const agentMessageItem = object({
+  ...agentMessageShape,
+  reactions: optional(record(string({ min: 1, max: MAX_REACTION_KEY_LENGTH }), integer({ min: 1, max: MAX_REACTIONS_PER_MESSAGE }), { max: MAX_REACTIONS_PER_MESSAGE })),
+  ownReaction: optional(string({ min: 1, max: MAX_REACTION_KEY_LENGTH })),
+});
+const agentPage = { items: array(agentMessageItem, { max: READ_CHAT_MAX_LIMIT }), hasMore: boolean(), nextCursor: nullable(pageCursor) };
+export const agentReadChatResult = object({ chat: optional(chatSummary), chatID: optional(chatID), accountID: optional(accountID), ...agentPage });
+export const agentReadChatsResult = object({
+  notRead: optional(array(chatID, { min: 1, max: READ_CHATS_MAX })),
+  next: optional(searchLine),
+  chats: array(discriminated("ok", { true: object({ chatID, ok: literal(true), chat: chatSummary, ...agentPage }), false: object({ chatID, ok: literal(false), error: errorBody }) }), { max: READ_CHATS_MAX }),
+});
+/**
  * Task #508 (tools-3): an agent's search_messages with withThread whose top hit's chat is not in the answer: the search answer as
  * it is, with this as `next`, by why. A refusal (not allowed, not found, the per-minute limit) is said as it is, with no advice
  * to call read_chat, which would meet the same refusal; TOO_LARGE: the chat was read, and left out for the answer's size.
@@ -544,11 +564,11 @@ export const ACTIONS = {
 
   read_chat: define({
     description: "Read one chat: its details and messages in time order (oldest first). Use nextCursor to page further back in history. To read several chats, use read_chats in one call instead.",
-    params: object({ chatID, cursor: optional(pageCursor), limit: optional(limit(MAX_PAGE_LIMIT)) }),
+    params: object({ chatID, cursor: optional(pageCursor), limit: optional(limit(READ_CHAT_MAX_LIMIT)) }),
     paramDocs: {
       chatID: "Chat ID from list_chats or unread_summary",
       cursor: "nextCursor from the previous call, to load older messages",
-      limit: `Messages per page, 1-${MAX_PAGE_LIMIT} (default ${READ_CHAT_DEFAULT_LIMIT}; ${BEEPER_MESSAGES_PAGE} or fewer is the quickest)`,
+      limit: `Messages per page, 1-${READ_CHAT_MAX_LIMIT} (default ${READ_CHAT_DEFAULT_LIMIT}; ${BEEPER_MESSAGES_PAGE} or fewer is the quickest)`,
     },
     defaults: { limit: READ_CHAT_DEFAULT_LIMIT },
     result: readChatResult,
@@ -1369,7 +1389,7 @@ export const ACTIONS = {
   remove_mcp_agent: define({
     needs: "own",
     why: "outside",
-    description: "Disconnect an agent connected over MCP: its sign-in ends at once, it leaves the allowed list, and its wake-up and test are forgotten. Owner only.",
+    description: "Disconnect an agent connected over MCP: its sign-in ends at once, it leaves the allowed list, and its wake-up and test are forgotten. Not Hachi's own agent (always on; NOT_ALLOWED). Owner only.",
     params: object({ agentID: mcpAgentID }),
     paramDocs: { agentID: "The connected agent's id (mcp:...)" },
     defaults: {},
@@ -1435,60 +1455,25 @@ export const ACTIONS = {
     needs: (p) => (p.enabled === false ? "own" : null),
     why: "irreversible",
     description:
-      "Turn Hachi's own agent on or off (task #56): for an owner with no personal agent. On: an agent named Hachi joins the owner's agents (provider hachi), allowed in Settings > Agents and woken by Hachi itself; it drafts replies, answers the owner and takes on tasks like any connected agent, and nothing is sent without the owner's approval. Off: it leaves, its sign-in ends, and its memory is deleted. Model (task #283): picks its model. Owner only.",
-    // Task #283: model replaces level; level stays for old clients (low = Haiku, medium/high = Sol). The answer carries model
-    // and models only when the request sent model or models: true (old clients parse it with the old, strict schema).
-    params: object({ enabled: optional(boolean()), model: optional(enumOf(HACHI_MODELS)), level: optional(enumOf(HACHI_AGENT_LEVELS)), models: optional(literal(true)) }),
+      "Turn Hachi's own agent on or off (task #56): for an owner with no personal agent. On: an agent named Hachi joins the owner's agents (provider hachi), allowed in Settings > Agents and woken by Hachi itself; it drafts replies, answers the owner and takes on tasks like any connected agent, and nothing is sent without the owner's approval. Off: refused (NOT_ALLOWED): Hachi is always on where the plan has it, and leaves only with the plan or the account. Owner only.",
+    // HAC-207 PR-7: Hachi's turns run on the company's machine, which has its own model: there is no pick any more. An
+    // older page or app may still send model, level or models (task #283); they are accepted and ignored (the schemas are
+    // strict, so they stay here, loosely typed, rather than being refused as unknown fields).
+    params: object({ enabled: optional(boolean()), model: optional(string({ min: 1, max: 64 })), level: optional(string({ min: 1, max: 16 })), models: optional(boolean()) }),
     paramDocs: {
-      enabled: "true to turn Hachi's agent on, false to turn it off (absent: unchanged)",
-      model: "Which model it runs on: gpt-6.2-sol (default), claude-haiku-5-5, gemini-4-neon (Enterprise only) (absent: unchanged)",
-      level: "Older form of model: low = claude-haiku-5-5, medium or high = gpt-6.2-sol",
-      models: "true: the answer also says model and models",
+      enabled: "true to turn Hachi's agent on (absent: unchanged); false is refused (always on)",
+      model: "Ignored (an older page's or app's model pick)",
+      level: "Ignored (an older page's or app's model pick)",
+      models: "Ignored (an older page or app asked for the model list)",
     },
     defaults: {},
     result: hachiAgentState,
-    check: (p) => (p.level !== undefined && p.model !== undefined ? "send model or level, not both" : null),
     write: true,
     needsApprovalForAgents: false,
     humanOnly: true,
     cloud: true,
     streamed: false,
     beeper: "none: the room and the agent store",
-  }),
-
-  get_hachi_memory: define({
-    description:
-      "What Hachi's own agent remembers about the owner (task #56), entry by entry: its sections (about, people, topics, style, instructions), each entry's short name, its text and when it was saved. Empty while Hachi's agent is off. Owner only. HAC-102: with own, one agent's own notes instead (section notes): Hachi Main's (main) or a pup's. HAC #363: main is the caller's own Hachi Main's notes (each person's Main is their own).",
-    params: object({ own: optional(hachiMemoryOwn) }),
-    paramDocs: { own: "Optional (HAC-102): main or a pup's id: that agent's own notes. Absent: the shared memory, as before." },
-    defaults: {},
-    result: hachiMemory,
-    write: false,
-    needsApprovalForAgents: false,
-    humanOnly: true,
-    cloud: true,
-    streamed: false,
-    beeper: "none: Hachi's agent",
-  }),
-
-  edit_hachi_memory: define({
-    // Forget everything (a wipe with no `own`) deletes the shared memory and every pup's notes, for the whole company.
-    needs: (p) => (p.wipe === true && p.own === undefined ? "own" : null),
-    why: "irreversible",
-    description:
-      "Change what Hachi's own agent remembers about the owner (task #56): with section, key and text, save that entry (the owner's own words; it replaces an entry of the same section and key); with section and key alone, delete it; with wipe, delete everything. Answers the memory as it is now. Owner only. HAC-102: with own, the same in that agent's own notes (section notes; wipe empties those alone). HAC #363: main is the caller's own Hachi Main's notes; a wipe of the shared memory spares every other person's Main's notes.",
-    params: object({ own: optional(hachiMemoryOwn), section: optional(enumOf(HACHI_MEMORY_ENTRY_SECTIONS)), key: optional(string({ min: 1, max: MAX_HACHI_MEMORY_KEY })), text: optional(string({ min: 1, max: MAX_HACHI_MEMORY_TEXT })), wipe: optional(boolean()) }),
-    paramDocs: { own: "Optional (HAC-102): main or a pup's id: that agent's own notes. Absent: the shared memory, as before.", section: "about, people, topics, style or instructions; with own, notes", key: "The entry's short name", text: "Its new text (absent: delete the entry)", wipe: "true: delete everything Hachi remembers (with own: that agent's notes alone)" },
-    // The notes section is an agent's own: only with own, and with own nothing else.
-    check: (p) => (p.section === undefined || (p.section === HACHI_MEMORY_NOTES) === (p.own !== undefined) ? null : p.own === undefined ? "notes needs own" : "with own, the section is notes"),
-    defaults: {},
-    result: hachiMemory,
-    write: true,
-    needsApprovalForAgents: false,
-    humanOnly: true,
-    cloud: true,
-    streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   get_memory_file: define({
@@ -1519,21 +1504,6 @@ export const ACTIONS = {
     cloud: true,
     streamed: false,
     beeper: "none: Hachi's machine (hub file_op)",
-  }),
-
-  get_hachi_dreams: define({
-    description:
-      "What Hachi's own agent changed in its memory in its nightly look back at what it did (task #130): the looks back kept (newest first: when, how many entries added, updated and removed, a one-line summary) and the latest one's changes, entry by entry (before and after). Empty while Hachi's agent is off. Owner only.",
-    params: object({}),
-    paramDocs: {},
-    defaults: {},
-    result: hachiDreams,
-    write: false,
-    needsApprovalForAgents: false,
-    humanOnly: true,
-    cloud: true,
-    streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   get_hachi_reminders: define({
@@ -1570,21 +1540,6 @@ export const ACTIONS = {
     paramDocs: { owner: "\"main\" (Hachi Main) or a pup's id" },
     defaults: {},
     result: hachiReminders,
-    write: true,
-    needsApprovalForAgents: false,
-    humanOnly: true,
-    cloud: true,
-    streamed: false,
-    beeper: "none: Hachi's agent",
-  }),
-
-  undo_hachi_dream: define({
-    description:
-      "Undo the latest nightly look back of Hachi's own agent (task #130): every memory entry it changed is put back as it was. Refused (undo.undone false, with why) once the memory changed since. Answers the looks back as they are then. Owner only.",
-    params: object({}),
-    paramDocs: {},
-    defaults: {},
-    result: hachiDreams,
     write: true,
     needsApprovalForAgents: false,
     humanOnly: true,
@@ -1713,8 +1668,8 @@ export const ACTIONS = {
 
   list_pups: define({
     description: "The owner's pups (HAC-102, hachi-chat.ts): their helpers, each with chats (sessions) of its own beside Hachi Main's, oldest first, each with what the owner wrote for it (instructions) when there is some, the avatar picked for it when there is one, and (task #471) the template it was made from. Task #471: `library`, the Pup library's shelf (pup-library.ts: each template's card in the page's language, what is inside it and its files), only to an Enterprise workspace whose company's machine runs Hachi and last said a version that installs templates; absent otherwise. Owner only.",
-    params: object({ sessions: optional(literal(true)), allSessions: optional(boolean()), withPeople: optional(boolean()), lang: optional(pupTemplateLang) }),
-    paramDocs: { lang: "The language the library's cards come in: en (the default) or zh.", sessions: "true: each pup comes with its sessions (as list_hachi_sessions gives them, newest first).", allSessions: `With sessions: true. ${HACHI_SESSIONS_ALL_DOC}`, withPeople: `With sessions: true. ${HACHI_CHAT_WITH_PEOPLE_DOC}` },
+    params: object({ sessions: optional(literal(true)), allSessions: optional(boolean()), allPups: optional(boolean()), withPeople: optional(boolean()), lang: optional(pupTemplateLang) }),
+    paramDocs: { allPups: HACHI_PUPS_ALL_DOC, lang: "The language the library's cards come in: en (the default) or zh.", sessions: "true: each pup comes with its sessions (as list_hachi_sessions gives them, newest first).", allSessions: `With sessions: true. ${HACHI_SESSIONS_ALL_DOC}`, withPeople: `With sessions: true. ${HACHI_CHAT_WITH_PEOPLE_DOC}` },
     defaults: {},
     result: object({ items: array(hachiPupView, { max: MAX_PUPS }), library: optional(array(pupLibraryCard, { max: PUP_LIBRARY_TEMPLATES_MAX })) }),
     write: false,
@@ -1727,8 +1682,8 @@ export const ACTIONS = {
 
   create_pup: define({
     description: `Make a pup (HAC-102): the cloud makes its id from the name (a slug) and keeps the name beside it, and what the owner wrote for it to follow (instructions). At most ${MAX_PUPS} pups. Task #471: where the company's machine runs Hachi, its folder there is made at once when the machine is connected (nothing waits for it). With template, the pup is made only once the machine has copied that template's files into its folder (the machine woken when it sleeps): any failure leaves no pup and says why. Owner only.`,
-    params: object({ name: pupName, instructions: optional(pupInstructions), avatar: optional(avatarCode), template: optional(pupTemplateID) }),
-    paramDocs: { template: "Optional (task #471, an Enterprise workspace whose company's machine runs Hachi): the Pup library's template it is made from (list_pups' library): the newest version on the shelf is copied into its folder, and the pup remembers which (hachiPupView template). NOT_FOUND: no such template on this workspace's shelf. NOT_SUPPORTED: no machine runs Hachi, or its hachi-daemon is too old. OFFLINE: the machine could not be reached or woken. TIMEOUT: it did not finish in time. CONFLICT: its folder holds something already. UPSTREAM_DOWN: the machine could not copy the files.", name: `What the owner calls it (1 to ${PUP_NAME_MAX} characters).`, instructions: "Optional: what this pup is for and how it works, in the owner's words (up to 20,000 characters). The pup reads it at the start of every session.", avatar: "Optional (task #238): its avatar, <hat>+<prop>, two words of a-z, 0-9 and -, either one empty (cap+pencil, beret+, +)." },
+    params: object({ name: pupName, instructions: optional(pupInstructions), avatar: optional(avatarCode), template: optional(pupTemplateID), card: optional(questionID) }),
+    paramDocs: { card: "Optional: the question id (qst_pd_) of the pup draft card Hachi made in the caller's own chat (draft_pup). In one step the pup is created and the card closes with the line Created pup \"<name>\" (Hachi takes it as the card's answer), and the story's pupDrafts entry gets the pup's id. CONFLICT: the card is not open (created already, answered, withdrawn or out of time: read the stories and pups again). NOT_FOUND: no such pup draft card in the caller's chat. BAD_PARAMS: with template.", template: "Optional (task #471, an Enterprise workspace whose company's machine runs Hachi): the Pup library's template it is made from (list_pups' library): the newest version on the shelf is copied into its folder, and the pup remembers which (hachiPupView template). NOT_FOUND: no such template on this workspace's shelf. NOT_SUPPORTED: no machine runs Hachi, or its hachi-daemon is too old. OFFLINE: the machine could not be reached or woken. TIMEOUT: it did not finish in time. CONFLICT: its folder holds something already. UPSTREAM_DOWN: the machine could not copy the files.", name: `What the owner calls it (1 to ${PUP_NAME_MAX} characters).`, instructions: "Optional: what this pup is for and how it works, in the owner's words (up to 20,000 characters). The pup reads it at the start of every session.", avatar: "Optional (task #238): its avatar, <hat>+<prop>, two words of a-z, 0-9 and -, either one empty (cap+pencil, beret+, +)." },
     defaults: {},
     result: hachiPupView,
     write: true,
@@ -1909,49 +1864,17 @@ export const ACTIONS = {
     beeper: "none: the company's machine",
   }),
 
-  get_pup_config: define({
-    description: "What a chat turn of one pup really gets (Pup Tests), read only, made by the same code a run uses: its whole system prompt (with its Memory as a turn starting now reads it, and the instructions the owner wrote for it), the built-in skills (each with its files, and whether it is on), Hachi's agent's own tools it is offered (name and description), and the names of Hachi's tools it sees over MCP. Nothing is run or woken. Owner only.",
-    params: object({ pup: pupID }),
-    paramDocs: { pup: "The pup's id (list_pups)." },
-    defaults: {},
-    result: pupConfig,
-    write: false,
-    needsApprovalForAgents: false,
-    humanOnly: true,
-    cloud: true,
-    streamed: false,
-    beeper: "none: Hachi's agent",
-  }),
-
   hachi_screen: define({
-    // Live control can send as the company. Signing out removes every shared website login.
-    needs: (p) => (p.op === "open" ? "send" : p.op === "signout" ? "own" : null),
+    // Signing out removes every shared website login.
+    needs: (p) => (p.op === "signout" ? "own" : null),
     why: "disconnect",
     description:
-      "Hachi's computer's screen (task #75), for the owner to sign in to sites in its browser themselves (Hachi then uses those sign-ins; the password never reaches us or Hachi): `open` wakes the computer, starts its desktop and answers a short-lived link to a viewer the page shows in a frame, with the owner's mouse and keyboard; `keep` says the viewer is still open, so the computer stays awake; `close` ends every link and lets the computer sleep; `signout` signs out of every site in its browser (the browser's profile is deleted: sign-ins, cookies, history; the rest of its disk stays). Opening needs send permission and is refused when Hachi is off or its month is used up. Only the Owner can sign out of all sites. `preview` (kept for pages from before) answers no link (HAC-207).",
+      "Sign out of every site in the cloud browser Hachi's web tools use (task #75's `signout`: its sign-ins, cookies and history are deleted). Only the Owner can. HAC-207 PR-7: Hachi's computer of before and its screen are gone, so the other ops (open, keep, close, preview) are older pages' and apps': open answers NOT_SUPPORTED, the others no link. The answer never has a link (url and expiresAt null).",
     params: object({ op: enumOf(HACHI_SCREEN_OPS) }),
-    paramDocs: { op: "open (a link to the screen), keep (the viewer is still open), close, or signout (every site in its browser)." },
+    paramDocs: { op: "signout (every site in the cloud browser). open, keep, close and preview are older pages' and apps' (open: NOT_SUPPORTED; the others: no link)." },
     defaults: {},
     result: hachiScreenLink,
     write: false,
-    needsApprovalForAgents: false,
-    humanOnly: true,
-    cloud: true,
-    streamed: false,
-    beeper: "none: Hachi's agent",
-  }),
-
-  hachi_sign_in: define({
-    // The same screen (`computer`) and typing into that browser (`fill`).
-    needs: (p) => (p.op === "computer" || p.op === "fill" ? "send" : null),
-    description:
-      "The sign-in card (task #80): Hachi's own agent asked the owner to sign in to a site (an open question whose id starts with qst_si_). `status` reads the card (Hachi's computer is made safe to type into first: preparing, then ready with the fields the site's page has); `fill` sends what the owner typed (values) to Hachi's computer, which types it into a fresh window of that site while Hachi is stopped there; Hachi never sees it and nothing keeps it; the site may then ask for a one-time code (state code: fill again with the code); `cancel` is Not now; `computer` answers a link to Hachi's screen on the sign-in window, to sign in there by hand; `done` says the owner finished there. When it ends, Hachi is woken with the outcome (signed in or not), never with anything typed. Owner only.",
-    params: object({ requestId: storyRequestID, questionId: signInQuestionID, op: enumOf(HACHI_SIGN_IN_OPS), values: optional(hachiSignInValues), step: optional(signInStep) }),
-    paramDocs: { requestId: "The request Hachi asked about (drq_..., dlg_... or hch_...)", questionId: "The sign-in question's id (qst_si_...)", op: "status, fill, cancel, computer or done", values: "fill only: what the owner typed (username, password, or a one-time code)", step: "fill only: the step the card showed (its view's step): typing meant for an older step is refused" },
-    defaults: {},
-    result: hachiSignInView,
-    check: (p) => (p.op === "fill" ? (p.values === undefined ? "fill needs values." : !p.step ? "fill needs the step the card showed." : null) : p.values !== undefined || p.step !== undefined ? "Only fill takes values and a step." : null),
-    write: true,
     needsApprovalForAgents: false,
     humanOnly: true,
     cloud: true,
@@ -2094,7 +2017,7 @@ export const ACTIONS = {
   answer_sheet_proposal: define({
     needs: "send",
     description:
-      "Google Sheets: a person's tap on a proposal. write true (Write to sheet): an update reads its cells again and writes only when they still hold the values it was made against (else it ends as changed); an append adds its rows after the tab's last row; then written, or failed with Google's error. write false (Skip): skipped. Answers the proposal after it. CONFLICT when it is no longer open (the answer says its state); RATE_LIMITED when today's Google Sheets budget is used (it stays open). Hachi is not woken. Owner and Members; a Guest is refused.",
+      "Google Sheets: a person's tap on a proposal. write true (Write to sheet): an update reads its cells again and writes only when they still hold the values it was made against (else it ends as changed); an append adds its rows after the tab's last row; then written, or failed with Google's error. write false (Skip): skipped. Answers the proposal after it. CONFLICT when it is no longer open (the answer says its state); RATE_LIMITED when today's Google Sheets budget is used (it stays open). Hachi is then told once, in the chat whose turn proposed it (task #489 D; a proposal of no Hachi chat turn tells nobody). Owner and Members; a Guest is refused.",
     params: object({ id: sheetProposalID, write: boolean() }),
     paramDocs: { id: "The proposal's id (list_sheet_proposals)", write: "true: Write to sheet; false: Skip" },
     defaults: {},
@@ -2421,7 +2344,8 @@ export const ACTIONS = {
     description:
       "The stories of the requests shown on chats (stories.ts): each one's progress notes in order, the agent's questions and the owner's answers, oldest first. A request with nothing said yet has none. Owner only. HAC #363: with chatID hachi:chat, the turns of the caller's own Hachi Main alone.",
     // Task #223 (Progress, production): `plan` asks for each story's `plan`; a page that does not ask (an older one, whose
-    // strict schema refuses a key it does not know) gets the stories without it. Task #272: `memory` the same way.
+    // strict schema refuses a key it does not know) gets the stories without it. Task #272's `memory` (the legacy memory's
+    // asks) is retired (HAC-207 PR-9): taken and dropped, as `library`; no story carries memory asks any more.
     // Task #276: `drafts` the same way.
     // Task #274: `parts` the same way: a question with parts and its answers; a page that does not ask reads one plain question.
     // Task #284: `docusign` the same way.
@@ -2432,11 +2356,12 @@ export const ACTIONS = {
     // Task:#11: `details` the same way: each step line's `detail`.
     // HACHI-USER-OPS #20: `steps` the same way: the steps of a turn on the company's machine.
     // Task:#8: `feedback` the same way: the feedback drafts a turn made (draft_feedback).
-    params: object({ chatID: optional(chatID), details: optional(literal(true)), steps: optional(literal(true)), plan: optional(literal(true)), memory: optional(literal(true)), drafts: optional(literal(true)), parts: optional(literal(true)), docusign: optional(literal(true)), times: optional(literal(true)), library: optional(literal(true)), skillEdits: optional(literal(true)), feedback: optional(literal(true)) }),
-    paramDocs: { chatID: "Only this chat's", details: "true: each line of a step Hachi's own agent took carries what it was about in a few words (detail: the site, the search words, the file), when it said", steps: "true: each story of a turn on the company's machine carries the steps it took (steps), when they were kept", plan: "true: each story carries the agent's checklist (plan), when it has one", memory: "true: each story carries what the agent asked to change in its memory (memory), when it asked", drafts: "true: each story of a turn of the owner's chat with Hachi carries the reply drafts that turn made (drafts: the draft's requestId, its chatID and its status now), when it made one", parts: "true: a question with several parts carries them (parts) and its answer carries one answer for each (answers); without it such a question reads as one plain question with a reply box", docusign: "true: each story of a turn of the owner's chat with Hachi carries the DocuSign drafts that turn made (docusign: the draft's id, title, how many documents, its signers as Hachi made them, and its status as the room keeps it now), when it made one", times: "true: each of a story's drafts and docusign also carries when the turn made it (at), so a page can show them in the order they were made; absent on one made before the room kept it", library: "Retired (the Library's card is gone): accepted and ignored", skillEdits: "true: each story carries the skill edits the turn proposed (skillEdits: the skill, exactly what would change, the agent's reason, and whether the owner applied it), when it proposed one", feedback: "true: each story carries the feedback drafts the turn made for the owner to send to Hachi's team (feedback: problem or idea, the draft; whether the owner sent it is its question's answer), when it made one" },
+    //:#27: `pupDrafts` the same way: the pups a turn of Hachi's drafted (draft_pup).
+    params: object({ chatID: optional(chatID), details: optional(literal(true)), steps: optional(literal(true)), plan: optional(literal(true)), memory: optional(literal(true)), drafts: optional(literal(true)), parts: optional(literal(true)), docusign: optional(literal(true)), times: optional(literal(true)), library: optional(literal(true)), skillEdits: optional(literal(true)), feedback: optional(literal(true)), pupDrafts: optional(literal(true)) }),
+    paramDocs: { chatID: "Only this chat's", details: "true: each line of a step Hachi's own agent took carries what it was about in a few words (detail: the site, the search words, the file), when it said", steps: "true: each story of a turn on the company's machine carries the steps it took (steps), when they were kept", plan: "true: each story carries the agent's checklist (plan), when it has one", memory: "Retired (HAC-207 PR-9: the legacy memory's asks are gone): accepted and ignored", drafts: "true: each story of a turn of the owner's chat with Hachi carries the reply drafts that turn made (drafts: the draft's requestId, its chatID and its status now), when it made one", parts: "true: a question with several parts carries them (parts) and its answer carries one answer for each (answers); without it such a question reads as one plain question with a reply box", docusign: "true: each story of a turn of the owner's chat with Hachi carries the DocuSign drafts that turn made (docusign: the draft's id, title, how many documents, its signers as Hachi made them, and its status as the room keeps it now), when it made one", times: "true: each of a story's drafts and docusign also carries when the turn made it (at), so a page can show them in the order they were made; absent on one made before the room kept it", library: "Retired (the Library's card is gone): accepted and ignored", skillEdits: "true: each story carries the skill edits the turn proposed (skillEdits: the skill, exactly what would change, the agent's reason, and whether the owner applied it), when it proposed one", feedback: "true: each story carries the feedback drafts the turn made for the owner to send to Hachi's team (feedback: problem or idea, the draft; whether the owner sent it is its question's answer), when it made one", pupDrafts: "true: each story carries the pups the turn drafted for the person to create from the card (pupDrafts: name, instructions, avatar; pup once created with create_pup {card}), when it drafted one" },
     defaults: {},
     result: object({ items: array(requestStory, { max: MAX_ACTIVE_DRAFTS + MAX_SHOWN_DELEGATIONS }) }),
-    retiredParams: ["library"],
+    retiredParams: ["library", "memory"],
     write: false,
     needsApprovalForAgents: false,
     humanOnly: true,
@@ -2502,21 +2427,6 @@ export const ACTIONS = {
     cloud: true,
     streamed: false,
     beeper: "none: the room marks the answer seen",
-  }),
-
-  answer_memory_ask: define({
-    description:
-      "Allow or refuse one change Hachi or a pup asked to make to its memory in a turn of the owner's chat with it (task #272; stories.ts memoryAsk, read with list_request_stories memory: true). allow true: the entry is saved (or removed) as the ask says, as the agent's own entry, and the ask is marked allowed; false: nothing is written and it is marked denied. Each ask is answered once. A write the memory refuses (a full section, an entry that is now the owner's own) is said in words and the ask stays pending. Answers the story as it is then (with its plan and memory). Owner only.",
-    params: object({ requestId: hachiChatRequestID, id: memoryAskID, allow: boolean() }),
-    paramDocs: { requestId: "The turn the ask came in (hch_...)", id: "The ask's id (mas_...)", allow: "true: make the change; false: do not" },
-    defaults: {},
-    result: requestStory,
-    write: true,
-    needsApprovalForAgents: false,
-    humanOnly: true,
-    cloud: true,
-    streamed: false,
-    beeper: "none: the room's story store and Hachi's agent",
   }),
 
   answer_agent: define({
@@ -2619,11 +2529,11 @@ export const ACTIONS = {
     beeper: "none (the cloud room's triage store)",
   }),
   set_triage_routing: define({
-    description: "Set the Personal and Noise sensitivity. agents is legacy and ignored (an external agent gets messages only as a category's helper: save_triage_category `to`). Owner only.",
+    description: "Set the Noise sensitivity (personal is legacy and does nothing). agents is legacy and ignored (an external agent gets messages only as a category's helper: save_triage_category `to`). Owner only.",
     params: triageRouting,
     paramDocs: {
       agents: "Legacy, ignored (send []): external agents are no longer rows of their own",
-      personal: "low, normal or high: how readily a message stays with the owner instead of a helper (normal: the top pick)",
+      personal: "Legacy, does nothing: the top pick always wins; send the value you read",
       noise: "low, normal or high: how readily a message is noise (high: more noise)",
       newPeople: "Legacy, ignored (task #26): was Let new people through; a stranger's message now goes to Hachi or a pup as a restricted hand-off, and never to an external agent",
     },
@@ -2671,7 +2581,7 @@ export const ACTIONS = {
       name: "With app only: the app's name as the owner sees it",
       chatID: "A chat: the Override is for its sender (a Gmail thread's newest inbound sender, matched only when DMARC passed), else the chat itself",
       expect: "With chatID: the {kind, match} the owner was shown; another sender found now is BAD_PARAMS and nothing changes",
-      now: "With chatID: this chat goes there now too; to a helper (hachi, pup, agent) it is also handed over after the Undo window. To you or noise only the chat's place changes: no hand-off, and the answer has no handed (default false)",
+      now: "With chatID: this chat goes there now too; to a helper (hachi, pup, agent) it is also handed over after the Undo window. To you or noise only the chat's place changes: no hand-off, and the answer has no handed (default false). To hachi no Override is kept (as only: Hachi is never where sorting sends a sender); its Undo is delete_triage_override with triageSendOnceID(chatID)",
       only: "With chatID and now: this chat only, no Override kept (a Gmail thread with no sender to match); needs a helper",
       keep: "With chatID, now and to you (the Auto-delegate? ✕): the chat moves to You and the Override is kept, but its own hand-off (a request or delegation open, a hand-off waiting) is left as it is",
       to: "Where it goes: {kind: you}, {kind: hachi}, {kind: pup, pup}, {kind: agent, agentID, channel?} or {kind: noise}",
@@ -3754,27 +3664,6 @@ export const ACTIONS = {
     beeper: "none (the cloud's artifacts)",
     check: (p) =>
       artifactRequestCheck(p.requestId) ?? (!p.files?.length && !p.remove?.length ? "Give files (new or changed ones) or remove (names to take out)." : artifactFilesCheck(p.files ?? [])),
-  }),
-  // --- Skills (task #307, protocol custom-skills.ts, stories.ts storySkillEdit) --- Hachi's own agent proposes an edit
-  // of a skill it can see; nothing changes until the owner approves it on a card in the chat.
-  propose_skill_edit: define({
-    description:
-      `Propose a change to a skill (in a turn of the owner's chat only). Editable: the owner's own skills (ids u-...). Hachi's built-in skills (the others: expense-report, meeting-notes, fill-form, invoice, find-time, ...) cannot be edited. Read the skill's files first (/data/hachi-skills/<id>/...). Each change is an exact text replacement in one file: \`from\` must appear in that file exactly once and becomes \`to\` (to may be empty); an empty \`from\` makes a new file \`path\` with \`to\` as its text. At most ${SKILL_EDIT_CHANGES_MAX} changes and ${SKILL_EDIT_TEXT_MAX} characters of from and to in all: propose a bigger change in parts. The result must still be a valid skill with the same name in SKILL.md's front matter (${SKILL_FILE_MAX / 1024} KiB a file, ${SKILL_MAX / 1024} KiB in all). Nothing changes now: the owner sees the change on a card ("${SKILL_EDIT_CHOICES[0]}" / "${SKILL_EDIT_CHOICES[1]}"), and you are woken with this request and their answer, so stop after this call. An applied change takes effect from your next wake (a new turn), not in this run. The answer: {questionId, state: "asked", next}.`,
-    params: object({ skill: customSkillID, changes: array(skillEditChange, { min: 1, max: SKILL_EDIT_CHANGES_MAX }), why: optional(skillEditWhy) }),
-    paramDocs: {
-      skill: "The skill's id, as your skill list names it (u-...)",
-      changes: "The changes, in order: each {path, from, to}. path: the file inside the skill (SKILL.md, or a/b.md); from: the exact text there now (empty: a new file); to: what it becomes",
-      why: "One line for the owner: why this change (optional)",
-    },
-    defaults: {},
-    result: object({ questionId: questionID, state: literal("asked"), next: string({ min: 1, max: 1000 }) }),
-    write: true,
-    needsApprovalForAgents: false,
-    cloud: true,
-    streamed: false,
-    rateLimitPerMinute: 10,
-    beeper: "none (the cloud's skills and the turn's story)",
-    check: (p) => (p.changes.reduce((n, c) => n + c.from.length + c.to.length, 0) > SKILL_EDIT_TEXT_MAX ? `At most ${SKILL_EDIT_TEXT_MAX} characters of from and to in all: propose a bigger change in parts.` : null),
   }),
   // --- Context (task #223, protocol hachi-context.ts) --- what Hachi's own agent read in the owner's chat with it.
   list_hachi_context: define({

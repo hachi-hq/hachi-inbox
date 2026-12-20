@@ -169,25 +169,6 @@ export function xPostID(url: string | undefined): string | null {
 }
 
 /**
- * Task #75: the third site a page of ours may frame (appHtmlHeaders' frame-src): InstaBox's viewer of Hachi's computer's
- * screen, where the owner signs in to sites in its browser themselves. Its links are `${origin}/desktop/<machine>#token=...`.
- */
-export const HACHI_SCREEN_ORIGIN = "https://dashboard.instabox.sh";
-/** Task #97: where the page itself reads Hachi's computer's screen from (InstaBox's VNC stream of a machine). */
-export const HACHI_SCREEN_STREAM_ORIGIN = "wss://api.instabox.sh";
-
-/** A link to Hachi's screen as the agent Worker made it, or null for anything else (never framed then). */
-export function hachiScreenURL(v: string): string | null {
-  let u: URL;
-  try {
-    u = new URL(v);
-  } catch {
-    return null;
-  }
-  return u.origin === HACHI_SCREEN_ORIGIN && /^\/desktop\/[A-Za-z0-9_-]{1,64}$/.test(u.pathname) && !u.search && !u.username && !u.password ? u.href : null;
-}
-
-/**
  * HAC-102 item 9: where Hachi's browser is in the cloud (Browser Use), the owner signs in to a site in its live view, framed
  * in the sign-in card's dialog (appHtmlHeaders' frame-src). Its links are `${origin}/#wss=<that browser's own address>` (before: `?wss=`).
  */
@@ -211,8 +192,6 @@ export function hachiBrowserLiveURL(v: string): string | null {
   if (u.origin !== HACHI_BROWSER_LIVE_ORIGIN || u.pathname !== "/" || u.username || u.password || keys.length !== 1 || keys[0] !== "wss") return null;
   return (to.protocol === "https:" || to.protocol === "wss:") && to.hostname.endsWith(".cdp.browser-use.com") && !to.username && !to.password ? u.href : null;
 }
-/** The sign-in card's viewer: Hachi's computer's screen, or its browser's live view. */
-export const hachiSignInViewerURL = (v: string): string | null => hachiScreenURL(v) ?? hachiBrowserLiveURL(v);
 
 /** The other site a page of ours may frame for X (appHtmlHeaders' frame-src): X's own embed of a post. */
 export const X_EMBED_ORIGIN = "https://platform.twitter.com";

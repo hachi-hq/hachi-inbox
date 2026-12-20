@@ -16,8 +16,19 @@ export { PUP_NAME_MAX } from "./limits.ts";
 /**
  * An avatar (task #238, 2026-11-29): the logo dog with a hat and a thing it holds, kept as two words, `<hat>+<prop>`,
  * either one empty ("cap+pencil", "beret+", "+coffee", "+": the dog as it is). The page draws it; the cloud keeps the two
- * words and knows no list of them (a word a page does not know is drawn as none), so a new hat needs no change here.
+ * words as they are (a word a page does not know is drawn as none).:#27: the words a page knows are
+ * HACHI_HATS and HACHI_PROPS here (the web's picker reads them), so the cloud checks a look Hachi drafts (draft_pup) against
+ * them; create_pup and update_pup still keep any well-formed word (a newer page's hat).
  */
+/** The hats and the props, in the order the picker offers them (the mock's selector's: web lib/hachi-avatar.ts). */
+export const HACHI_HATS = ["cap", "hardhat", "beret", "deerstalker", "tophat", "gradcap", "beanie", "cowboy", "chef", "crown", "safari", "headphones"] as const;
+export const HACHI_PROPS = ["pencil", "pen", "magnifier", "clipboard", "wrench", "key", "phone", "coffee", "book", "calculator", "envelope", "brush", "megaphone", "laptop", "calendar", "moneybag"] as const;
+/** A look of known words only: each side empty or one of HACHI_HATS / HACHI_PROPS (a well-formed code, "+" included). */
+export function isKnownAvatar(code: string): boolean {
+  if (!AVATAR_CODE_PATTERN.test(code)) return false;
+  const [hat, prop] = code.split("+") as [string, string];
+  return (hat === "" || (HACHI_HATS as readonly string[]).includes(hat)) && (prop === "" || (HACHI_PROPS as readonly string[]).includes(prop));
+}
 export const AVATAR_WORD_MAX = 24;
 export const AVATAR_CODE_MAX = AVATAR_WORD_MAX * 2 + 1;
 export const AVATAR_CODE_PATTERN = /^[a-z0-9-]{0,24}\+[a-z0-9-]{0,24}$/;

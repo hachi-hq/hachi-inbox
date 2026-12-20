@@ -17,14 +17,14 @@
 // The story is kept in the owner's room in the cloud, sealed (as approvals are), and goes with the request. It is read
 // with list_request_stories and told of with the /live message `story` (read it again): the request's own shapes
 // (draftMeta, delegationMeta) gain nothing, so pages and apps from before this still read them.
-import { array, boolean, enumOf, id, integer, isoDateTime, literal, nullable, object, optional, string, text, type Infer } from "./schema.ts";
-import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, CARD_QUESTION_ID_MIN, FEEDBACK_DRAFTS_MAX, FEEDBACK_MAX_MESSAGE_CHARS, PLAN_ITEMS_MAX, PLAN_ITEM_TEXT_MAX, QUESTION_ID_MAX, QUESTION_ID_MIN, STEP_DETAIL_MAX } from "./limits.ts";
-import { HACHI_MEMORY_NOTES, HACHI_MEMORY_SECTIONS, HACHI_MEMORY_TOOLS, HANDOFF_QUESTION_ID_RE, HANDOFF_QUESTION_PREFIX, PLAN_STATES, PUP_ID_PATTERN, QUESTION_ID_RE, SIGN_IN_QUESTION_ID_RE, SIGN_IN_QUESTION_PREFIX } from "./shapes.ts";
+import { array, boolean, enumOf, id, integer, isoDateTime, nullable, object, optional, string, text, type Infer } from "./schema.ts";
+import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, CARD_QUESTION_ID_MIN, FEEDBACK_DRAFTS_MAX, FEEDBACK_MAX_MESSAGE_CHARS, PLAN_ITEMS_MAX, PUP_DRAFTS_MAX, PUP_INSTRUCTIONS_MAX, PLAN_ITEM_TEXT_MAX, QUESTION_ID_MAX, QUESTION_ID_MIN, STEP_DETAIL_MAX } from "./limits.ts";
+import { HANDOFF_QUESTION_ID_RE, HANDOFF_QUESTION_PREFIX, PLAN_STATES, QUESTION_ID_RE, SIGN_IN_QUESTION_ID_RE, SIGN_IN_QUESTION_PREFIX } from "./shapes.ts";
 import { isAgentRequestID } from "./shapes-fn.ts";
 import { chatID } from "./model.ts";
 import { DELEGATION_WORK_STATES } from "./delegations.ts";
 import { RAFT_EVENT_SUMMARY_MAX, draftRequestID, ownerLabelForEvent } from "./drafts.ts";
-import { pupRef } from "./pup-ref.ts";
+import { avatarCode, pupID, pupName, pupRef } from "./pup-ref.ts";
 import { DS_MAX_DOCS, DS_STATUSES, dsDraftID } from "./docusign.ts";
 import { SKILL_EDIT_CHANGES_MAX, SKILL_NAME_MAX, skillEditChange, skillEditWhy } from "./custom-skills.ts";
 import { skillIDShape } from "./skills.ts";
@@ -199,44 +199,10 @@ export const storyPlan = object({ items: array(planItem, { min: 1, max: PLAN_ITE
 export type StoryPlan = Infer<typeof storyPlan>;
 
 /**
- * A change Hachi or a pup asks to make to its memory (task #272, 2026-12-01: "when it updates its memory it needs a
- * request, the user must explicitly allow it; a small card"). In a turn of the owner's chat with Hachi (a pup's session
- * too) the agent's remember and forget no longer write: each one becomes an ask on the turn's story, the page shows them as
- * one card under the answer (one row each), and nothing is written until the owner allows that row (answer_memory_ask).
- * What a turn would have saved without a word (what a compaction keeps, the look back after the answer) comes the same
- * way: nothing of a chat turn reaches memory unasked.
- *
- * `kind` and `section`, `key`: the entry (the sections of mcp-agents.ts HACHI_MEMORY_ENTRY_SECTIONS: both lists are made
- * from shapes.ts's shared sections and its notes section; a test holds the limits together). `text`: the exact words to
- * save (remember only). `before`: the entry's words when the
- * agent asked, when there was one (what an allow replaces or removes). `own`: with the section notes, whose notes ("main":
- * Hachi Main's, else the pup's id); absent: the memory every agent of the owner shares. `restarts`: allowing it takes
- * something back (an entry removed, a standing instruction replaced), so each chat that reads that memory starts again on
- * its next turn. `state`: pending until the owner answers; a row never answered goes with its story, unwritten.
+ * HAC-207 PR-9: task #272's memory asks (a change the agent Worker's remember / forget asked to make to the legacy memory,
+ * allowed or refused by the owner: answer_memory_ask) are gone with that memory. A story stored with them (`memory`) still
+ * reads: the cloud leaves them out of every story it sends, and no page draws them.
  */
-export const MEMORY_ASKS_MAX = 8;
-export const MEMORY_ASK_KEY_MAX = 80;
-export const MEMORY_ASK_TEXT_MAX = 500;
-/** The two kinds are the names of the agent Worker's two memory tools (shapes.ts HACHI_MEMORY_TOOLS). */
-export const MEMORY_ASK_KINDS = HACHI_MEMORY_TOOLS;
-export const MEMORY_ASK_SECTIONS = [...HACHI_MEMORY_SECTIONS, HACHI_MEMORY_NOTES] as const;
-export const MEMORY_ASK_STATES = ["pending", "allowed", "denied"] as const;
-export const memoryAskID = string({ min: 12, max: 40, pattern: /^mas_[a-f0-9]+$/, format: "memory-ask-id" });
-export const memoryAsk = object({
-  id: memoryAskID,
-  kind: enumOf(MEMORY_ASK_KINDS),
-  section: enumOf(MEMORY_ASK_SECTIONS),
-  key: string({ min: 1, max: MEMORY_ASK_KEY_MAX }),
-  text: optional(string({ min: 1, max: MEMORY_ASK_TEXT_MAX })),
-  before: optional(string({ min: 1, max: MEMORY_ASK_TEXT_MAX })),
-  own: optional(string({ min: 1, max: 32, pattern: PUP_ID_PATTERN, format: "hachi-memory-own" })),
-  restarts: optional(literal(true)),
-  state: enumOf(MEMORY_ASK_STATES),
-  at: isoDateTime(),
-});
-export type MemoryAsk = Infer<typeof memoryAsk>;
-/** What the agent's Worker tells the cloud of one ask (POST /internal/memory-ask): the cloud gives the id, the state and the time. */
-export type MemoryAskReport = Pick<MemoryAsk, "kind" | "section" | "key" | "text" | "before" | "restarts">;
 
 /**
  * A reply draft a turn of the owner's chat with Hachi made in a chat of the inbox (task #276, 2026-12-01: the draft
@@ -370,6 +336,45 @@ export const storyFeedbackDraft = object({
 export type StoryFeedbackDraft = Infer<typeof storyFeedbackDraft>;
 
 /**
+ *:#27 (2026-12-19): a new pup that Hachi drafted in chat (draft_pup, a hub turn's tool of Hachi's
+ * own, never a pup's), for the person to review and create. The turn asks a question as the feedback card does (its id
+ * PUP_DRAFT_QUESTION_PREFIX + 16 characters, its choices PUP_DRAFT_CHOICES, its words pupDraftQuestionText: an app from
+ * before shows a plain question with the two choices), and its story carries `pupDrafts` (only to a page that asks:
+ * list_request_stories {pupDrafts: true}), one entry for each draft, newest last:
+ * - `name`, `instructions` (absent: none), `avatar` (absent: the page picks one);
+ * - `pup`: the pup's id once it was created from this card (create_pup {card}), absent before.
+ * Only create_pup {card} creates it (the person's own call, from the web card): answering the first choice is refused
+ * and the card stays open (an app from before cannot create it); the second choice or the person's own words close it
+ * with a line in the chat, as for any card, and so does the creation (`Created pup "<name>"`): Hachi is told each time.
+ */
+export const PUP_DRAFT_QUESTION_PREFIX = "qst_pd_";
+export function isPupDraftQuestion(id: string | undefined | null): boolean {
+  return typeof id === "string" && id.startsWith(PUP_DRAFT_QUESTION_PREFIX) && id.length > PUP_DRAFT_QUESTION_PREFIX.length;
+}
+/**
+ * The question's two choices, in order: create it on the web (refused as an answer: only the web card's Create makes the
+ * pup), then Not now.
+ */
+export const PUP_DRAFT_CHOICES = ["Create it on the web", "Not now"] as const;
+/** The question's words (the cloud's, in English): what an app from before shows, and the agent's <open-cards> block. */
+export function pupDraftQuestionText(name: string): string {
+  return `New pup: ${name}`;
+}
+/** create_pup {card}'s answer to the card (the line Hachi reads): the pup's name as it was created. */
+export function pupDraftCreatedAnswer(name: string): string {
+  return `Created pup "${name}"`;
+}
+export const storyPupDraft = object({
+  questionId: questionID,
+  name: pupName,
+  instructions: optional(text({ min: 1, max: PUP_INSTRUCTIONS_MAX })),
+  avatar: optional(avatarCode),
+  at: isoDateTime(),
+  pup: optional(pupID),
+});
+export type StoryPupDraft = Infer<typeof storyPupDraft>;
+
+/**
  * HACHI-USER-OPS #20: the steps a turn on the company's machine took, as the live hachi_step frames told them (hachi-hub.ts
  * hachiStepLiveFields, the same words), kept so a page opened later draws what a page open all along drew. `at`: when the
  * step began. At most STORY_STEPS_MAX, the newest.
@@ -397,16 +402,18 @@ export function withStep(steps: readonly StoryStep[], s: StoryStep): readonly St
  * `files`: how many files the owner attached to the request (none: absent). A story with files and no event yet is one too.
  * `answer` (task #50): the agent's answer for the owner, absent until it gives one.
  * `plan` (task #202): the agent's checklist, absent until it sends one.
- * `memory` (task #272): what the agent asked to change in its memory in this turn, absent until it asks.
+ * (`memory`, task #272's memory asks: gone with the legacy memory, HAC-207 PR-9; never sent.)
  * `drafts` (task #276): the reply drafts this turn of the owner's chat with Hachi made, absent until it makes one.
  * `docusign` (task #284): the DocuSign drafts this turn of the owner's chat with Hachi made, absent until it makes one.
  * `skillEdits` (task #307): the skill edits this turn proposed, and what came of each, absent until it proposes one.
  * `feedback` (task #8): the feedback drafts this turn made (what came of each: its question's answer); only a
  * page that asks (list_request_stories {feedback: true}) gets them.
+ * `pupDrafts` (:#27): the pups this turn drafted (storyPupDraft); only a page that asks
+ * (list_request_stories {pupDrafts: true}) gets them.
  * `steps` (HACHI-USER-OPS #20): the steps of a turn on the company's machine; only a page that asks (list_request_stories
  * {steps: true}) gets them, and none is there for a turn from before they were kept.
  */
-export const requestStory = object({ key: storyKey, chatID, events: array(storyEvent, { max: STORY_EVENTS_MAX }), files: optional(integer({ min: 1, max: ASK_FILES_MAX })), answer: optional(agentAnswer), plan: optional(storyPlan), memory: optional(array(memoryAsk, { min: 1, max: MEMORY_ASKS_MAX })), drafts: optional(array(storyDraft, { min: 1, max: STORY_DRAFTS_MAX })), docusign: optional(array(storyDocusign, { min: 1, max: STORY_DOCUSIGN_MAX })), skillEdits: optional(array(storySkillEdit, { min: 1, max: SKILL_EDITS_MAX })), feedback: optional(array(storyFeedbackDraft, { min: 1, max: FEEDBACK_DRAFTS_MAX })), steps: optional(array(storyStep, { min: 1, max: STORY_STEPS_MAX })) });
+export const requestStory = object({ key: storyKey, chatID, events: array(storyEvent, { max: STORY_EVENTS_MAX }), files: optional(integer({ min: 1, max: ASK_FILES_MAX })), answer: optional(agentAnswer), plan: optional(storyPlan), drafts: optional(array(storyDraft, { min: 1, max: STORY_DRAFTS_MAX })), docusign: optional(array(storyDocusign, { min: 1, max: STORY_DOCUSIGN_MAX })), skillEdits: optional(array(storySkillEdit, { min: 1, max: SKILL_EDITS_MAX })), feedback: optional(array(storyFeedbackDraft, { min: 1, max: FEEDBACK_DRAFTS_MAX })), pupDrafts: optional(array(storyPupDraft, { min: 1, max: PUP_DRAFTS_MAX })), steps: optional(array(storyStep, { min: 1, max: STORY_STEPS_MAX })) });
 export type RequestStory = Infer<typeof requestStory>;
 
 /**

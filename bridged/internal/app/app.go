@@ -16,6 +16,7 @@ import (
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/status"
+	"maunium.net/go/mautrix/id"
 	"maunium.net/go/mautrix/mediaproxy"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/accounts"
@@ -105,7 +106,7 @@ func New(opts Options) (*App, error) {
 			}
 		},
 		MessageStatus: func(b *bridges.Bridge, s *bridgev2.MessageStatus, info *bridgev2.MessageStatusEventInfo) {
-			a.Sender.OnStatus(context.Background(), s, info)
+			a.Sender.OnStatus(context.Background(), b, s, info)
 		},
 	}
 	for _, n := range opts.Networks {
@@ -121,6 +122,7 @@ func New(opts Options) (*App, error) {
 	for _, b := range a.Bridges {
 		b.Matrix.Hooks.Typing = a.Hub.Typing
 	}
+	a.Sender.Confirmed = a.sendConfirmed
 	if err = a.openMedia(); err != nil {
 		a.closeBridges()
 		_ = st.Close()
@@ -215,12 +217,44 @@ func mediaKey(dataDir string) ([]byte, error) {
 // Handler is the HTTP API.
 func (a *App) Handler() http.Handler { return a.API.Handler() }
 
+// sendConfirmer is a network connector that can tell, at start, whether its network confirmed a send (X's: task #544).
+// HachiFinishMerges then finishes what it merged into sends (a copy of a send still shown) that a stop left unfinished.
+type sendConfirmer interface {
+	HachiSendConfirmed(ctx context.Context, eventID id.EventID) (bool, error)
+	HachiFinishMerges(ctx context.Context) (int, error)
+}
+
+// sendConfirmed is Sender.Confirmed: whether a network that confirms sends late (X) has proof it took the send.
+func (a *App) sendConfirmed(ctx context.Context, eventID string) bool {
+	for _, b := range a.Bridges {
+		c, ok := b.Connector.(sendConfirmer)
+		if !b.Net.ConfirmsUnknownSends || !ok {
+			continue
+		}
+		if yes, err := c.HachiSendConfirmed(ctx, id.EventID(eventID)); err != nil {
+			b.Log.Warn().Err(err).Str("event_id", eventID).Msg("Failed to check whether the network confirmed a send")
+		} else if yes {
+			return true
+		}
+	}
+	return false
+}
+
 // StartBridges fails sends a previous run left pending, then connects every bridge.
 func (a *App) StartBridges(ctx context.Context) error {
 	if n, err := a.Sender.Recover(ctx); err != nil {
 		return err
 	} else if n > 0 {
 		a.Log.Warn().Int("count", n).Msg("Marked sends left pending by the last run as failed (UNKNOWN_OUTCOME)")
+	}
+	for _, b := range a.Bridges {
+		if c, ok := b.Connector.(sendConfirmer); ok && b.Net.ConfirmsUnknownSends {
+			if left, err := c.HachiFinishMerges(ctx); err != nil {
+				b.Log.Warn().Err(err).Msg("Failed to finish merges of copies into sends")
+			} else if left > 0 {
+				b.Log.Warn().Int("count", left).Msg("Merges of copies into sends still unfinished")
+			}
+		}
 	}
 	for _, b := range a.Bridges {
 		if err := b.Start(ctx); err != nil {

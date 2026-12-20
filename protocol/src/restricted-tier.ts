@@ -79,7 +79,6 @@ export const RESTRICTED_ALLOWED: ReadonlySet<string> = new Set([
   "sheets_propose_update",
   "sheets_propose_append",
   "schedule_routine",
-  "propose_skill_edit",
   // Its own memory, read only.
   "recall",
   // The older runtime's file tools that only read (agent/runner/runner.ts BUILTIN).
@@ -89,6 +88,8 @@ export const RESTRICTED_ALLOWED: ReadonlySet<string> = new Set([
   "ls",
   // Task #510: a hub turn's own card taken back (closes it, with no message and no turn).
   "withdraw_card",
+  // Task:#27: a stranger's message handed back to the owner (it only gives the work back).
+  "report_misrouted",
 ]);
 
 /** Refused in a restricted turn: the cloud browser, reading pages and data sources, and every write that needs no tap. */
@@ -144,6 +145,9 @@ export const RESTRICTED_DENIED: ReadonlySet<string> = new Set([
   "update_plan",
   // Task:#8: feedback to Hachi's team is the owner's own, never drafted while working on a stranger's message.
   "draft_feedback",
+  //:#27: a new pup (and the list of pups) is the owner's own business, never while on a stranger's message.
+  "draft_pup",
+  "pups_overview",
 ]);
 
 /**

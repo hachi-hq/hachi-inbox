@@ -29,8 +29,15 @@ import { m } from "./i18n/auth.ts";
 
 // ---- login-init state (a person connecting Raft) ----
 
-/** bind: a keyed hash of the account that started it (the cloud's own), so another account's session cannot finish it. */
-export type LoginInit = { state: string; nonce: string; verifier: string; bind: string; createdAt: number };
+/**
+ * bind: a keyed hash of the account that started it (the cloud's own), so another account's session cannot finish it.
+ * space (task #542): the space the start named (web.ts SPACE_PARAM), sealed with the rest; absent: the
+ * person's default space, as before.
+ */
+export type LoginInit = { state: string; nonce: string; verifier: string; bind: string; createdAt: number; space?: string };
+
+/** A space's id as a sign-in's state keeps it (account.ts accountUserID's shape). */
+const SPACE_ID = /^[A-Za-z0-9_-]{1,128}$/;
 
 const B64URL_43 = /^[A-Za-z0-9_-]{43}$/;
 const MAX_SEALED_LENGTH = 1024;
@@ -55,9 +62,10 @@ export async function pkceChallenge(verifier: string): Promise<string> {
   return b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
 }
 
-export function createLoginInit(bind: string, now: number = Date.now()): LoginInit {
+export function createLoginInit(bind: string, now: number = Date.now(), space?: string): LoginInit {
   if (!B64URL_43.test(bind)) throw new Error("bind must be 43 base64url characters");
-  return { state: random43(), nonce: random43(), verifier: random43(), bind, createdAt: now };
+  if (space !== undefined && !SPACE_ID.test(space)) throw new Error("space must be a space's id");
+  return { state: random43(), nonce: random43(), verifier: random43(), bind, createdAt: now, ...(space !== undefined ? { space } : {}) };
 }
 
 /** `<base64url JSON>.<base64url HMAC-SHA256>`: tamper-evident, so it can live in a cookie. */
@@ -76,10 +84,11 @@ export async function openLoginInit(sealed: string, secret: string, now: number 
     if (!ok) return null;
     const v = JSON.parse(new TextDecoder().decode(fromB64url(body)));
     if (!v || typeof v !== "object") return null;
-    const { state, nonce, verifier, bind, createdAt } = v;
+    const { state, nonce, verifier, bind, createdAt, space } = v;
     if (![state, nonce, verifier, bind].every((x) => typeof x === "string" && B64URL_43.test(x)) || !Number.isSafeInteger(createdAt)) return null;
+    if (space !== undefined && (typeof space !== "string" || !SPACE_ID.test(space))) return null;
     if (now < createdAt || now - createdAt >= LOGIN_INIT_TTL_SECONDS * 1000) return null;
-    return { state, nonce, verifier, bind, createdAt };
+    return { state, nonce, verifier, bind, createdAt, ...(space !== undefined ? { space } : {}) };
   } catch {
     return null;
   }
@@ -94,10 +103,13 @@ function loginInitCookie(origin: string, value: string, maxAge: number): string 
   return `${loginInitCookieName(origin)}=${value}; Path=/; HttpOnly; SameSite=Lax${secure ? "; Secure" : ""}; Max-Age=${maxAge}`;
 }
 
-/** GET /auth/raft/connect (a signed-in person): set the login-init cookie and redirect to Raft's OIDC authorize endpoint. `bind` names the account (the cloud's keyed hash of it). */
-export async function startRaftConnect(o: { appOrigin: string; raftOrigin: string; clientId: string; loginSecret: string; bind: string; scope?: string; now?: () => number; /** From Raft's discovery document; defaults to <raftOrigin>/api/oauth/authorize. */ authorizationEndpoint?: string | null }): Promise<Response> {
+/**
+ * GET /auth/raft/connect (a signed-in person): set the login-init cookie and redirect to Raft's OIDC authorize endpoint. `bind` names the account (the cloud's keyed hash of it).
+ * `space` (task #542): the space the connection is for, checked by the cloud already; it comes back to connectRaft sealed.
+ */
+export async function startRaftConnect(o: { appOrigin: string; raftOrigin: string; clientId: string; loginSecret: string; bind: string; scope?: string; now?: () => number; /** From Raft's discovery document; defaults to <raftOrigin>/api/oauth/authorize. */ authorizationEndpoint?: string | null; space?: string }): Promise<Response> {
   const app = canonicalOrigin(o.appOrigin);
-  const init = createLoginInit(o.bind, (o.now ?? Date.now)());
+  const init = createLoginInit(o.bind, (o.now ?? Date.now)(), o.space);
   const url = new URL(o.authorizationEndpoint ?? "/api/oauth/authorize", o.raftOrigin);
   for (const k of ["response_type", "client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method"]) url.searchParams.delete(k);
   const keep = [...url.searchParams.entries()];
@@ -133,9 +145,9 @@ export type CallbackDeps = {
   /**
    * A person came back from Raft with valid login-init state: connect Raft to the account `bind`
    * names (the cloud checks it against the session, the role and one-to-one) and say where the
-   * browser goes next (Settings > Connections, with the outcome in the query).
+   * browser goes next (Settings > Connections, with the outcome in the query). `space`: the start's (LoginInit.space).
    */
-  connectRaft(c: { principal: RaftPrincipal & { type: "human" }; info: RaftUserinfo; bind: string; accessToken: string; expiresIn: number; now: number }): Promise<string>;
+  connectRaft(c: { principal: RaftPrincipal & { type: "human" }; info: RaftUserinfo; bind: string; accessToken: string; expiresIn: number; now: number; space?: string }): Promise<string>;
   now?: () => number;
 };
 
@@ -200,7 +212,7 @@ export async function handleRaftCallback(req: Request, d: CallbackDeps): Promise
   if (human) {
     if (principal.type !== "human") return refuse(403, "WRONG_PRINCIPAL", m.raftForPeople);
     if (typeof token.idTokenNonce !== "string" || !equalStrings(token.idTokenNonce, human.nonce)) return refuse(403, "NONCE_MISMATCH", m.raftAnswerNoMatch);
-    const location = await d.connectRaft({ principal: principal as RaftPrincipal & { type: "human" }, info: info!, bind: human.bind, accessToken: token.accessToken, expiresIn: token.expiresIn, now });
+    const location = await d.connectRaft({ principal: principal as RaftPrincipal & { type: "human" }, info: info!, bind: human.bind, accessToken: token.accessToken, expiresIn: token.expiresIn, now, ...(human.space !== undefined ? { space: human.space } : {}) });
     const headers = new Headers({ location, "cache-control": "no-store" });
     headers.append("set-cookie", loginInitCookie(app, "", 0));
     return new Response(null, { status: 302, headers });
