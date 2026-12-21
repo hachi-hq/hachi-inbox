@@ -327,6 +327,13 @@ export const MAX_TRIAGE_CATEGORIES = 12;
 /** A category's name, sentence ("what is it"), and each of its criteria (yes, no), at most. */
 export const MAX_TRIAGE_CATEGORY_NAME = 40;
 export const MAX_TRIAGE_CATEGORY_SENTENCE = 200;
+/**:#29: how many external agents may have a "what it handles" line. */
+export const MAX_TRIAGE_AGENTS_ABOUT = 20;
+/**
+ * An external agent's "what it handles" line, at most (:#29; the categories it took over, joined, are cut to it).
+ * Also the legacy agent row's line (HAC-118), the same 500.
+ */
+export const MAX_TRIAGE_AGENT_ABOUT = 500;
 export const MAX_TRIAGE_CATEGORY_CRITERIA = 300;
 /** Examples kept each way (yes, no). */
 export const MAX_TRIAGE_CATEGORY_EXAMPLES = 3;
@@ -436,6 +443,12 @@ export const triageCategoryDraftParams = object({
   id: optional(triageCategoryID),
   /** false (added 2026-11-22, task #114: no AI rewrite): Hachi's writer is not asked; the owner's name and sentence as they are. */
   writer: optional(boolean()),
+  /**
+   *:#29: preview an external agent's "what it handles" line instead of a category: `about` is the line (it stands
+   * for name and sentence), and the test asks the route question with that agent's row carrying it. No writer is asked.
+   */
+  agentID: optional(raftAgentID),
+  about: optional(text({ min: 1, max: MAX_TRIAGE_AGENT_ABOUT })),
 });
 export type TriageCategoryDraftParams = Infer<typeof triageCategoryDraftParams>;
 
@@ -504,7 +517,6 @@ export const TRIAGE_REPLY_BAR = 0.5;
  * no longer rows: the cloud answers `agents: []` and ignores the rows a page sends (kept so older pages still parse and send).
  */
 export const MAX_TRIAGE_AGENT_ROWS = 8;
-export const MAX_TRIAGE_AGENT_ABOUT = 500;
 /** Legacy: an external agent's row as an earlier v2 build kept it (the cloud carries each over to a category, then keeps none). */
 export const triageAgentRow = object({ agentID: raftAgentID, channel: optional(raftChannel), about: text({ min: 1, max: MAX_TRIAGE_AGENT_ABOUT }) });
 export type TriageAgentRow = Infer<typeof triageAgentRow>;
@@ -538,8 +550,17 @@ export const triageRoutingView = object({
   hachi: boolean(),
   /** Pups are on and `hachi`: each pup is a row. */
   pups: boolean(),
+  /**
+   *:#29: each external agent's "what it handles" line (set_triage_agent_about); one with a line is a row of the
+   * route question (its messages go to it, in `channel` for a Raft agent). Absent from an older cloud.
+   */
+  agentAbouts: optional(array(object({ agentID: raftAgentID, about: text({ min: 1, max: MAX_TRIAGE_AGENT_ABOUT }), channel: optional(raftChannel) }), { max: MAX_TRIAGE_AGENTS_ABOUT })),
 });
 export type TriageRoutingView = Infer<typeof triageRoutingView>;
+
+/** set_triage_agent_about: an external agent's line (empty: none, so it is no row); channel: where a Raft agent gets them. */
+export const triageAgentAboutSave = object({ agentID: raftAgentID, about: text({ max: MAX_TRIAGE_AGENT_ABOUT }), channel: optional(raftChannel) });
+export type TriageAgentAboutSave = Infer<typeof triageAgentAboutSave>;
 
 /**
  * A new category's quick-fill examples (HAC-118 rework, 2026-12-03; one list for the cloud and the clients): tapping one fills

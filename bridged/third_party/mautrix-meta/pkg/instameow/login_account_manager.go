@@ -198,6 +198,11 @@ func instagramAccountManagerRequestError(
 	}
 	var failure instagramAccountManagerError
 	_ = json.Unmarshal(body, &failure)
+	if kind := instagramAccountManagerSecurityCheck(failure); kind != nil {
+		// Only the kind of check is kept: the challenge's URL and Instagram's own words stay out of this error,
+		// which is logged and decides what the person is told (finish the check in Instagram).
+		return fmt.Errorf("%s: Instagram asked for a security check: %w (HTTP %d)", action, kind, response.StatusCode)
+	}
 	switch {
 	case failure.ErrorType != "" && failure.Message != "":
 		return fmt.Errorf(
@@ -217,6 +222,25 @@ func instagramAccountManagerRequestError(
 	default:
 		return fmt.Errorf("%s: Instagram returned HTTP %d", action, response.StatusCode)
 	}
+}
+
+// instagramAccountManagerSecurityCheck is the typed error for an Account Manager answer that asks for a
+// security check, or nil. Instagram answers a profile switch with HTTP 400 and
+// {"message":"challenge_required","error_type":"checkpoint_challenge_required",...} when the profile has to be
+// confirmed in Instagram first (seen on every profile choice of one sign-in, 2026-12-21, HAC-256). Typed, so the
+// login says to finish the check in Instagram instead of "Try again" and the password step.
+func instagramAccountManagerSecurityCheck(failure instagramAccountManagerError) error {
+	for _, reason := range []string{failure.Message, failure.ErrorType} {
+		switch strings.ToLower(strings.TrimSpace(reason)) {
+		case "checkpoint_required":
+			return httpclient.ErrCheckpointRequired
+		case "challenge_required", "checkpoint_challenge_required":
+			return httpclient.ErrChallengeRequired
+		case "consent_required":
+			return httpclient.ErrConsentRequired
+		}
+	}
+	return nil
 }
 
 func (c *Client) getInstagramAccountManagerAccounts(
@@ -307,7 +331,7 @@ func (c *Client) switchInstagramAccountManagerProfile(
 		c.cookies.Set(cookies.IGCookieCSRFToken, state.CSRFToken)
 	}
 	if !strings.EqualFold(c.configs.BrowserConfigTable.PolarisViewer.GetUsername(), account.Username) {
-		return errors.New("instagram Account Manager web login returned the wrong profile")
+		return fmt.Errorf("%w: web login returned the wrong profile", ErrInstagramAccountManagerSwitchFailed)
 	}
 	return nil
 }
@@ -370,7 +394,7 @@ func (c *Client) switchInstagramAccountManagerMobileAccount(
 		return err
 	}
 	if session = c.mobileSession.Load(); session == nil || session.UserID != account.UserID {
-		return errors.New("instagram Account Manager returned the wrong profile")
+		return fmt.Errorf("%w: app login returned the wrong profile", ErrInstagramAccountManagerSwitchFailed)
 	}
 	if missing := c.cookies.GetMissingCookieNames(); len(missing) > 0 {
 		return fmt.Errorf(
@@ -524,22 +548,41 @@ func (c *Client) DoInstagramWebAccountManagerSteps(
 			continue
 		}
 		if i != 0 {
-			if err := c.switchInstagramAccountManagerWebAccount(ctx, selectedAccount.Username); err != nil {
-				return nil, withoutWebChallengeHandoff(err)
-			} else if err := c.loadIndex(ctx); err != nil {
-				return nil, fmt.Errorf("failed to load the selected Instagram web session: %w", withoutWebChallengeHandoff(err))
-			}
-			if c.cookies.Get(cookies.IGCookieCSRFToken) == "" {
-				c.cookies.Set(cookies.IGCookieCSRFToken, state.CSRFToken)
-			}
-			if !strings.EqualFold(c.configs.BrowserConfigTable.PolarisViewer.GetUsername(), selectedAccount.Username) {
-				return nil, fmt.Errorf("%w: web login returned the wrong profile", ErrInstagramAccountManagerSwitchFailed)
+			// A switch that fails part-way may leave the web session on another profile, while this list's first
+			// entry is kept without a switch: the session goes back to that profile, so choosing it next can't
+			// connect another one, and the list stays as it is (HAC-256).
+			primaryCookies, primaryWWWClaim, primaryConfigs := c.cookies.GetAll(), c.cookies.GetWWWClaim(), c.configs
+			if err := c.switchInstagramWebAccountManagerSession(ctx, state, selectedAccount.Username); err != nil {
+				c.cookies.UpdateValues(primaryCookies)
+				c.cookies.SetWWWClaim(primaryWWWClaim)
+				c.configs = primaryConfigs
+				c.http.SetConfigs(primaryConfigs)
+				return nil, err
 			}
 		}
 		state.Complete = true
 		return nil, nil
 	}
 	return nil, errors.New("invalid Instagram web Account Manager profile selection")
+}
+
+func (c *Client) switchInstagramWebAccountManagerSession(
+	ctx context.Context,
+	state *instagramWebAccountManagerState,
+	username string,
+) error {
+	if err := c.switchInstagramAccountManagerWebAccount(ctx, username); err != nil {
+		return withoutWebChallengeHandoff(err)
+	} else if err := c.loadIndex(ctx); err != nil {
+		return fmt.Errorf("failed to load the selected Instagram web session: %w", withoutWebChallengeHandoff(err))
+	}
+	if c.cookies.Get(cookies.IGCookieCSRFToken) == "" {
+		c.cookies.Set(cookies.IGCookieCSRFToken, state.CSRFToken)
+	}
+	if !strings.EqualFold(c.configs.BrowserConfigTable.PolarisViewer.GetUsername(), username) {
+		return fmt.Errorf("%w: web login returned the wrong profile", ErrInstagramAccountManagerSwitchFailed)
+	}
+	return nil
 }
 
 func withoutWebChallengeHandoff(err error) error {

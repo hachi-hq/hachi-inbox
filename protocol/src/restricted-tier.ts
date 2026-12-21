@@ -90,6 +90,9 @@ export const RESTRICTED_ALLOWED: ReadonlySet<string> = new Set([
   "withdraw_card",
   // Task:#27: a stranger's message handed back to the owner (it only gives the work back).
   "report_misrouted",
+  //:#11: feedback on a tool for Hachi's team: it reads nothing of the inbox and changes nothing for the owner
+  // (capped per agent per day). Today only agents connected from outside have it (cloud mcp.ts NOT_HACHI_TOOLS).
+  "report_issue",
 ]);
 
 /** Refused in a restricted turn: the cloud browser, reading pages and data sources, and every write that needs no tap. */
@@ -140,6 +143,8 @@ export const RESTRICTED_DENIED: ReadonlySet<string> = new Set([
   "register_wake_push",
   "report_task",
   "list_pending_requests",
+  //:#11: other agents' draft cards are not for a run on a stranger's message.
+  "list_chat_drafts",
   "ask_tool",
   "ask_sign_in",
   "update_plan",

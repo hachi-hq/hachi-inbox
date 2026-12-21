@@ -207,8 +207,10 @@ export function hachiChatPartsText(parts: readonly { text: string }[]): string {
 export type HachiChatWhy = (typeof HACHI_CHAT_WHYS)[number];
 export const hachiChatPerson = object({ id: id(64), name: nullable(string({ max: 200 })) });
 export type HachiChatPerson = Infer<typeof hachiChatPerson>;
+/** A message's id in a chat (hcm_...). */
+export const hachiChatMessageID = string({ min: HACHI_CHAT_MESSAGE_ID_MIN, max: HACHI_CHAT_MESSAGE_ID_MAX, pattern: HACHI_CHAT_MESSAGE_ID_RE, format: "hachi-chat-message-id" });
 export const hachiChatMessage = object({
-  id: string({ min: HACHI_CHAT_MESSAGE_ID_MIN, max: HACHI_CHAT_MESSAGE_ID_MAX, pattern: HACHI_CHAT_MESSAGE_ID_RE, format: "hachi-chat-message-id" }),
+  id: hachiChatMessageID,
   from: enumOf(["owner", "hachi"] as const),
   text: text({ min: 0, max: Math.max(HACHI_CHAT_ANSWER_MAX, HACHI_CHAT_MESSAGE_MAX) }),
   at: isoDateTime(),
@@ -437,6 +439,8 @@ export const MAX_HACHI_SESSIONS_BEFORE = 50;
 /** list_pups' and list_hachi_sessions' `allSessions` (task #281), in their paramDocs. */
 /** The chat actions' and the session lists' `withPeople` (HAC-109 step 4), in each one's paramDocs. */
 export const HACHI_CHAT_WITH_PEOPLE_DOC = "Optional (HAC-109 step 4): true, what a person wrote says who (a message's `by`, a session's `last`: the person's id and name). Without it the answer is as before, so a page or iPhone build that parses strictly and never heard of them still reads it.";
+/** The session lists' `withFrom` (HAC-225, task #547), in each one's paramDocs. */
+export const HACHI_SESSIONS_WITH_FROM_DOC = "Optional (HAC-225, task #547): true, a session a pup's create_task opened says where from (`from`: the session and the owner's message there). Without it the answer is as before, so a page or iPhone build that parses strictly and never heard of it still reads it.";
 /** The chat actions' `withWho` (HAC-109 step 5), in each one's paramDocs. */
 export const HACHI_CHAT_WITH_WHO_DOC = "Optional (HAC-109 step 5): true, a message of Hachi's says whom its turn was for (`for`: the person's id and name), where that was kept. Without it the answer is as before, so a page or iPhone build that parses strictly and never heard of it still reads it.";
 /** The chat actions' `withWhy` (task #460), in each one's paramDocs. */
@@ -581,6 +585,13 @@ export const hachiSessionView = object({
   status: optional(enumOf(HACHI_SESSION_STATUSES)),
   hidden: optional(literal(true)),
   main: optional(literal(true)),
+  /**
+   * HAC-225 (task #547): a task a pup opened with create_task: the session it was opened from (its Main's too) and the
+   * owner's message there it was opened from (the last of the lines it took, its id kept). For the page alone (its card under
+   * that message, the line "opened this task from"); absent on any other session and on one made before. Only in a list's
+   * answer to a client that asked (`withFrom: true`); never in update_hachi_session's or set_hachi_session_state's.
+   */
+  from: optional(object({ session: hachiSessionID, message: hachiChatMessageID })),
 });
 export type HachiSessionView = Infer<typeof hachiSessionView>;
 /**

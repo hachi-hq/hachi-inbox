@@ -90,5 +90,19 @@ of the version named below (tests and testdata dropped) plus the patch listed, s
   server's own address, around the inbox's proxy (`HACHI_META_PROXY`). With the patch the socket takes the dialer
   as it is at each dial. Test: `internal/networks/messenger/socket_test.go`. Upstream has no way to change the
   dialer after the socket is made; keep this on an upgrade.
-  Drop this copy once upstream lets the caller give the device, resubmits credentials and dials with the
-  current proxy.
+  Instagram profile-switch patch (task #554, HAC-256): `pkg/instameow/login_account_manager.go`
+  `instagramAccountManagerRequestError` (with `instagramAccountManagerSecurityCheck`) keeps Instagram's security
+  check on a profile switch typed (`httpclient.ErrChallengeRequired`, `ErrCheckpointRequired`, `ErrConsentRequired`;
+  no challenge URL or Instagram text in the error), and a switch that comes back on the wrong profile is
+  `ErrInstagramAccountManagerSwitchFailed`. `pkg/igconnector/login_native.go` `continueCAAFallback` answers them
+  (`instagramSecurityCheckError`, `instagramAccountManagerRestart`) instead of the generic "Try again"; the web
+  login's message no longer names Beeper. Upstream turned the HTTP 400 checkpoint_challenge_required into plain
+  text, so on 2026-12-21 every profile choice of one sign-in said "Try again" and went back to the password step.
+  The error ladder is `caaFallbackFailure` (its order is tested); it logs the kind of check only. Where the
+  sign-in stays open after a check, the password form that follows says to finish it in Instagram first
+  (`securityCheckFirst`). `DoInstagramWebAccountManagerSteps` puts the web session (cookies, claim, page config)
+  back when a web switch fails part-way, so choosing the first profile next can't keep another profile's session.
+  Tests: `pkg/instameow/login_account_manager_hachi_test.go` (a synthetic Instagram with two profiles) and
+  `pkg/igconnector/login_native_hachi_test.go`, run by `scripts/bridged-test.ts`.
+  Drop this copy once upstream lets the caller give the device, resubmits credentials, dials with the
+  current proxy and keeps the profile switch's security check typed.

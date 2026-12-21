@@ -118,6 +118,9 @@ type MetaNativeLogin struct {
 	pendingWebChallengeURL string
 	webLoginRejections     int
 	pendingNativeSession   *types.InstagramNativeSession
+	// securityCheckFirst: the last step ended on a security check from Instagram, so the password form that
+	// follows says to finish it in Instagram first (HAC-256).
+	securityCheckFirst bool
 }
 
 var _ bridgev2.LoginProcessUserInput = (*MetaNativeLogin)(nil)
@@ -164,6 +167,7 @@ func (m *MetaNativeLogin) start(ctx context.Context, instructions string) (*brid
 	m.webSessionReady = false
 	m.pendingWebChallengeURL = ""
 	m.pendingNativeSession = nil
+	m.securityCheckFirst = false
 	if m.User == nil || m.Main == nil {
 		return nil, errors.New("instagram login is not initialized")
 	}
@@ -210,6 +214,7 @@ func (m *MetaNativeLogin) Cancel() {
 	m.webSessionReady = false
 	m.pendingWebChallengeURL = ""
 	m.pendingNativeSession = nil
+	m.securityCheckFirst = false
 	m.transport = nil
 }
 
@@ -284,10 +289,14 @@ func (m *MetaNativeLogin) SubmitUserInput(
 	identifier := strings.TrimSpace(input[loginFieldIdentifier])
 	password := input[loginFieldPassword]
 	if identifier == "" || password == "" {
+		if m.securityCheckFirst {
+			return instagramCredentialsStep(instagramSecurityCheckInstructions), nil
+		}
 		return instagramCredentialsStep(
 			"Enter both your Instagram email or username and password.",
 		), nil
 	}
+	m.securityCheckFirst = false
 	m.clearCAAFallback()
 	if m.nativeLogin {
 		m.caaIdentifier = identifier
@@ -506,30 +515,7 @@ func (m *MetaNativeLogin) continueCAAFallback(ctx context.Context, input map[str
 	if errors.Is(err, bridgev2.ErrLoginStepCancelled) {
 		return nil, err
 	} else if err != nil {
-		m.clearCAAFallback()
-		if errors.Is(err, httpclient.ErrRateLimited) {
-			return nil, loginerrors.RateLimited
-		} else if errors.Is(err, httpclient.ErrAccountSuspended) {
-			return nil, loginerrors.AccountSuspended
-		} else if httpclient.IsClientHTTPError(err) {
-			m.User.Log.Warn().Msg("Instagram CAA login request failed on the client")
-			if !m.webSessionReady {
-				return m.start(ctx, "The request did not complete on this device. Please try again.")
-			}
-			return nil, errCAAClientHTTPFailed
-		} else if errors.Is(err, instameow.ErrInstagramCAAUnsafeAccountStep) {
-			return nil, errInstagramCAAUnsupportedStep
-		}
-		var responseError bridgev2.RespError
-		if errors.As(err, &responseError) {
-			return nil, err
-		} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, wrapInstagramRespError(err)
-		} else if errors.Is(err, httpclient.ErrRequestFailed) {
-			return nil, errCAARequestFailed
-		}
-		zerolog.Ctx(ctx).Err(err).Msg("Unexpected error during Instagram CAA login flow")
-		return nil, errCAAFlowFailed
+		return m.caaFailed(ctx, err)
 	} else if step != nil {
 		return step, nil
 	}
@@ -545,6 +531,71 @@ func (m *MetaNativeLogin) continueCAAFallback(ctx context.Context, input map[str
 	identifier, password := m.caaIdentifier, m.caaPassword
 	m.clearCAAFallback()
 	return m.submitWebCredentials(ctx, identifier, password, false)
+}
+
+func (m *MetaNativeLogin) caaFailed(ctx context.Context, err error) (*bridgev2.LoginStep, error) {
+	m.clearCAAFallback()
+	restart, failure := caaFallbackFailure(ctx, &m.User.Log, err, m.webSessionReady)
+	if restart != "" {
+		return m.start(ctx, restart)
+	}
+	// The login state is gone: where the sign-in stays open (a Mac window), the next form is the password one,
+	// and it says why (HAC-256).
+	m.securityCheckFirst = isInstagramSecurityCheckError(failure)
+	return nil, failure
+}
+
+// caaFallbackFailure is what a failed CAA step tells the person: instructions for a new login (restart), or an
+// error. Its order is tested (login_native_hachi_test.go): the Account Manager's answers and Instagram's security
+// checks come after the login errors already made and before the generic "Try again".
+func caaFallbackFailure(ctx context.Context, log *zerolog.Logger, err error, webSessionReady bool) (restart string, failure error) {
+	if errors.Is(err, httpclient.ErrRateLimited) {
+		return "", loginerrors.RateLimited
+	} else if errors.Is(err, httpclient.ErrAccountSuspended) {
+		return "", loginerrors.AccountSuspended
+	} else if httpclient.IsClientHTTPError(err) {
+		log.Warn().Msg("Instagram CAA login request failed on the client")
+		if !webSessionReady {
+			return "The request did not complete on this device. Please try again.", nil
+		}
+		return "", errCAAClientHTTPFailed
+	} else if errors.Is(err, instameow.ErrInstagramCAAUnsafeAccountStep) {
+		return "", errInstagramCAAUnsupportedStep
+	}
+	var responseError bridgev2.RespError
+	if errors.As(err, &responseError) {
+		return "", err
+	} else if instructions, ok := instagramAccountManagerRestart(err); ok {
+		return instructions, nil
+	} else if securityErr := instagramSecurityCheckError(err); securityErr != nil {
+		// Instagram wants a check this login cannot finish (on 2026-12-21 every profile choice got one, HAC-256):
+		// the person is told to finish it in Instagram, not "Try again" and the password step.
+		logInstagramSecurityCheck(log, err)
+		return "", securityErr
+	} else if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return "", wrapInstagramRespError(err)
+	} else if errors.Is(err, httpclient.ErrRequestFailed) {
+		return "", errCAARequestFailed
+	}
+	zerolog.Ctx(ctx).Err(err).Msg("Unexpected error during Instagram CAA login flow")
+	return "", errCAAFlowFailed
+}
+
+const instagramSecurityCheckInstructions = "Instagram wants a security check first. Finish it in the Instagram app or on instagram.com, then enter your Instagram email or username and password to sign in again."
+
+func isInstagramSecurityCheckError(err error) bool {
+	return errors.Is(err, errInstagramWebCheckpointUnsupported) || errors.Is(err, loginerrors.Consent)
+}
+
+// logInstagramSecurityCheck logs the kind of check only: some of these errors carry the challenge's URL.
+func logInstagramSecurityCheck(log *zerolog.Logger, err error) {
+	kind := "challenge"
+	if errors.Is(err, httpclient.ErrConsentRequired) {
+		kind = "consent"
+	} else if errors.Is(err, httpclient.ErrCheckpointRequired) {
+		kind = "checkpoint"
+	}
+	log.Warn().Str("check", kind).Msg("Instagram asked for a security check during the login")
 }
 
 func (m *MetaNativeLogin) Wait(ctx context.Context) (*bridgev2.LoginStep, error) {
@@ -566,16 +617,40 @@ func (m *MetaNativeLogin) continueWebAccountManager(
 		return nil, loginerrors.RateLimited
 	} else if errors.Is(err, httpclient.ErrAccountSuspended) {
 		return nil, loginerrors.AccountSuspended
-	} else if errors.Is(err, instameow.ErrInstagramAccountManagerTwoFactorRequired) {
-		return m.start(ctx, "That profile uses two-factor authentication. Log in with its own username and password to continue.")
-	} else if errors.Is(err, instameow.ErrInstagramAccountManagerSwitchFailed) {
-		return m.start(ctx, "Instagram didn't let Beeper switch to that profile. Log in with its own username and password to continue.")
+	} else if instructions, ok := instagramAccountManagerRestart(err); ok {
+		return m.start(ctx, instructions)
 	} else if err != nil {
 		return nil, wrapInstagramRespError(fmt.Errorf("failed to select Instagram web Account Manager profile: %w", err))
 	} else if step != nil {
 		return step, nil
 	}
 	return m.complete(ctx)
+}
+
+// instagramAccountManagerRestart is what the login asks for when switching to the chosen profile could not be
+// finished (the app's login and the web one alike): the profile's own username and password. The wrong profile
+// coming back is one of these, so it is never connected in place of the chosen one.
+func instagramAccountManagerRestart(err error) (instructions string, ok bool) {
+	switch {
+	case errors.Is(err, instameow.ErrInstagramAccountManagerTwoFactorRequired):
+		return "That profile uses two-factor authentication. Log in with its own username and password to continue.", true
+	case errors.Is(err, instameow.ErrInstagramAccountManagerSwitchFailed):
+		return "Instagram didn't switch to that profile. Log in with its own username and password to continue.", true
+	}
+	return "", false
+}
+
+// instagramSecurityCheckError is the error for Instagram's typed security checks that the app's login cannot
+// finish itself (a challenge, a checkpoint, consent), or nil. Each says to finish it in Instagram; their codes
+// are the ones Hachi answers with its "Instagram wants to check this login" message.
+func instagramSecurityCheckError(err error) error {
+	switch {
+	case errors.Is(err, httpclient.ErrConsentRequired):
+		return loginerrors.Consent
+	case errors.Is(err, httpclient.ErrChallengeRequired), errors.Is(err, httpclient.ErrCheckpointRequired):
+		return errInstagramWebCheckpointUnsupported
+	}
+	return nil
 }
 
 func (m *MetaNativeLogin) complete(ctx context.Context) (*bridgev2.LoginStep, error) {

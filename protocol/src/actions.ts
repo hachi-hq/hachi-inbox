@@ -60,7 +60,7 @@ import {
 } from "./model.ts";
 import { errorBody, type ErrorCode } from "./error-schema.ts";
 import { planKeepParams, planLimitsView } from "./plans.ts";
-import { HACHI_CHAT_AT_DOCS, HACHI_CHAT_FILES_MAX, HACHI_CHAT_WITH_WHO_DOC, HACHI_CHAT_WITH_DURING_DOC, HACHI_CHAT_WITH_LEAD_DOC, HACHI_CHAT_WITH_PARTS_DOC, HACHI_CHAT_WITH_WHY_DOC, HACHI_CHAT_FILE_MAX_BYTES, HACHI_CHAT_IMAGE_SIDE_MAX, HACHI_CHAT_WITH_BIG_FILES_DOC, HACHI_CHAT_WITH_DIMS_DOC, HACHI_CHAT_WITH_PEOPLE_DOC, HACHI_CHAT_WITH_FILES_DOC, HACHI_CHAT_WITH_LONG_DOC, HACHI_SESSIONS_ALL_DOC, HACHI_PUPS_ALL_DOC, MAX_HACHI_SESSIONS_PER_PUP, MAX_PUPS, hachiChatAt, hachiChatPerson, hachiChatFileDims, hachiChatTextOrNone, hachiChatView, hachiPupView, hachiSessionID, hachiSessionTitle, hachiSessionView, pupFile, pupFilePath, pupFileSaved, pupFilesList, pupID, sessionOwnerID, MAX_PUP_FILE_BYTES, PUP_FILE_CHUNK_BYTES, pupInstructions, pupName, avatarCode, avatarCodeOrNone } from "./hachi-chat.ts";
+import { HACHI_CHAT_AT_DOCS, HACHI_CHAT_FILES_MAX, HACHI_CHAT_WITH_WHO_DOC, HACHI_CHAT_WITH_DURING_DOC, HACHI_CHAT_WITH_LEAD_DOC, HACHI_CHAT_WITH_PARTS_DOC, HACHI_CHAT_WITH_WHY_DOC, HACHI_CHAT_FILE_MAX_BYTES, HACHI_CHAT_IMAGE_SIDE_MAX, HACHI_CHAT_WITH_BIG_FILES_DOC, HACHI_CHAT_WITH_DIMS_DOC, HACHI_CHAT_WITH_PEOPLE_DOC, HACHI_CHAT_WITH_FILES_DOC, HACHI_CHAT_WITH_LONG_DOC, HACHI_SESSIONS_ALL_DOC, HACHI_SESSIONS_WITH_FROM_DOC, HACHI_PUPS_ALL_DOC, MAX_HACHI_SESSIONS_PER_PUP, MAX_PUPS, hachiChatAt, hachiChatPerson, hachiChatFileDims, hachiChatTextOrNone, hachiChatView, hachiPupView, hachiSessionID, hachiSessionTitle, hachiSessionView, pupFile, pupFilePath, pupFileSaved, pupFilesList, pupID, sessionOwnerID, MAX_PUP_FILE_BYTES, PUP_FILE_CHUNK_BYTES, pupInstructions, pupName, avatarCode, avatarCodeOrNone } from "./hachi-chat.ts";
 import { microsoftGuid, outlookAccount, outlookDraftMessageID, outlookGrant, outlookKey, parseOutlookAccountID, parseOutlookChatID } from "./outlook.ts";
 import { oauthToken } from "./gmail.ts";
 import { MAIL_FOLDERS, MAIL_LABELS, MAIL_LABEL_OPS, mailInboxSettings, mailInboxShown } from "./mail.ts";
@@ -84,7 +84,7 @@ import {
 } from "./drafts.ts";
 import { decideAskParams, decideAskProblem, decideAskResult, listAsksParams, listAsksResult } from "./send-card.ts";
 import { MAX_RECENT_CHANNELS, MAX_SHOWN_DELEGATIONS, delegationInstruction, delegationRequestID, delegationView, raftChannel } from "./delegations.ts";
-import { MAX_TRIAGE_BACKFILL, MAX_TRIAGE_CATEGORIES, MAX_TRIAGE_ITEMS, MAX_TRIAGE_PINS, triageKeyState, triageOwnKey, triageBackfill, triageCategory, triageCategoryChoice, triageCategoryDraft, triageCategoryDraftParams, triageCategoryID, triageCategoryItem, triageCategorySave, triageLabel, triagePin, triagePinBefore, triagePinTarget, triageRules, triageSettings, triageUsage, triageView, triageRouting, triageRoutingView, triageRouteView, triageOverride, triageOverrideSave, triageOverrideSaveProblem, triageOverrideSaved, triageApprove, triageApproved, triageApprovalDeleted } from "./triage.ts";
+import { MAX_TRIAGE_BACKFILL, MAX_TRIAGE_CATEGORIES, MAX_TRIAGE_ITEMS, MAX_TRIAGE_PINS, triageKeyState, triageOwnKey, triageBackfill, triageCategory, triageCategoryChoice, triageCategoryDraft, triageCategoryDraftParams, triageCategoryID, triageCategoryItem, triageCategorySave, triageLabel, triagePin, triagePinBefore, triagePinTarget, triageRules, triageSettings, triageUsage, triageView, triageRouting, triageRoutingView, triageAgentAboutSave, triageRouteView, triageOverride, triageOverrideSave, triageOverrideSaveProblem, triageOverrideSaved, triageApprove, triageApproved, triageApprovalDeleted } from "./triage.ts";
 import { MAX_LIST_READ_MARKS, MAX_READ_MARKS, MAX_READ_MARKS_PER_SET, MAX_SKIP_READ_CHATS, chatReadUpTo, listReadMark, readMark } from "./read-marks.ts";
 import { PUP_LIBRARY_TEMPLATES_MAX, pupLibraryCard, pupTemplateFileView, pupTemplateID, pupTemplateLang } from "./pup-library.ts";
 import { MAX_VAULT_FILE_BYTES, MAX_VAULT_FOLDER_NAME, MAX_VAULT_INLINE_PULL_BYTES, MAX_VAULT_NOTE, MAX_VAULT_QUERY_WORDS, MAX_VAULT_TEXT_PUSH_BYTES, VAULT_FOLDER_KIND, vaultDeleteResult, vaultID, vaultItem, vaultPullResult, vaultPushParams, vaultPushResult, vaultPutParams, vaultPutResult, vaultSearchParams, vaultSearchResult } from "./vault.ts";
@@ -1668,8 +1668,8 @@ export const ACTIONS = {
 
   list_pups: define({
     description: "The owner's pups (HAC-102, hachi-chat.ts): their helpers, each with chats (sessions) of its own beside Hachi Main's, oldest first, each with what the owner wrote for it (instructions) when there is some, the avatar picked for it when there is one, and (task #471) the template it was made from. Task #471: `library`, the Pup library's shelf (pup-library.ts: each template's card in the page's language, what is inside it and its files), only to an Enterprise workspace whose company's machine runs Hachi and last said a version that installs templates; absent otherwise. Owner only.",
-    params: object({ sessions: optional(literal(true)), allSessions: optional(boolean()), allPups: optional(boolean()), withPeople: optional(boolean()), lang: optional(pupTemplateLang) }),
-    paramDocs: { allPups: HACHI_PUPS_ALL_DOC, lang: "The language the library's cards come in: en (the default) or zh.", sessions: "true: each pup comes with its sessions (as list_hachi_sessions gives them, newest first).", allSessions: `With sessions: true. ${HACHI_SESSIONS_ALL_DOC}`, withPeople: `With sessions: true. ${HACHI_CHAT_WITH_PEOPLE_DOC}` },
+    params: object({ sessions: optional(literal(true)), allSessions: optional(boolean()), allPups: optional(boolean()), withPeople: optional(boolean()), withFrom: optional(boolean()), lang: optional(pupTemplateLang) }),
+    paramDocs: { allPups: HACHI_PUPS_ALL_DOC, lang: "The language the library's cards come in: en (the default) or zh.", sessions: "true: each pup comes with its sessions (as list_hachi_sessions gives them, newest first).", allSessions: `With sessions: true. ${HACHI_SESSIONS_ALL_DOC}`, withPeople: `With sessions: true. ${HACHI_CHAT_WITH_PEOPLE_DOC}`, withFrom: `With sessions: true. ${HACHI_SESSIONS_WITH_FROM_DOC}` },
     defaults: {},
     result: object({ items: array(hachiPupView, { max: MAX_PUPS }), library: optional(array(pupLibraryCard, { max: PUP_LIBRARY_TEMPLATES_MAX })) }),
     write: false,
@@ -1724,8 +1724,8 @@ export const ACTIONS = {
 
   list_hachi_sessions: define({
     description: "A pup's sessions (HAC-102): each a chat of its own, newest first, with whether a turn runs in it and whether Hachi wrote since the owner read it. HAC-207: pup \"main\" lists Hachi's own sessions (one per chat handed off to Hachi on the company's machine; the Owner's alone: anyone else gets none). Owner only.",
-    params: object({ pup: sessionOwnerID, allSessions: optional(boolean()), withPeople: optional(boolean()) }),
-    paramDocs: { pup: "The pup's id (list_pups).", allSessions: HACHI_SESSIONS_ALL_DOC, withPeople: HACHI_CHAT_WITH_PEOPLE_DOC },
+    params: object({ pup: sessionOwnerID, allSessions: optional(boolean()), withPeople: optional(boolean()), withFrom: optional(boolean()) }),
+    paramDocs: { pup: "The pup's id (list_pups).", allSessions: HACHI_SESSIONS_ALL_DOC, withPeople: HACHI_CHAT_WITH_PEOPLE_DOC, withFrom: HACHI_SESSIONS_WITH_FROM_DOC },
     defaults: {},
     result: object({ items: array(hachiSessionView, { max: MAX_HACHI_SESSIONS_PER_PUP }) }),
     write: false,
@@ -2546,6 +2546,23 @@ export const ACTIONS = {
     streamed: false,
     beeper: "none (the cloud room's triage store)",
   }),
+  set_triage_agent_about: define({
+    description: "Set what an external agent handles: one line Auto-sort reads, as it reads a pup's instructions; an agent with a line is a choice of its own (its messages go to it). Empty about: no line, so it gets none. The agent must be one Auto-sort may hand to. Owner only.",
+    params: triageAgentAboutSave,
+    paramDocs: {
+      agentID: "The external agent (an allowed Raft or MCP agent, never Hachi's own)",
+      about: "What it handles, in the owner's words (empty: remove it)",
+      channel: "A Raft agent only: the channel its messages go to (absent: its DM)",
+    },
+    defaults: {},
+    result: triageRoutingView,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    beeper: "none (the cloud room's triage store)",
+  }),
   list_triage_routes: define({
     description: "Each sorted chat's v2 view: the v1 view plus the helper its newest message went to (You included), whether it is noise and whether it needs a reply from the owner. Metadata only. Owner only.",
     params: object({}),
@@ -2826,6 +2843,8 @@ export const ACTIONS = {
       sentence: "The owner's own sentence (kept as written)",
       id: "The category being edited (kept; left out of the overlap check)",
       writer: "false: Hachi's writer is not asked (the owner's words as they are); absent: as before",
+      agentID: "Preview this external agent's line instead of a category (with about)",
+      about: "With agentID: the line to try (what the agent handles)",
     },
     defaults: {},
     result: triageCategoryDraft,
