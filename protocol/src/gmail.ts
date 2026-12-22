@@ -116,10 +116,14 @@ export function parseGmailPhotoURL(url: unknown): { email: string; id: string } 
 
 // ---- Sign in with Google (cloud) and the token proxy (connector -> cloud) ----
 
-/** Exactly these: gmail.modify covers read, labels, drafts and send. */
-export const GOOGLE_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/gmail.modify"] as const;
+/**
+ * Exactly this one: gmail.modify covers read, labels, drafts and send, and says the address (users/me/profile). Asked alone,
+ * Google shows no box to tick. With openid and email beside it (until 2026-12-21, task #567) Gmail was a
+ * box that starts unticked, and people pressed Continue without it. Do not add a sign-in scope back.
+ */
+export const GOOGLE_SCOPES = ["https://www.googleapis.com/auth/gmail.modify"] as const;
 export const GOOGLE_SCOPE = GOOGLE_SCOPES.join(" ");
-export const GMAIL_MODIFY_SCOPE = GOOGLE_SCOPES[2];
+export const GMAIL_MODIFY_SCOPE = GOOGLE_SCOPES[0];
 
 /**
  * People's photos (task #23, phase 3), asked for only while the cloud's Worker var GOOGLE_PHOTO_SCOPES is "on" (they must be on

@@ -196,6 +196,8 @@ export function profilePicturePath(who: { own: true } | { id: string }, at?: num
 
 export const API_ROUTES = {
   me: { method: "GET", path: "/api/me" },
+  /** Task:#567: body setupStepBody (setup-steps.ts): a step of setting up that only the page sees, for product analytics. Response: {}. Sent once and never waited for. */
+  setupStep: { method: "POST", path: "/api/setup-step" },
   /** Body: the action's params. Response: apiResponse(action result). Humans never need approval. */
   action: { method: "POST", path: "/api/actions/{action}" },
   /**

@@ -26,13 +26,15 @@ func Network() bridges.Network {
 		FirstSyncQuiet: 90 * time.Second,
 		FirstSyncMax:   30 * time.Minute,
 		HistoryUnread:  historyUnread,
+		// A reconnect scanned with another number adds that number and leaves the old account as it was (2026-12-21).
+		KeepOverridden: true,
 	}
 }
 
 // historyUnread is the chat's unread count from the history sync. mautrix-whatsapp marks a
 // forward backfill read only when that count is 0, so bridgev2 alone cannot tell 3 unread from 100.
 func historyUnread(ctx context.Context, conn bridgev2.NetworkConnector, portal networkid.PortalKey) (int, bool, bool) {
-	wa, ok := conn.(*connector.WhatsAppConnector)
+	wa, ok := conn.(*Connector)
 	if !ok || wa.DB == nil {
 		return 0, false, false
 	}
@@ -75,5 +77,5 @@ func newConnector() (bridgev2.NetworkConnector, error) {
 	if err := cfg.PostProcess(); err != nil {
 		return nil, err
 	}
-	return wa, nil
+	return &Connector{wa}, nil
 }

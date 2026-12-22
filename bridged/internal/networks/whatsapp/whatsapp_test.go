@@ -9,7 +9,6 @@ import (
 	"testing"
 
 	"github.com/rs/zerolog"
-	"go.mau.fi/mautrix-whatsapp/pkg/connector"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
@@ -23,7 +22,7 @@ func TestWhatsAppStartsAndOffersFlows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wa := c.(*connector.WhatsAppConnector); wa.Config.OSName != "HACHI" || wa.Config.ArchiveTag != "m.lowpriority" {
+	if wa := c.(*whatsapp.Connector); wa.Config.OSName != "HACHI" || wa.Config.ArchiveTag != "m.lowpriority" {
 		t.Fatalf("settings not applied: %+v", wa.Config)
 	}
 	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: "test-token-0123456789", Networks: []bridges.Network{n},
@@ -62,7 +61,7 @@ func TestWhatsAppIgnoresTheInboxProxy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wa := c.(*connector.WhatsAppConnector); wa.Config.Proxy != "" || wa.Config.GetProxyURL != "" {
+	if wa := c.(*whatsapp.Connector); wa.Config.Proxy != "" || wa.Config.GetProxyURL != "" {
 		t.Fatal("WhatsApp took a proxy")
 	}
 	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {

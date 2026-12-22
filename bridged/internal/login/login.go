@@ -462,10 +462,10 @@ func retryable(err error) bool {
 }
 
 // completed cleans up after a finished login: a reconnect that came back as another account
-// logs the old one out (as bridgev2's provisioning API does).
+// logs the old one out (as bridgev2's provisioning API does), unless the network keeps both (KeepOverridden).
 func (s *Session) completed(login *bridgev2.UserLogin) {
 	s.cancel()
-	if s.override != nil && login != nil && s.override.ID != login.ID {
+	if s.override != nil && login != nil && s.override.ID != login.ID && !s.Bridge.Net.KeepOverridden {
 		s.override.Delete(s.Bridge.BR.BackgroundCtx, status.BridgeState{StateEvent: status.StateLoggedOut, Reason: "LOGIN_OVERRIDDEN"},
 			bridgev2.DeleteOpts{LogoutRemote: true})
 	}

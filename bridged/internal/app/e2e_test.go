@@ -763,3 +763,41 @@ func TestDebugEndpoints(t *testing.T) {
 		t.Fatalf("unknown profile: %d", code)
 	}
 }
+
+// Signing an account in again as somebody else: the old account is signed out (as bridgev2 does), but a network that says
+// KeepOverridden (WhatsApp, task #566) keeps both.
+func TestReconnectedAsAnotherAccount(t *testing.T) {
+	for _, keep := range []bool{false, true} {
+		t.Run(fmt.Sprintf("keep=%v", keep), func(t *testing.T) {
+			h := start(t, t.TempDir(), func(n *bridges.Network) { n.KeepOverridden = keep })
+			defer h.stop()
+			login := func(user string, body obj) {
+				var s, out obj
+				h.must("POST", "/v1/bridges/local-fakenet/login-sessions", body, &s)
+				step := s["currentStep"].(obj)
+				h.must("POST", "/v1/bridges/local-fakenet/login-sessions/"+s["loginSessionID"].(string)+"/steps/"+esc(step["stepID"].(string)),
+					obj{"type": "user_input", "fields": obj{"username": user, "password": "hunter2"}}, &out)
+				if out["status"] != "complete" {
+					t.Fatalf("login as %s: %v", user, out)
+				}
+			}
+			login("bob", obj{"flowID": "password"})
+			login("carol", obj{"flowID": "password", "accountID": "local-fakenet_bob"})
+			want := "local-fakenet_carol"
+			if keep {
+				want = "local-fakenet_bob local-fakenet_carol"
+			}
+			var have string
+			eventually(t, "the accounts to be "+want, func() bool {
+				var accs []obj
+				h.must("GET", "/v1/accounts", nil, &accs)
+				var ids []string
+				for _, a := range accs {
+					ids = append(ids, a["accountID"].(string))
+				}
+				have = strings.Join(ids, " ")
+				return have == want
+			})
+		})
+	}
+}

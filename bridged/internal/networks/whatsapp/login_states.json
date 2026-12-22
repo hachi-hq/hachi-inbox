@@ -1,0 +1,704 @@
+{
+  "about": "Every state of a WhatsApp sign-in (task #566): what the owner sees (says, in English) and the test id of what they press next. login_states_test.go goes red when the connector has a step, code or event that is not under `from`; web/test/browser/run.py whatsapp_login_states opens each one on a computer and a phone, in English and Chinese.",
+  "states": [
+    {
+      "id": "preparing",
+      "group": "normal",
+      "title": "Getting ready",
+      "how": "start-slow",
+      "says": "Getting your QR code",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "qr",
+      "group": "normal",
+      "title": "A QR code to scan",
+      "how": "state",
+      "says": "Scan with WhatsApp on your phone",
+      "next": "chat-login-alternative",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "qr-renewed",
+      "group": "normal",
+      "title": "The QR code ran out, a new one is there",
+      "how": "state",
+      "says": "Scan with WhatsApp on your phone",
+      "next": "chat-login-alternative",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-2"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "phone",
+      "group": "normal",
+      "title": "The phone number is asked for",
+      "how": "state",
+      "says": "Enter your WhatsApp number",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.whatsapp.login.phone",
+          "fields": [
+            {
+              "id": "phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "+1 555 0100"
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code",
+      "group": "normal",
+      "title": "A code to type on the phone",
+      "how": "state",
+      "says": "Tap the WhatsApp notification",
+      "next": "chat-login-other-number",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.code",
+          "show": "code",
+          "data": "ABCD-1234"
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "finishing",
+      "group": "normal",
+      "title": "The phone said yes, connecting",
+      "how": "state",
+      "says": "Confirmed on your phone",
+      "next": "chat-login-cancel",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "hachi.whatsapp.login.finishing",
+          "show": "nothing",
+          "instructions": "Your phone is linked. Connecting…"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "connected",
+      "group": "normal",
+      "title": "Connected",
+      "how": "state",
+      "says": "Connected",
+      "next": "chat-login-done-button",
+      "state": {
+        "status": "done",
+        "account": {
+          "name": "+1 555 010 0200"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "reconnect",
+      "group": "normal",
+      "title": "An account signs in again",
+      "how": "reconnect",
+      "says": "Scan with WhatsApp on your phone",
+      "next": "chat-login-cancel",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "number-short",
+      "group": "in-place",
+      "title": "The number is too short",
+      "how": "state",
+      "says": "This number is too short",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.whatsapp.login.phone",
+          "fields": [
+            {
+              "id": "phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "+1 555 0100"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.WHATSAPP.PHONE_NUMBER_TOO_SHORT",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.whatsapp.login.phone",
+          "fields": [
+            {
+              "id": "phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "+1 555 0100"
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "number-no-country",
+      "group": "in-place",
+      "title": "The number has no country code",
+      "how": "state",
+      "says": "Choose a country or region",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.whatsapp.login.phone",
+          "fields": [
+            {
+              "id": "phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "+1 555 0100"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.WHATSAPP.PHONE_NUMBER_NOT_INTERNATIONAL",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.whatsapp.login.phone",
+          "fields": [
+            {
+              "id": "phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "+1 555 0100"
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "number-refused",
+      "group": "in-place",
+      "title": "WhatsApp does not take the number",
+      "how": "state",
+      "says": "WhatsApp doesn’t recognize this number",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.whatsapp.login.phone",
+          "fields": [
+            {
+              "id": "phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "+1 555 0100"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.WHATSAPP.NUMBER_REFUSED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.whatsapp.login.phone",
+          "fields": [
+            {
+              "id": "phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "+1 555 0100"
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "rate-limited",
+      "group": "in-place",
+      "title": "Too many codes asked for",
+      "how": "state",
+      "says": "Too many attempts",
+      "next": "chat-login-qr-instead",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.whatsapp.login.phone",
+          "fields": [
+            {
+              "id": "phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "+1 555 0100"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.WHATSAPP.RATE_LIMITED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.whatsapp.login.phone",
+          "fields": [
+            {
+              "id": "phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "+1 555 0100"
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code-renewed",
+      "group": "in-place",
+      "title": "The code ran out, a new one is there",
+      "how": "state",
+      "says": "Here’s a new code",
+      "next": "chat-login-other-number",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.code",
+          "show": "code",
+          "data": "EFGH-5678"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.code",
+          "show": "code",
+          "data": "ABCD-1234"
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "network-lost",
+      "group": "in-place",
+      "title": "The page lost its connection",
+      "how": "poll-lost",
+      "says": "You’re offline",
+      "next": "chat-login-cancel",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "unreachable",
+      "group": "end",
+      "title": "WhatsApp cannot be reached",
+      "how": "start",
+      "says": "Can’t reach WhatsApp",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.WHATSAPP.UNREACHABLE",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "client-outdated",
+      "group": "end",
+      "title": "Our WhatsApp client is out of date",
+      "how": "start",
+      "says": "This one’s on us. Please try again later",
+      "next": "chat-login-close",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "FI.MAU.WHATSAPP.CLIENT_OUTDATED",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "passkey",
+      "group": "end",
+      "title": "WhatsApp asks for a passkey",
+      "how": "state",
+      "says": "Passkeys aren’t supported yet",
+      "next": "chat-login-close",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.WHATSAPP.PASSKEY",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "pair-error",
+      "group": "end",
+      "title": "The phone and Hachi could not finish",
+      "how": "state",
+      "says": "Couldn’t connect",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "FI.MAU.WHATSAPP.PAIR_ERROR",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "cut-off",
+      "group": "end",
+      "title": "WhatsApp cut it off",
+      "how": "state",
+      "says": "Couldn’t connect",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.WHATSAPP.CUT_OFF",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "temp-banned",
+      "group": "end",
+      "title": "The account is blocked for a while",
+      "how": "state",
+      "says": "WhatsApp has restricted this account",
+      "next": "chat-login-close",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.WHATSAPP.TEMP_BANNED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "multidevice-off",
+      "group": "end",
+      "title": "The phone's WhatsApp is too old",
+      "how": "state",
+      "says": "WhatsApp on your phone is out of date",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "FI.MAU.WHATSAPP.MULTIDEVICE_NOT_ENABLED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "replaced",
+      "group": "end",
+      "title": "Another sign-in was started",
+      "how": "state",
+      "says": "Sign-in moved to another window",
+      "next": "chat-login-again",
+      "state": {
+        "status": "cancelled"
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "inbox-offline",
+      "group": "end",
+      "title": "The inbox is offline",
+      "how": "start-offline",
+      "says": "Hachi is offline",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "ten-minutes",
+      "group": "end",
+      "title": "Nobody finished it in 10 minutes",
+      "how": "state",
+      "says": "QR code expired",
+      "next": "chat-login-again",
+      "state": {
+        "status": "expired"
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "cancel",
+      "group": "leave",
+      "title": "The owner cancels",
+      "how": "cancel",
+      "says": null,
+      "next": null,
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "page-closed",
+      "group": "leave",
+      "title": "The page closes",
+      "how": "leave",
+      "says": null,
+      "next": null,
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "other-number",
+      "group": "special",
+      "title": "Signed in again with another number: both are kept",
+      "how": "other-number",
+      "says": "Connected",
+      "next": "chat-login-done-button"
+    },
+    {
+      "id": "phone-silent",
+      "group": "special",
+      "title": "The phone shows an error we never hear of",
+      "how": "silent",
+      "says": "Trouble scanning?",
+      "next": "chat-login-trouble-scanning",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    },
+    {
+      "id": "never-seen",
+      "group": "special",
+      "title": "An ending nobody has seen yet",
+      "how": "state",
+      "says": "Try your phone number instead",
+      "next": "chat-login-alternative",
+      "state": {
+        "status": "failed"
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.whatsapp.login.qr",
+          "show": "qr",
+          "data": "qr-1"
+        }
+      }
+    }
+  ],
+  "from": {
+    "codes": {
+      "FI.MAU.WHATSAPP.CLIENT_OUTDATED": "client-outdated",
+      "FI.MAU.WHATSAPP.MULTIDEVICE_NOT_ENABLED": "multidevice-off",
+      "FI.MAU.WHATSAPP.PAIR_ERROR": "pair-error",
+      "FI.MAU.WHATSAPP.PHONE_NUMBER_TOO_SHORT": "number-short",
+      "FI.MAU.WHATSAPP.PHONE_NUMBER_NOT_INTERNATIONAL": "number-no-country",
+      "FI.MAU.WHATSAPP.RATE_LIMITED": "rate-limited",
+      "FI.MAU.WHATSAPP.LOGIN_TIMEOUT": "code-renewed",
+      "FI.MAU.WHATSAPP.LOGIN_UNEXPECTED_EVENT": "cut-off",
+      "FI.MAU.WHATSAPP.NOT_IMPLEMENTED": "passkey",
+      "HACHI.WHATSAPP.UNREACHABLE": "unreachable",
+      "HACHI.WHATSAPP.TEMP_BANNED": "temp-banned",
+      "HACHI.WHATSAPP.CUT_OFF": "cut-off",
+      "HACHI.WHATSAPP.NUMBER_REFUSED": "number-refused",
+      "HACHI.WHATSAPP.PASSKEY": "passkey"
+    },
+    "steps": {
+      "fi.mau.whatsapp.login.qr": "qr",
+      "fi.mau.whatsapp.login.phone": "phone",
+      "fi.mau.whatsapp.login.code": "code",
+      "fi.mau.whatsapp.login.passkey": "passkey",
+      "fi.mau.whatsapp.login.complete": "connected",
+      "hachi.whatsapp.login.finishing": "finishing"
+    },
+    "events": {
+      "QR": "qr",
+      "RotateADVSecret": "qr-renewed",
+      "QRScannedWithoutMultidevice": "multidevice-off",
+      "ClientOutdated": "client-outdated",
+      "PairPasskeyRequest": "passkey",
+      "PairPasskeyConfirmation": "passkey",
+      "PairPasskeyError": "passkey",
+      "PairSuccess": "finishing",
+      "PairError": "pair-error",
+      "Disconnected": "code-renewed",
+      "Connected": "cut-off",
+      "ConnectFailure": "cut-off",
+      "LoggedOut": "cut-off",
+      "TemporaryBan": "temp-banned",
+      "ManualLoginReconnect": "finishing"
+    }
+  }
+}

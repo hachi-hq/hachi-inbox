@@ -24,6 +24,24 @@ type MessengerHistoryLogin struct {
 
 var historyPINPattern = regexp.MustCompile(`^[0-9]{6}$`)
 
+// hachi patch (task:571): a restore that stopped before the PIN went to Messenger says so. Before, every
+// failure read "Couldn't restore encrypted history", so an owner whose PIN was never looked at tried it again and again.
+// Hachi's sign-in screen (web/src/chats/connect.tsx) knows these by "PIN wasn't checked".
+const (
+	historyNotConnectedMessage  = "Messenger isn't ready for encrypted chats on Hachi yet, so your PIN wasn't checked. Try again in a few minutes, or leave the PIN empty to finish signing in."
+	historyBackupUnreadMessage  = "Couldn't reach your saved Messenger history, so your PIN wasn't checked. Try again in a few minutes, or leave the PIN empty to finish signing in."
+	historyRestoreFailedMessage = "Couldn't restore encrypted history. You can leave the PIN empty to finish signing in."
+)
+
+// historyPINUncheckedError is a restore's failure before its PIN was sent to Messenger; message is for the owner.
+type historyPINUncheckedError struct {
+	message string
+	err     error
+}
+
+func (e *historyPINUncheckedError) Error() string { return "PIN not checked: " + e.err.Error() }
+func (e *historyPINUncheckedError) Unwrap() error { return e.err }
+
 func historyPINStep(message string) *bridgev2.LoginStep {
 	instructions := "Enter your Messenger secure storage PIN to restore encrypted chat history. Leave it empty to continue without restoring history."
 	if message != "" {
@@ -84,7 +102,11 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 		if errors.Is(err, types.ErrPleaseLogIn) || errors.Is(err, httpclient.ErrTokenInvalidated) {
 			return nil, loginerrors.TokenInvalidated
 		}
-		message := "Couldn't restore encrypted history. You can leave the PIN empty to finish signing in."
+		message := historyRestoreFailedMessage
+		var unchecked *historyPINUncheckedError
+		if errors.As(err, &unchecked) {
+			return historyPINStep(unchecked.message), nil
+		}
 		var recoveryErr *securehistory.RecoveryError
 		if errors.As(err, &recoveryErr) && recoveryErr.AttemptsRemaining != nil {
 			if *recoveryErr.AttemptsRemaining == 0 {
@@ -128,14 +150,14 @@ func (m *MessengerHistoryLogin) restoreHistory(ctx context.Context, client *Meta
 		return nil
 	}
 	if err := client.e2eeConnectWaiter.WaitTimeoutCtx(ctx, ConnectWaitTimeout); err != nil {
-		return err
+		return &historyPINUncheckedError{historyNotConnectedMessage, fmt.Errorf("encrypted chats not connected: %w", err)}
 	}
 	history := client.Client.GetSecureHistoryClient()
 	if m.historyBackup == nil {
 		var err error
 		m.historyBackup, err = history.GetBackup(ctx)
 		if err != nil {
-			return err
+			return &historyPINUncheckedError{historyBackupUnreadMessage, fmt.Errorf("failed to get backup: %w", err)}
 		}
 	}
 	recovery, err := history.RecoverPIN(ctx, m.historyBackup, pin)

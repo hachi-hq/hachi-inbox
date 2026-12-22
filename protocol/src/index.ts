@@ -33,6 +33,7 @@ export * from "./hachi-context.ts";
 export * from "./conversation.ts";
 export * from "./voice.ts";
 export * from "./chat-login.ts";
+export * from "./setup-steps.ts";
 export * from "./sync.ts";
 export * from "./actions.ts";
 export * from "./frames.ts";

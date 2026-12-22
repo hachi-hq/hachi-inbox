@@ -58,6 +58,9 @@ type Network struct {
 	// LoginError (optional) says what a sign-in error means where the connector's own words do not: it returns the
 	// error to show (a bridgev2.RespError, wrapping the original), or err itself.
 	LoginError func(err error) error
+	// KeepOverridden: a reconnect that came back as another account adds it and leaves the old one as it was. Without it
+	// the old one is logged out (as bridgev2's provisioning API does). WhatsApp (task #566).
+	KeepOverridden bool
 	// LoginHTTP (optional) is where a sign-in's own requests to the network go instead of straight from this
 	// machine (bridgev2.LoginStartParams.HTTP), or nil for straight. It is asked at each sign-in start, with the
 	// bridge's data directory. After the sign-in, the login's requests go straight again.

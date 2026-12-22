@@ -104,5 +104,22 @@ of the version named below (tests and testdata dropped) plus the patch listed, s
   back when a web switch fails part-way, so choosing the first profile next can't keep another profile's session.
   Tests: `pkg/instameow/login_account_manager_hachi_test.go` (a synthetic Instagram with two profiles) and
   `pkg/igconnector/login_native_hachi_test.go`, run by `scripts/bridged-test.ts`.
+  Backport (task:571): upstream 0896a57 (#718, 2026-12-03) "e2ee-register: register without fetching
+  ICDC", applied as it is (`pkg/messagix/e2ee-register.go`, `pkg/messagix/endpoints`). Meta removed `/v2/fb_icdc_fetch`
+  on every host on 2026-12-03, so every new device for encrypted chats failed with "failed to fetch ICDC metadata:
+  unexpected status code 404" and was tried again forever. Test: `pkg/messagix/e2ee_register_hachi_test.go` (a synthetic
+  Meta). Drop this note on an upgrade past upstream 0896a57.
+  Backport (task:571): upstream e7aba0f (#675, 2026-11-30) "client: drop old device keys when Meta
+  reissues an e2ee device ID" (`pkg/connector/client.go`). Every sign-in registers a new device, and whatsmeow's save of
+  one whose ID is already stored keeps the old keys, so encrypted chats broke at the bridge's next start. With a patch of
+  ours: upstream deletes the old device, saves the new one and saves the login one by one, and a failure in between lost
+  the old device or, at the next try, brought its keys back. `saveNewDevice` does the three in one transaction, and
+  `connectE2EE` lets go of the device on a failure, so the next try registers again. Test:
+  `pkg/connector/e2ee_device_hachi_test.go` (each step failing, then the retry). On an upgrade past e7aba0f keep both.
+  Patch (task:571): `pkg/connector/login_history.go` `historyPINUncheckedError`: a history restore that
+  stopped before the PIN went to Messenger (encrypted chats not connected, the backup not read) says that the PIN wasn't
+  checked; before, every failure read "Couldn't restore encrypted history". Hachi's PIN screen knows it by "PIN wasn't
+  checked", so keep those words. Test: `pkg/connector/login_history_hachi_test.go`. On an upgrade past upstream 286ba27
+  (a restore step of its own, with other words) look at both again.
   Drop this copy once upstream lets the caller give the device, resubmits credentials, dials with the
   current proxy and keeps the profile switch's security check typed.

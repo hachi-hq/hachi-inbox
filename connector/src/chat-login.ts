@@ -808,13 +808,17 @@ export function createChatLogin(o: ChatLoginOptions) {
       }, () => undefined);
       return err("CHAT_SERVICE_DOWN", "The sign-in did not start in time. Try again.");
     }
-    if (!r.ok) {
+    // The app refused the start and the bridge says why (WhatsApp cannot be reached, our client is out of date): a sign-in
+    // that ended, with that reason. As a failed call it read as the chat service being down, whatever had happened.
+    const refused = !r.ok && r.code && r.detail && r.code !== "FI.MAU.LOGIN_FAILED" ? { status: "failed", error: { code: r.code, message: r.detail } } : null;
+    if (!r.ok && !refused) {
       if (r.error.code === "CONFLICT") return err("CONFLICT", "Another sign-in is still finishing. Try again in a minute.");
       return { ok: false, error: r.error.code === "UNKNOWN_OUTCOME" ? makeError("CHAT_SERVICE_DOWN", "The sign-in did not start. Try again.") : r.error };
     }
-    if (!isObj(r.body) || typeof r.body.loginSessionID !== "string" || !r.body.loginSessionID) return err("CHAT_SERVICE_DOWN", "The sign-in did not start. Try again.");
+    const began = refused ?? (r.ok ? r.body : null);
+    if (!isObj(began) || (!refused && (typeof began.loginSessionID !== "string" || !began.loginSessionID))) return err("CHAT_SERVICE_DOWN", "The sign-in did not start. Try again.");
     const t = now();
-    const s: Session = { id: (o.newID ?? randomID)(), app: p.app, bridgeID, beeperID: r.body.loginSessionID, latest: r.body, startedAt: t, askedAt: t, macWindow: p.macWindow !== false, appWindow: p.appWindow === true, appRequests, wrote: 0, parts: null, answering: null, over: null, overAt: 0, checking: false, sending: 0, retryStep: null, window: null, windowStep: null, waiting: false, noWait: false, ctl: new AbortController() };
+    const s: Session = { id: (o.newID ?? randomID)(), app: p.app, bridgeID, beeperID: refused ? "" : began.loginSessionID, latest: began, startedAt: t, askedAt: t, macWindow: p.macWindow !== false, appWindow: p.appWindow === true, appRequests, wrote: 0, parts: null, answering: null, over: null, overAt: 0, checking: false, sending: 0, retryStep: null, window: null, windowStep: null, waiting: false, noWait: false, ctl: new AbortController() };
     sessions.set(s.id, s);
     return answer(s);
   }

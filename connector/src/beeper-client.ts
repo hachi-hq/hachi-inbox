@@ -8,8 +8,9 @@ export type BeeperClientOptions = { baseURL: string; token: string; timeoutMs?: 
  * `detail`: on a 4xx, Beeper's own one-line reason (its `message`), for refusals the owner should read (a file a network does not take).
  * `accountUnavailable`: hachi-bridged's 409 ACCOUNT_UNAVAILABLE or PAUSED (the chat's account is not connected, or the owner's
  * plan paused its chat app): nothing was done, and it changes once the owner links the account again or keeps the app.
+ * `code`: the bridge's own code for the failure, when it is a sign-in's (FI.MAU.…, HACHI.…: BRIDGE_CODE); `detail` is its words.
  */
-export type BeeperCall = { ok: true; status: number; body: any } | { ok: false; error: ErrorBody; detail?: string; status?: number; accountUnavailable?: true };
+export type BeeperCall = { ok: true; status: number; body: any } | { ok: false; error: ErrorBody; detail?: string; code?: string; status?: number; accountUnavailable?: true };
 /**
  * The request's cancel/deadline signal. Already aborted: the call is not made (TIMEOUT). `timeoutMs`:
  * this call's own limit instead of the client's (a sign-in step that waits for the phone).
@@ -109,6 +110,17 @@ function reasonIn(text: string): string | undefined {
   }
 }
 
+/** A sign-in's own error codes: the networks' (mautrix's FI.MAU.…) and hachi-bridged's (HACHI.…). */
+const BRIDGE_CODE = /^(?:FI\.MAU|HACHI)(?:\.[A-Z0-9_]+)+$/;
+function bridgeCodeIn(text: string): string | undefined {
+  try {
+    const c = (JSON.parse(text) as { code?: unknown } | null)?.code;
+    return typeof c === "string" && c.length <= 100 && BRIDGE_CODE.test(c) ? c : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function networkKind(e: unknown): "refused" | "timeout" | "other" {
   const err = e as { name?: string; code?: string; cause?: { code?: string } };
   if (err?.name === "TimeoutError" || err?.name === "AbortError") return "timeout";
@@ -175,7 +187,8 @@ export function createBeeperClient(o: BeeperClientOptions): BeeperClient {
     }
     if (res.status < 200 || res.status > 299) {
       const f = fail({ status: res.status, write }, reasonIn(text), pausedWords(res.status, text));
-      return accountUnavailable(res.status, text) ? { ...f, accountUnavailable: true } as BeeperCall : f;
+      const code = bridgeCodeIn(text);
+      return { ...f, ...(code ? { code } : {}), ...(accountUnavailable(res.status, text) ? { accountUnavailable: true } : {}) } as BeeperCall;
     }
     if (res.status === 204 || text === "") return { ok: true, status: res.status, body: null };
     try {

@@ -20,6 +20,7 @@ import (
 	"go.mau.fi/util/exsync"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/store"
+	"go.mau.fi/whatsmeow/store/sqlstore"
 	waTypes "go.mau.fi/whatsmeow/types"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
@@ -584,17 +585,17 @@ func (m *MetaClient) connectE2EE() error {
 		log.Info().Msg("Registering new e2ee device")
 		err = m.Client.RegisterE2EE(ctx, fbid)
 		if err != nil {
-			return fmt.Errorf("failed to register e2ee device: %w", err)
+			err = fmt.Errorf("failed to register e2ee device: %w", err)
+		} else {
+			err = m.saveNewDevice(ctx)
 		}
-		m.LoginMeta.WADeviceID = m.WADevice.ID.Device
-		err = m.WADevice.Save(ctx)
 		if err != nil {
-			return fmt.Errorf("failed to save whatsmeow device store: %w", err)
+			// hachi patch (task:571): the next try starts from what is stored, not from this device.
+			m.WADevice = nil
+			m.Client.SetDevice(nil)
+			return err
 		}
-		err = m.UserLogin.Save(ctx)
-		if err != nil {
-			return fmt.Errorf("failed to save device ID to user login: %w", err)
-		}
+		m.Client.SetDevice(m.WADevice)
 	}
 	m.E2EEClient, err = m.Client.PrepareE2EEClient()
 	if err != nil {
@@ -611,6 +612,54 @@ func (m *MetaClient) connectE2EE() error {
 	err = m.E2EEClient.Connect()
 	if err != nil {
 		return fmt.Errorf("failed to connect to e2ee socket: %w", err)
+	}
+	return nil
+}
+
+// saveNewDevice stores a device just registered and the login that points to it: both, or neither.
+//
+// Meta can give a new device the ID of an old one, and whatsmeow's own save keeps the old one's keys then, so the old one
+// goes first (upstream e7aba0f). hachi patch (task:571): in one transaction, so that a failure leaves the
+// old device, its sessions and the login as they were, and the next try registers again.
+func (m *MetaClient) saveNewDevice(ctx context.Context) error {
+	jid := *m.WADevice.ID
+	oldDeviceID := m.LoginMeta.WADeviceID
+	// DeviceStore wraps the database on its own, so what it writes is outside a transaction of the bridge's. A child is in it.
+	devices := sqlstore.NewWithWrappedDB(m.Main.Bridge.DB.Child("whatsmeow_version", nil, nil), nil)
+	err := m.Main.Bridge.DB.DoTxn(ctx, nil, func(ctx context.Context) error {
+		staleDevice, err := devices.GetDevice(ctx, jid)
+		if err != nil {
+			return fmt.Errorf("failed to check for existing whatsmeow device: %w", err)
+		} else if staleDevice != nil {
+			zerolog.Ctx(ctx).Warn().
+				Stringer("jid", jid).
+				Msg("Meta reissued an existing device ID, deleting old device keys from store")
+			err = devices.DeleteDevice(ctx, staleDevice)
+			if err != nil {
+				return fmt.Errorf("failed to delete old whatsmeow device: %w", err)
+			}
+		}
+		err = devices.PutDevice(ctx, m.WADevice)
+		if err != nil {
+			return fmt.Errorf("failed to save whatsmeow device store: %w", err)
+		}
+		m.LoginMeta.WADeviceID = jid.Device
+		err = m.UserLogin.Save(ctx)
+		if err != nil {
+			return fmt.Errorf("failed to save device ID to user login: %w", err)
+		}
+		return nil
+	})
+	if err != nil {
+		m.LoginMeta.WADeviceID = oldDeviceID
+		return err
+	}
+	// From here on it is DeviceStore's, as after a restart.
+	m.WADevice, err = m.Main.DeviceStore.GetDevice(ctx, jid)
+	if err != nil {
+		return fmt.Errorf("failed to load new whatsmeow device: %w", err)
+	} else if m.WADevice == nil {
+		return fmt.Errorf("new whatsmeow device %s not found in store", jid)
 	}
 	return nil
 }
