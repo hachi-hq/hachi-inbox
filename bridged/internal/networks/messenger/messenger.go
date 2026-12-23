@@ -40,6 +40,8 @@ func Network() bridges.Network {
 		// (thread_backfill), and each chat's messages through the backfill queue after that.
 		FirstSyncQuiet: 45 * time.Second,
 		FirstSyncMax:   10 * time.Minute,
+		// A reconnect as another account adds it and leaves the old one as it was (task #570).
+		KeepOverridden: true,
 		LoginError:     loginError,
 	}
 }

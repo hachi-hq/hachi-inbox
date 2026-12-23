@@ -3,8 +3,6 @@ package instagram_test
 import (
 	"context"
 	"encoding/json"
-	"errors"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -12,8 +10,6 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
-	"go.mau.fi/mautrix-meta/pkg/igconnector"
-	"maunium.net/go/mautrix/bridgev2"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
@@ -47,6 +43,9 @@ func TestInstagramStartsAndOffersFlows(t *testing.T) {
 	n := instagram.Network()
 	if n.BridgeID != "local-instagram" || n.Type != "instagramgo" || n.ChatNetwork != "Instagram" {
 		t.Fatalf("network: %+v", n)
+	}
+	if !n.KeepOverridden {
+		t.Fatal("a reconnect as another account would sign the old one out (task #570)")
 	}
 	c, err := n.NewConnector()
 	if err != nil {
@@ -145,25 +144,4 @@ func TestInstagramStartsAndOffersFlows(t *testing.T) {
 		t.Fatalf("cookies step: %+v", ck)
 	}
 	call(t, "DELETE", srv.URL+"/v1/bridges/local-instagram/login-sessions/"+ck.LoginSessionID, "", nil)
-}
-
-// Only the credentials step's no-reason CAA error is sent twice; a wrong password or another step is not.
-func TestRetrySubmit(t *testing.T) {
-	caa := bridgev2.RespError{ErrCode: "FI.MAU.META_CAA_FAILED", Err: "Instagram couldn't complete this sign-in step. Try again.", StatusCode: 400}
-	cases := []struct {
-		step string
-		err  error
-		want bool
-	}{
-		{igconnector.LoginStepIDCredentials, caa, true},
-		{igconnector.LoginStepIDCredentials, fmt.Errorf("wrapped: %w", caa), true},
-		{igconnector.LoginStepIDCredentials, bridgev2.RespError{ErrCode: "FI.MAU.META_INVALID_CREDENTIALS", Err: "Invalid username or password", StatusCode: 400}, false},
-		{igconnector.LoginStepIDCredentials, errors.New("plain"), false},
-		{"fi.mau.meta.instagram.auth_platform.verification_code", caa, false},
-	}
-	for _, c := range cases {
-		if got := instagram.Network().RetrySubmit(c.step, c.err); got != c.want {
-			t.Errorf("RetrySubmit(%s, %v) = %v, want %v", c.step, c.err, got, c.want)
-		}
-	}
 }

@@ -48,6 +48,8 @@ type UserLoginMetadata struct {
 	BrowserHeaders          http.Header                 `json:"browser_headers,omitempty"`
 	ConversationsSyncToken  string                      `json:"conversations_sync_token,omitempty"`
 	ConversationsSyncedUpTo jsontime.UnixMilli          `json:"conversations_synced_up_to,omitempty"`
+	// Hachi patch: the email or phone number of a password sign-in, filled in at the next one.
+	SignInName string `json:"hachi_sign_in_name,omitempty"`
 }
 
 type PortalMetadata struct {

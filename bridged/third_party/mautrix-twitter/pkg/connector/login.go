@@ -52,6 +52,8 @@ type TwitterLogin struct {
 	tc                *TwitterConnector
 	isMigration       bool // True if upgrading from main branch (had cookies but no encryption keys)
 	needsPINSetup     bool
+	pinUnread         bool // Hachi patch: whether the account has a passcode could not be read (LoginStepPINUnread)
+	pinAdded          bool // Hachi patch: this sign-in asked X to add a key for a new passcode
 	useCookieLogin    bool
 
 	loginHTTPTransport        http.RoundTripper
@@ -330,7 +332,7 @@ var (
 	ErrJuiceboxTransient = bridgev2.RespError{
 		ErrCode:    "FI.MAU.TWITTER.JUICEBOX_TRANSIENT",
 		Err:        "Temporary error. Try again.",
-		StatusCode: http.StatusInternalServerError,
+		StatusCode: http.StatusBadRequest, // Hachi patch: the passcode step stays (upstream: 500)
 	}
 	ErrMissingUserID = bridgev2.RespError{
 		ErrCode:    "FI.MAU.TWITTER.MISSING_USER_ID",
@@ -753,9 +755,10 @@ func makeAuthMethodStep(methods []twittermeow.WebLoginAuthMethod, errorLine stri
 }
 
 func makePINStep(errorLine string, isSetup bool) *bridgev2.LoginStep {
-	instructions := passcodeBodyRecover
+	stepID, instructions := LoginStepJuiceboxPIN, passcodeBodyRecover
 	fieldName := "Passcode"
 	if isSetup {
+		stepID = LoginStepPINCreate // Hachi patch: a step of its own
 		instructions = passcodeBodySetup
 		fieldName = "Create your PIN code"
 	}
@@ -764,7 +767,7 @@ func makePINStep(errorLine string, isSetup bool) *bridgev2.LoginStep {
 	}
 	return &bridgev2.LoginStep{
 		Type:         bridgev2.LoginStepTypeUserInput,
-		StepID:       LoginStepJuiceboxPIN,
+		StepID:       stepID,
 		Instructions: instructions,
 		UserInputParams: &bridgev2.LoginUserInputParams{
 			Fields: []bridgev2.LoginInputDataField{
@@ -807,7 +810,7 @@ func (t *TwitterLogin) startWithOverride(ctx context.Context, override *bridgev2
 	t.refreshPINSetupState(ctx, "Migration: failed to determine PIN setup state, using recovery prompt")
 
 	t.User.Log.Info().Msg("Migration: cookies validated, skipping to passcode step")
-	return makePINStep("", t.needsPINSetup), nil
+	return t.pinStep(), nil
 }
 
 func (t *TwitterLogin) SubmitCookies(ctx context.Context, cookies map[string]string) (*bridgev2.LoginStep, error) {
@@ -858,22 +861,22 @@ func (t *TwitterLogin) SubmitCookies(ctx context.Context, cookies map[string]str
 	profile, err := client.LoadMessagesPage(ctx)
 	if err != nil {
 		client.SetLoginHTTPTransport(nil)
-		return nil, wrapTwitterLoginError(err)
+		return nil, websiteError(err) // Hachi patch: the end
 	}
 	t.client = client
 	t.clientHTTPBrowser = viaApp
 	t.profile = profile
 	if _, err = t.ensureClientForPIN(ctx); err != nil {
 		log := t.log()
-		log.Warn().Err(err).Msg("Cookie login did not resolve an X user ID, requesting fresh cookies")
+		log.Warn().Err(err).Msg("Cookie login did not resolve an X user ID")
 		t.resetPINClientForLoginRetry()
-		return t.start(ctx)
+		return nil, ends(err) // Hachi patch: the end (upstream asks for fresh cookies with the same step)
 	}
 	t.persistClientCookiesAndUserID()
 
 	t.refreshPINSetupState(ctx, "Failed to determine PIN setup state, using recovery prompt")
 
-	return makePINStep("", t.needsPINSetup), nil
+	return t.pinStep(), nil
 }
 
 func parsePINInput(input map[string]string) (string, error) {
@@ -959,13 +962,15 @@ func (t *TwitterLogin) persistClientCookiesAndUserID() {
 	t.client.SetCurrentUserID(t.client.GetCurrentUserID())
 }
 
-func (t *TwitterLogin) refreshPINSetupState(ctx context.Context, warnMsg string) {
+func (t *TwitterLogin) refreshPINSetupState(ctx context.Context, warnMsg string) error {
 	needsPINSetup, err := t.detectPINSetupNeeded(ctx)
+	t.pinUnread = err != nil
 	if err != nil {
 		t.User.Log.Warn().Err(err).Msg(warnMsg)
-		return
+		return err
 	}
 	t.needsPINSetup = needsPINSetup
+	return nil
 }
 
 func (t *TwitterLogin) detectPINSetupNeeded(ctx context.Context) (bool, error) {
@@ -1060,7 +1065,7 @@ func selectRegisteredJuiceboxKey(
 func (t *TwitterLogin) selectRegisteredJuiceboxKey(ctx context.Context, data *response.GetPublicKeysResponse) (response.PublicKeyWithTokenMap, bool, error) {
 	logger := t.User.Log.With().Str("component", "juicebox").Logger()
 	return selectRegisteredJuiceboxKey(ctx, data, func(ctx context.Context, configJSON string, authTokens map[string]string) error {
-		return CheckJuiceboxRegistration(ctx, configJSON, authTokens, t.client.HTTP, logger)
+		return checkPasscode(ctx, configJSON, authTokens, t.client.HTTP, logger)
 	})
 }
 
@@ -1080,20 +1085,7 @@ func handleRecoverPasscodeError(err error) (*bridgev2.LoginStep, error, bool) {
 		return nil, nil, false
 	}
 
-	if recoverErr.GuessesRemaining == nil {
-		return makePINStep("Invalid passcode.", false), nil, true
-	}
-
-	guessesLeft := *recoverErr.GuessesRemaining
-	if guessesLeft > 0 {
-		guessWord := "guesses"
-		if guessesLeft == 1 {
-			guessWord = "guess"
-		}
-		return makePINStep(fmt.Sprintf("Invalid passcode. You have %d %s remaining.", guessesLeft, guessWord), false), nil, true
-	}
-
-	return nil, ErrJuiceboxLocked, true
+	return nil, wrongPasscode(recoverErr.GuessesRemaining), true // Hachi patch: an error with its code, not the step again
 }
 
 func mapCommonJuiceboxError(err error) error {
@@ -1119,6 +1111,7 @@ func (t *TwitterLogin) bootstrapJuiceboxPIN(ctx context.Context, pin string) (*K
 		return nil, "", fmt.Errorf("failed to generate first-time key material: %w", err)
 	}
 
+	t.pinAdded = true
 	requestVersion := strconv.FormatInt(time.Now().UnixMilli(), 10)
 	addResp, err := t.client.AddXChatPublicKey(ctx, &payload.AddXChatPublicKeyMutationVariables{
 		Version:         requestVersion,
@@ -1131,23 +1124,23 @@ func (t *TwitterLogin) bootstrapJuiceboxPIN(ctx context.Context, pin string) (*K
 		},
 	})
 	if err != nil {
-		return nil, "", wrapTwitterLoginError(fmt.Errorf("failed to register xchat public key: %w", err))
+		return nil, "", chatError(fmt.Errorf("failed to register xchat public key: %w", err), errPasscodeNotSaved)
 	}
 	if len(addResp.Errors) > 0 {
-		return nil, "", fmt.Errorf("failed to register xchat public key: %s", addResp.Errors[0].Message)
+		return nil, "", passcodeError(fmt.Errorf("failed to register xchat public key: %s", addResp.Errors[0].Message), errPasscodeNotSaved)
 	}
 
 	juiceboxConfigJSON, authTokens := resolveJuiceboxConfigAndTokens(addResp.Data.UserAddPublicKey.TokenMap)
 	if juiceboxConfigJSON == "" {
-		return nil, "", fmt.Errorf("xchat public key registration returned empty juicebox config")
+		return nil, "", passcodeError(fmt.Errorf("xchat public key registration returned empty juicebox config"), errPasscodeNotSaved)
 	}
 	if len(authTokens) == 0 {
-		return nil, "", fmt.Errorf("xchat public key registration returned no juicebox auth tokens")
+		return nil, "", passcodeError(fmt.Errorf("xchat public key registration returned no juicebox auth tokens"), errPasscodeNotSaved)
 	}
 
 	signingKeyVersion := strings.TrimSpace(addResp.Data.UserAddPublicKey.Version)
 	if signingKeyVersion == "" {
-		return nil, "", fmt.Errorf("xchat public key registration returned empty key version")
+		return nil, "", passcodeError(fmt.Errorf("xchat public key registration returned empty key version"), errPasscodeNotSaved)
 	}
 
 	juiceboxLogger := t.User.Log.With().Str("component", "juicebox").Logger()
@@ -1157,7 +1150,7 @@ func (t *TwitterLogin) bootstrapJuiceboxPIN(ctx context.Context, pin string) (*K
 		Int("max_guess_count", addResp.Data.UserAddPublicKey.TokenMap.MaxGuessCount).
 		Msg("Juicebox bootstrap parameters")
 
-	err = RegisterSecretToJuicebox(
+	err = savePasscode(
 		ctx,
 		juiceboxConfigJSON,
 		authTokens,
@@ -1169,10 +1162,7 @@ func (t *TwitterLogin) bootstrapJuiceboxPIN(ctx context.Context, pin string) (*K
 		juiceboxLogger,
 	)
 	if err != nil {
-		if mappedErr := mapCommonJuiceboxError(err); mappedErr != nil {
-			return nil, "", mappedErr
-		}
-		return nil, "", fmt.Errorf("failed to bootstrap juicebox secret: %w", err)
+		return nil, "", passcodeError(fmt.Errorf("failed to bootstrap juicebox secret: %w", err), errPasscodeNotSaved)
 	}
 
 	return &KeyBackupData{
@@ -1197,18 +1187,12 @@ func (t *TwitterLogin) recoverJuiceboxPIN(
 		Int("auth_tokens_count", len(authTokens)).
 		Msg("Juicebox recovery parameters")
 
-	keys, err := RecoverKeysFromJuicebox(ctx, juiceboxConfigJSON, authTokens, pin, "", t.client.HTTP, juiceboxLogger)
+	keys, err := openPasscode(ctx, juiceboxConfigJSON, authTokens, pin, "", t.client.HTTP, juiceboxLogger)
 	if err != nil {
 		if retryStep, handledErr, handled := handleRecoverPasscodeError(err); handled {
 			return nil, "", retryStep, handledErr
 		}
-		if mappedErr := mapCommonJuiceboxError(err); mappedErr != nil {
-			return nil, "", nil, mappedErr
-		}
-		if errors.Is(err, juiceboxgo.ErrNotRegistered) {
-			return nil, "", nil, ErrJuiceboxNotRegistered
-		}
-		return nil, "", nil, fmt.Errorf("failed to recover keys: %w", err)
+		return nil, "", nil, passcodeError(fmt.Errorf("failed to recover keys: %w", err), errPasscodeNotChecked)
 	}
 
 	// SigningKeyVersion comes from the API response, not Juicebox (binary data doesn't include it).
@@ -1221,9 +1205,13 @@ func (t *TwitterLogin) SubmitUserInput(ctx context.Context, input map[string]str
 		if err != nil && twittermeow.IsClientHTTPError(err) {
 			log := t.log()
 			log.Warn().Err(err).Msg("Login client failed to execute a proxied request during PIN setup")
-			return makePINStep(clientHTTPFailureInstructions, t.needsPINSetup), nil
+			err = fmt.Errorf("%w: %w", errPhoneLeft, err) // Hachi patch: the step stays, with why
 		}
-		return step, err
+		if err != nil {
+			// Hachi patch: with what is known of the account by now (one that could not be read may be read since).
+			return t.pinStep(), err
+		}
+		return step, nil
 	}
 	if _, ok := input[loginFieldAuthMethod]; ok {
 		return t.mapClientHTTPFailure(t.submitWebAuthMethodInput(ctx, input))
@@ -1720,7 +1708,7 @@ func (t *TwitterLogin) completeWebLogin(ctx context.Context) (*bridgev2.LoginSte
 	// first-time setup must route AddXChatPublicKey through the user's device.
 	t.clearWebLoginInputs()
 
-	return makePINStep("", t.needsPINSetup), nil
+	return t.pinStep(), nil
 }
 
 func webLoginErrorInstructions(err error) string {
@@ -1767,7 +1755,7 @@ func (t *TwitterLogin) submitPINInput(ctx context.Context, input map[string]stri
 	// Get recovery config from X API
 	publicKeysResp, err := t.client.GetPublicKeys(ctx, []string{currentUserID})
 	if err != nil {
-		return nil, wrapTwitterLoginError(fmt.Errorf("failed to get public keys: %w", err))
+		return nil, chatError(fmt.Errorf("failed to get public keys: %w", err), errNotAnswered)
 	}
 
 	var (
@@ -1777,7 +1765,14 @@ func (t *TwitterLogin) submitPINInput(ctx context.Context, input map[string]stri
 
 	keyData, hasJuiceboxCandidates, selectionErr := t.selectRegisteredJuiceboxKey(ctx, publicKeysResp)
 	needsPINSetup := !hasJuiceboxCandidates
-	t.needsPINSetup = needsPINSetup
+	// Hachi patch: a passcode is made only where the person was asked for a new one, and one typed as new is never used up
+	// as a try at the one the account has.
+	if t.needsPINSetup && t.pinAdded && errors.Is(selectionErr, juiceboxgo.ErrNotRegistered) {
+		needsPINSetup = true // our own try before this one added a key, and its passcode was not saved
+	}
+	if (needsPINSetup || selectionErr == nil) && t.pinIs(needsPINSetup) {
+		return t.pinStep(), nil
+	}
 	if needsPINSetup {
 		keys, signingKeyVersion, err = t.bootstrapJuiceboxPIN(ctx, pin)
 		if err != nil {
@@ -1785,13 +1780,12 @@ func (t *TwitterLogin) submitPINInput(ctx context.Context, input map[string]stri
 		}
 	} else {
 		if selectionErr != nil {
-			if mappedErr := mapCommonJuiceboxError(selectionErr); mappedErr != nil {
-				return nil, mappedErr
+			// Hachi patch: no try left before this passcode was sent (upstream: an unknown error).
+			var recoverErr *juiceboxgo.RecoverError
+			if errors.As(selectionErr, &recoverErr) {
+				return nil, errPasscodeLockedBefore
 			}
-			if errors.Is(selectionErr, juiceboxgo.ErrNotRegistered) {
-				return nil, ErrJuiceboxNotRegistered
-			}
-			return nil, wrapTwitterLoginError(fmt.Errorf("failed to select registered juicebox key: %w", selectionErr))
+			return nil, passcodeError(fmt.Errorf("failed to select registered juicebox key: %w", selectionErr), errNotAnswered)
 		}
 		var retryStep *bridgev2.LoginStep
 		keys, signingKeyVersion, retryStep, err = t.recoverJuiceboxPIN(ctx, pin, keyData)

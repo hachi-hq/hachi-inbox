@@ -43,6 +43,9 @@ func TestLinkedInStartsAndOffersFlows(t *testing.T) {
 	if n.BridgeID != "local-linkedin" || n.Type != "linkedin" || n.ChatNetwork != "LinkedIn" {
 		t.Fatalf("network: %+v", n)
 	}
+	if !n.KeepOverridden {
+		t.Fatal("a reconnect as another account would sign the old one out (task #570)")
+	}
 	c, err := n.NewConnector()
 	if err != nil {
 		t.Fatal(err)

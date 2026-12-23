@@ -75,6 +75,8 @@ type UserLoginMetadata struct {
 	NativePushKeys         *pushcrypto.NativePushKeys    `json:"native_push_keys,omitempty"`
 	InstagramNativeSession *types.InstagramNativeSession `json:"instagram_native_session,omitempty"`
 	HistoryDevice          *securehistory.Device         `json:"history_device,omitempty"`
+	// LoginName (hachi patch): the email or username typed at the last Messenger sign-in, for the next one to fill in.
+	LoginName string `json:"login_name,omitempty"`
 
 	// Thread backfill state
 	BackfillCompleted     bool   `json:"backfill_completed,omitempty"`
@@ -86,6 +88,9 @@ func (m *UserLoginMetadata) CopyFrom(other any) {
 	updated := *other.(*UserLoginMetadata)
 	if m.Platform.IsMessenger() && updated.Platform.IsMessenger() && m.HistoryDevice != nil {
 		updated.HistoryDevice = m.HistoryDevice
+	}
+	if updated.LoginName == "" { // hachi patch: a sign-in on the website does not know it
+		updated.LoginName = m.LoginName
 	}
 	*m = updated
 }

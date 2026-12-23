@@ -86,6 +86,20 @@ func fromErr(err error) *Error {
 	return apiErr(http.StatusInternalServerError, "FI.MAU.LOGIN_FAILED", err.Error())
 }
 
+// ActionField, sent as a step's only field, asks for one of its actions in place of an answer to it ("send the code
+// again"). A bridge from before this answers it as a missing field and changes nothing.
+const ActionField = "hachi.action"
+
+// Actor is a login process whose steps take actions.
+type Actor interface {
+	bridgev2.LoginProcessUserInput
+	// Actions are those the step on show takes.
+	Actions() []string
+	// Act does one. On a form step it gives what comes next. On a display step Wait is running meanwhile (LinkedIn's
+	// approval, "use a code instead"): Act only tells it, and Wait gives what comes next.
+	Act(ctx context.Context, action string) (*bridgev2.LoginStep, error)
+}
+
 type Manager struct {
 	Log zerolog.Logger
 	// Account renders a finished login as a Beeper Account.
@@ -115,6 +129,7 @@ type Session struct {
 	override *bridgev2.UserLogin
 	ctx      context.Context
 	cancel   context.CancelFunc
+	aborted  sync.Once
 
 	mu      sync.Mutex
 	status  string
@@ -291,14 +306,14 @@ func (m *Manager) Create(ctx context.Context, b *bridges.Bridge, flowID, account
 	case r := <-done:
 		stopWatch()
 		s.logStep("started", "", r.step, r.err, time.Since(began))
-		s.finish(r.step, r.err)
+		s.started(r.step, r.err)
 	case <-changed:
 		// The start sent a request to the app (or the session ended): answer with it, finish when it does.
 		go func() {
 			r := <-done
 			stopWatch()
 			s.logStep("started", "", r.step, r.err, time.Since(began))
-			s.finish(r.step, r.err)
+			s.started(r.step, r.err)
 		}()
 	case <-time.After(startLimit):
 		stopWatch()
@@ -358,16 +373,21 @@ func (s *Session) fail(e *Error) {
 	s.abort()
 }
 
-// abort stops the process and its context.
+// abort stops the process and its context, once (a session that failed can be cancelled while it still stops).
 func (s *Session) abort() {
-	if s.process != nil {
-		s.process.Cancel()
-	}
-	s.cancel()
+	s.aborted.Do(func() {
+		if s.process != nil {
+			s.process.Cancel()
+		}
+		s.cancel()
+	})
 }
 
 // finish applies a step's outcome.
-func (s *Session) finish(next *bridgev2.LoginStep, err error) {
+func (s *Session) finish(next *bridgev2.LoginStep, err error) { s.show(next, nil, err) }
+
+// show is finish for a step that comes with why the person is asked for it (why; nil: nothing was wrong).
+func (s *Session) show(next *bridgev2.LoginStep, why *Error, err error) {
 	s.mu.Lock()
 	if !active(s.status) {
 		s.mu.Unlock()
@@ -392,7 +412,7 @@ func (s *Session) finish(next *bridgev2.LoginStep, err error) {
 			return
 		}
 	}
-	s.err = nil
+	s.err = why
 	s.step = next
 	startWait := false
 	switch next.Type {
@@ -427,6 +447,16 @@ func (s *Session) finish(next *bridgev2.LoginStep, err error) {
 	if startWait {
 		go s.waitLoop()
 	}
+}
+
+// started applies the outcome of a start or a submit: finish, but one that gives both a form and an error the person can
+// fix (a reconnect whose saved number the network refuses, a wrong PIN whose form changed) shows that form with the error.
+func (s *Session) started(next *bridgev2.LoginStep, err error) {
+	if next != nil && next.Type == bridgev2.LoginStepTypeUserInput && retryable(err) {
+		s.show(next, s.fromErr(err), nil)
+		return
+	}
+	s.finish(next, err)
 }
 
 // settle waits (at most settleLimit, or until the session ends) for a just-finished login to stop
@@ -540,8 +570,21 @@ func (s *Session) Submit(ctx context.Context, stepID, typ string, fields map[str
 		return apiErr(http.StatusBadRequest, "VALIDATION_ERROR", "This step takes type "+string(step.Type))
 	}
 	changed := s.changed
+	actor, _ := s.process.(Actor)
+	action := fields[ActionField]
+	acts := actor != nil && action != "" && len(fields) == 1
 	if step.Type == bridgev2.LoginStepTypeDisplayAndWait {
+		if acts && !slices.Contains(actor.Actions(), action) {
+			s.mu.Unlock()
+			return apiErr(http.StatusBadRequest, "VALIDATION_ERROR", "This step has no such action")
+		}
 		s.mu.Unlock()
+		if acts {
+			s.m.Log.Info().Str("session", s.ID).Str("network", s.Bridge.Net.Name).Str("flow", s.FlowID).Str("step", stepID).Str("action", action).Msg("Login step action")
+			if _, err := actor.Act(s.ctx, action); err != nil {
+				return s.fromErr(err)
+			}
+		}
 		wait(ctx, changed, MaxWait)
 		return nil
 	}
@@ -551,7 +594,12 @@ func (s *Session) Submit(ctx context.Context, stepID, typ string, fields map[str
 		wait(ctx, changed, MaxWait)
 		return nil
 	}
-	clean, verr := validate(step, fields)
+	clean, verr := fields, (*Error)(nil)
+	if !acts {
+		clean, verr = validate(step, fields)
+	} else if !slices.Contains(actor.Actions(), action) {
+		verr = apiErr(http.StatusBadRequest, "VALIDATION_ERROR", "This step has no such action")
+	}
 	if verr != nil {
 		s.mu.Unlock()
 		return verr
@@ -574,6 +622,10 @@ func (s *Session) Submit(ctx context.Context, stepID, typ string, fields map[str
 					err = errors.New("the login stopped unexpectedly")
 				}
 			}()
+			if acts {
+				next, err = actor.Act(s.ctx, action)
+				return
+			}
 			switch step.Type {
 			case bridgev2.LoginStepTypeUserInput:
 				p, ok := s.process.(bridgev2.LoginProcessUserInput)
@@ -598,14 +650,14 @@ func (s *Session) Submit(ctx context.Context, stepID, typ string, fields map[str
 		s.logStep("step submitted", step.StepID, next, err, time.Since(began))
 		s.mu.Lock()
 		s.busy = false
-		if retryable(err) && active(s.status) {
+		if retryable(err) && active(s.status) && (next == nil || next.Type != bridgev2.LoginStepTypeUserInput) {
 			s.err = s.fromErr(err)
 			s.signalLocked()
 			s.mu.Unlock()
 			return
 		}
 		s.mu.Unlock()
-		s.finish(next, err)
+		s.started(next, err)
 	}()
 	select {
 	case <-done:
@@ -620,9 +672,10 @@ func (s *Session) Submit(ctx context.Context, stepID, typ string, fields map[str
 // submit has not come back yet: where a sign-in hangs, with nothing else to say so.
 func (s *Session) watch(what, step string, began time.Time) (stop func()) {
 	quit := make(chan struct{})
+	every := stillRunningEvery
 	var once sync.Once
 	go func() {
-		t := time.NewTicker(stillRunningEvery)
+		t := time.NewTicker(every)
 		defer t.Stop()
 		for {
 			select {
@@ -766,7 +819,9 @@ func (s *Session) View() map[string]any {
 	if s.LoginID != "" {
 		out["loginID"] = s.LoginID
 	}
-	if s.err != nil && s.pending == nil {
+	// While an answer is with the app, the refusal of the one before it is over: shown still, a second refusal that says the
+	// same could not be told from the first (task #570).
+	if s.err != nil && s.pending == nil && !s.busy {
 		out["error"] = map[string]any{"code": s.err.Code, "message": s.err.Message}
 	}
 	return out

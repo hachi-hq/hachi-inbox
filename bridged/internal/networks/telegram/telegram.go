@@ -8,9 +8,11 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"go.mau.fi/mautrix-telegram/pkg/connector"
+	"go.mau.fi/mautrix-telegram/pkg/gotd/exchange"
 	"maunium.net/go/mautrix/bridgev2"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
@@ -55,13 +57,19 @@ func Network() bridges.Network {
 		// The chats come at the login, each chat's messages through the backfill queue after that.
 		FirstSyncQuiet: 45 * time.Second,
 		FirstSyncMax:   10 * time.Minute,
+		// A reconnect as another account adds it and leaves the old one as it was (task #570).
+		KeepOverridden: true,
 	}
 }
 
-// Connector is mautrix-telegram's connector with only the flows in FlowOrder. Every other method (and
-// every optional bridgev2 interface it implements) is the connector's own.
+// Connector is mautrix-telegram's connector with only the flows in FlowOrder and HACHI's own sign-in for them (login).
+// Every other method (and every optional bridgev2 interface it implements) is the connector's own.
 type Connector struct {
 	*connector.TelegramConnector
+
+	keys   []exchange.PublicKey   // a test's own server; none: Telegram's
+	turn   chan struct{}          // held by the one add that runs
+	adding atomic.Pointer[adding] // the account it is making
 }
 
 // GetLoginFlows lists the flows in FlowOrder, in that order, and no others.
@@ -78,12 +86,17 @@ func (c *Connector) GetLoginFlows() []bridgev2.LoginFlow {
 	return out
 }
 
-// CreateLogin refuses the flows that are not offered.
+// CreateLogin is HACHI's own sign-in; the flows that are not offered are refused.
 func (c *Connector) CreateLogin(ctx context.Context, user *bridgev2.User, flowID string) (bridgev2.LoginProcess, error) {
 	if !slices.Contains(FlowOrder, flowID) {
 		return nil, bridgev2.ErrInvalidLoginFlowID
 	}
-	return c.TelegramConnector.CreateLogin(ctx, user, flowID)
+	l := newLogin(c.Bridge.BackgroundCtx, flowID)
+	l.dial = c.dial
+	l.add = func(ctx context.Context, session connector.UserLoginSession, phone string) (*bridgev2.LoginStep, error) {
+		return c.add(ctx, user, session, flowID, phone)
+	}
+	return l, nil
 }
 
 func newConnector() (bridgev2.NetworkConnector, error) {
@@ -107,5 +120,5 @@ func newConnector() (bridgev2.NetworkConnector, error) {
 	if err := cfg.PostProcess(); err != nil {
 		return nil, err
 	}
-	return &Connector{TelegramConnector: tc}, nil
+	return &Connector{TelegramConnector: tc, turn: make(chan struct{}, 1)}, nil
 }

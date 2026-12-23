@@ -50,6 +50,9 @@ func TestTwitterStartsAndOffersFlows(t *testing.T) {
 	if n.BridgeID != "local-twitter" || n.Type != "twitter" || n.ChatNetwork != "Twitter/X" {
 		t.Fatalf("network: %+v", n)
 	}
+	if !n.KeepOverridden {
+		t.Fatal("a reconnect as another account would sign the old one out (task #570)")
+	}
 	c, err := n.NewConnector()
 	if err != nil {
 		t.Fatal(err)
@@ -129,7 +132,7 @@ func TestLoginErrorCloudflare(t *testing.T) {
 	}
 	cf := fmt.Errorf("%w: %w", connector.ErrLoginUnknown, fmt.Errorf("failed to send main page request: %w", fmt.Errorf("%w: %w", twittermeow.ErrCloudflareChallenge, errors.New("HTTP 403"))))
 	var re bridgev2.RespError
-	if got := le(cf); !errors.As(got, &re) || re.ErrCode != "HACHI.X_CLOUDFLARE_CHALLENGE" || !strings.Contains(re.Err, "security check") || re.StatusCode != http.StatusBadGateway {
+	if got := le(cf); !errors.As(got, &re) || re.ErrCode != "HACHI.X_CLOUDFLARE_CHALLENGE" || strings.Contains(re.Err, "Mac") || !strings.Contains(re.Err, "security check") || re.StatusCode != http.StatusBadGateway {
 		t.Fatalf("cloudflare: got %v (%+v)", got, re)
 	} else if !errors.Is(got, twittermeow.ErrCloudflareChallenge) {
 		t.Fatal("the original error is not kept")
@@ -271,8 +274,83 @@ func TestClientHTTPSignIn(t *testing.T) {
 		}
 	}
 	t.Logf("requests through the app: %d %v; then %s", len(seen), seen, sess.Status)
-	// The passcode step comes next: X's key list could not be read, so the bridge asks to recover with it.
-	if sess.Status != "waiting_for_input" || len(seen) < 2 {
+	// The passcode step comes next, the one that says X's key list could not be read (task #570).
+	if sess.Status != "waiting_for_input" || len(seen) < 2 || sess.CurrentStep.StepID != connector.LoginStepPINUnread {
 		t.Fatalf("after the requests: %d %+v", len(seen), sess)
+	}
+	// Its action reads the list again, through the phone; an account with no passcode is asked for a new one.
+	answer := func(body string) {
+		t.Helper()
+		if sess.Status != "waiting_for_request" {
+			t.Fatalf("no request to answer: %+v", sess)
+		}
+		step := sess.CurrentStep.StepID
+		sess = clientSession{}
+		if st := call(t, "POST", base+"/"+id+"/steps/"+step, body, &sess); st != http.StatusOK {
+			t.Fatalf("answer: %d %+v", st, sess)
+		}
+	}
+	send := func(step, fields string) {
+		t.Helper()
+		sess = clientSession{}
+		if st := call(t, "POST", base+"/"+id+"/steps/"+step, `{"type":"user_input","fields":`+fields+`}`, &sess); st != http.StatusOK {
+			t.Fatalf("%s: %d %+v", step, st, sess)
+		}
+	}
+	const gone = `{"type":"http_response","failed":true,"code":"ERR_RAW_REQUEST_NETWORK"}`
+	stays := func(step, code string) {
+		t.Helper()
+		if sess.Status != "waiting_for_input" || sess.CurrentStep.StepID != step || sess.Error == nil || sess.Error.Code != code {
+			t.Fatalf("want %s with %s: %+v %+v", step, code, sess, sess.Error)
+		}
+	}
+	send(connector.LoginStepPINUnread, `{"hachi.action":"read-again"}`)
+	answer(gone)
+	stays(connector.LoginStepPINUnread, "HACHI.TWITTER.PHONE_LEFT")
+	send(connector.LoginStepPINUnread, `{"hachi.action":"read-again"}`)
+	answer(`{"type":"http_response","status":200,"headers":[["Content-Type","application/json"]],"bodyBase64":"` +
+		base64.StdEncoding.EncodeToString([]byte(`{"data":{"user_results_by_rest_ids":[{"rest_id":"1948","result":{"get_public_keys":{}}}]}}`)) + `"}`)
+	if sess.Status != "waiting_for_input" || sess.CurrentStep.StepID != connector.LoginStepPINCreate || sess.Error != nil {
+		t.Fatalf("read again: %+v %+v", sess, sess.Error)
+	}
+	// The phone goes away over a passcode: the step stays and says so.
+	send(connector.LoginStepPINCreate, `{"pin":"0000"}`)
+	answer(gone)
+	stays(connector.LoginStepPINCreate, "HACHI.TWITTER.PHONE_LEFT")
+	// X refuses the session itself: the end.
+	send(connector.LoginStepPINCreate, `{"pin":"0000"}`)
+	answer(`{"type":"http_response","status":401,"headers":[["Content-Type","application/json"]],"bodyBase64":"` +
+		base64.StdEncoding.EncodeToString([]byte(`{"errors":[{"code":32,"message":"x"}]}`)) + `"}`)
+	if sess.Status != "failed" || sess.Error == nil || sess.Error.Code != "FI.MAU.TWITTER.BAD_COOKIES" {
+		t.Fatalf("session refused: %+v %+v", sess, sess.Error)
+	}
+}
+
+// The phone goes away while x.com's session is checked: the sign-in ends and says so (task #570). It used to show x.com's
+// step again, which nobody could answer.
+func TestPhoneLeavesAfterTheWebsite(t *testing.T) {
+	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: token, Networks: []bridges.Network{twitter.Network()},
+		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.ErrorLevel)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	if err = a.StartBridges(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(a.Handler())
+	defer srv.Close()
+	base := srv.URL + "/v1/bridges/local-twitter/login-sessions"
+	var sess clientSession
+	call(t, "POST", base, `{"flowID":"cookies","clientHTTP":true}`, &sess)
+	id := sess.LoginSessionID
+	call(t, "POST", base+"/"+id+"/steps/fi.mau.twitter.login.enter_cookies", `{"type":"cookies","fields":{"ct0":"c","auth_token":"a"}}`, &sess)
+	for i := 0; sess.Status == "waiting_for_request" && i < 5; i++ {
+		step := sess.CurrentStep.StepID
+		sess = clientSession{}
+		call(t, "POST", base+"/"+id+"/steps/"+step, `{"type":"http_response","failed":true,"code":"ERR_RAW_REQUEST_NETWORK"}`, &sess)
+	}
+	if sess.Status != "failed" || sess.Error == nil || sess.Error.Code != "HACHI.TWITTER.PHONE_LEFT" {
+		t.Fatalf("%+v %+v", sess, sess.Error)
 	}
 }

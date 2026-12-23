@@ -45,6 +45,8 @@ func Network() bridges.Network {
 		// through the backfill queue after that.
 		FirstSyncQuiet: 45 * time.Second,
 		FirstSyncMax:   10 * time.Minute,
+		// A reconnect as another account adds it and leaves the old one as it was (task #570).
+		KeepOverridden: true,
 		// Task #371: a chat that is still a message request says so (X Chat's trust, the connector's chatsync.go), and a
 		// reply accepts it first (request_hachi.go).
 		MessageRequests: true,
@@ -56,7 +58,7 @@ func Network() bridges.Network {
 // not from a Mac. The connector itself calls it "Internal error logging in to X".
 var ErrCloudflareChallenge = bridgev2.RespError{
 	ErrCode:    "HACHI.X_CLOUDFLARE_CHALLENGE",
-	Err:        "X blocked this sign-in from Hachi's cloud with a security check. Nothing was added. X can be connected from a Hachi inbox on a Mac for now.",
+	Err:        "X stopped this sign-in with a security check of the network it came from. Switch networks and try again.",
 	StatusCode: http.StatusBadGateway,
 }
 

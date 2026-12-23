@@ -172,10 +172,10 @@ func (c *CookieLogin) SubmitCookies(ctx context.Context, cookies map[string]stri
 		}
 	}
 
-	return c.main.completeLinkedInLogin(ctx, c.user, jar, pageInstance, xLiTrack, headers)
+	return c.main.completeLinkedInLogin(ctx, c.user, jar, pageInstance, xLiTrack, headers, "")
 }
 
-func (lc *LinkedInConnector) completeLinkedInLogin(ctx context.Context, user *bridgev2.User, jar *linkedingo.StringCookieJar, pageInstance, xLiTrack string, headers http.Header) (*bridgev2.LoginStep, error) {
+func (lc *LinkedInConnector) completeLinkedInLogin(ctx context.Context, user *bridgev2.User, jar *linkedingo.StringCookieJar, pageInstance, xLiTrack string, headers http.Header, signInName string) (*bridgev2.LoginStep, error) {
 	loginClient := linkedingo.NewClient(ctx, linkedingo.NewURN(""), jar, pageInstance, xLiTrack, "", linkedingo.Handlers{})
 	loginClient.SetBrowserHeaders(headers)
 	profile, err := loginClient.GetCurrentUserProfile(ctx)
@@ -196,6 +196,7 @@ func (lc *LinkedInConnector) completeLinkedInLogin(ctx context.Context, user *br
 				XLIPageInstance: pageInstance,
 				XLITrack:        xLiTrack,
 				BrowserHeaders:  headers,
+				SignInName:      signInName,
 			},
 			RemoteName: remoteName,
 			RemoteProfile: status.RemoteProfile{

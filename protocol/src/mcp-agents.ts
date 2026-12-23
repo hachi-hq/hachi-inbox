@@ -637,7 +637,7 @@ export function ownerHelpSteps(o: { origin: string | null; allow: boolean; app: 
   const out: string[] = [];
   if (o.app)
     out.push(
-      `To connect a first app, the owner opens ${o.origin ?? "Hachi"} in a browser and signs in. A new account is first asked where its inbox runs: “Start your free month” or “Start with Plus” (Hachi hosts it on a paid plan, nothing to install) or “Set up free” (it runs on their own Mac or Linux computer, kept on, which they link with the pairing code it shows). Then, under “Connect your chats”, they press the app they want and follow what Hachi shows.`,
+      `To connect a first app, the owner opens ${o.origin ?? "Hachi"} in a browser and signs in. A new account is first asked where its inbox runs: “Start your free month” or “Start with Plus” (Hachi hosts it on a paid plan, nothing to install) or “Set up free” (it runs on their own Mac or Linux computer, kept on, which they link with the pairing code it shows). Then, on “Connect your email”, they connect Gmail or Outlook, or press “Use a chat app instead” for WhatsApp, Telegram and the others, and follow what Hachi shows. More apps are added later from the inbox.`,
     );
   if (o.allow) out.push(`To let you read chats, the owner opens Settings > External agents${o.origin ? ` (${o.origin}/settings/agents)` : ""} and turns on the switch on your row.`);
   if (o.app || o.allow) out.push(`Give the owner one thing at a time, and call ${MCP_SETUP_TOOL} again when they say it is done. They do every sign-in and scan themselves: never ask them for a password or a code.`);

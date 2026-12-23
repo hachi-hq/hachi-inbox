@@ -21,7 +21,9 @@ const STATUS: Record<ErrorCode, number> = {
   CONFLICT: 409,
   CHAT_SERVICE_UNAUTHORIZED: 502,
   NOT_SUPPORTED: 422,
-  REAUTH_REQUIRED: 502,
+  // Not a fault of ours or of the upstream: the owner has to sign in there again (task #311: as a 502 one Gmail
+  // account that needed reconnecting read as an outage).
+  REAUTH_REQUIRED: 424,
   UPSTREAM_DOWN: 502,
 };
 

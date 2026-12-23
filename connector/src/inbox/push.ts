@@ -1,7 +1,8 @@
 // The `sync` frames (sync.ts): inbox.db's new changes to the cloud as they happen, which relays
-// each to every open page. Changes wait at most COALESCE_MS for the ones right behind them (a read
-// makes a chat change and a messages change together), then go in seq order, at most
-// MAX_SYNC_CHANGES a frame and every frame under MAX_FRAME_BYTES.
+// each to every open page. After a quiet moment changes wait only FIRST_MS for the ones right behind
+// them (a read makes a chat change and a messages change together), so one new message goes at once;
+// in a burst a batch goes at most every COALESCE_MS. They go in seq order, at most MAX_SYNC_CHANGES a
+// frame and every frame under MAX_FRAME_BYTES.
 //   - The first build's changes (background) wait up to BUILD_COALESCE_MS: it reads a chat every
 //     paceMs for as long as it takes, and a frame a read is about the cloud's whole budget
 //     (DEVICE_SYNC_FRAMES_PER_MINUTE, 600, in cloud/src/ratelimit.ts), past which it drops frames and
@@ -15,6 +16,8 @@ import { MAX_SYNC_CHANGES, type SyncChange, type SyncFrame } from "@j-inbox/prot
 import { FRAME_BUDGET_BYTES, jsonBytes } from "./window.ts";
 
 export const COALESCE_MS = 50;
+/** The wait when nothing was sent for COALESCE_MS (task #585: every message used to wait the whole 50 ms). */
+export const FIRST_MS = 5;
 /** How long the first build's changes wait for the ones behind them. */
 export const BUILD_COALESCE_MS = 1000;
 
@@ -53,6 +56,8 @@ export class SyncPusher {
   private timer?: ReturnType<typeof setTimeout>;
   /** When the timer fires (ms). */
   private due = 0;
+  /** When the last batch went (performance.now(): a clock that never steps back). */
+  private last = -Infinity;
   /** Frames sent and changes dropped (link down or a frame refused), for tests and logs. */
   sent = 0;
   dropped = 0;
@@ -71,7 +76,7 @@ export class SyncPusher {
     this.pending.push(...changes);
     // A full frame waits for nothing.
     if (this.pending.length >= MAX_SYNC_CHANGES) return this.flush();
-    const wait = background ? (this.o.buildCoalesceMs ?? BUILD_COALESCE_MS) : (this.o.coalesceMs ?? COALESCE_MS);
+    const wait = background ? (this.o.buildCoalesceMs ?? BUILD_COALESCE_MS) : Math.max(FIRST_MS, this.last + (this.o.coalesceMs ?? COALESCE_MS) - performance.now());
     const due = Date.now() + wait;
     if (this.timer !== undefined && this.due <= due) return;
     clearTimeout(this.timer);
@@ -95,6 +100,7 @@ export class SyncPusher {
     const changes = this.pending;
     this.pending = [];
     if (!changes.length) return;
+    this.last = performance.now();
     const frames = syncFrames(this.o.epoch, changes, this.o.budgetBytes);
     for (let i = 0; i < frames.length; i++) {
       if (this.o.connected() && this.o.send(frames[i]!)) {

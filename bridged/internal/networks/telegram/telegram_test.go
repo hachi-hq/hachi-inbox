@@ -21,6 +21,9 @@ func TestTelegramFlowsAndSettings(t *testing.T) {
 	if n.BridgeID != "local-telegram" || n.Type != "telegram" || n.ChatNetwork != "Telegram" {
 		t.Fatalf("network: %+v", n)
 	}
+	if !n.KeepOverridden {
+		t.Fatal("a reconnect as another account would sign the old one out (task #570)")
+	}
 	if telegram.APIHash() == "" {
 		if _, err := n.NewConnector(); !errors.Is(err, telegram.ErrNoAPIHash) {
 			t.Fatalf("no hash: %v", err)

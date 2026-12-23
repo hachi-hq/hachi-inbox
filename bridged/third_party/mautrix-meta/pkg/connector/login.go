@@ -311,6 +311,7 @@ func loginWithCookies(
 			Cookies:       c,
 			LoginUA:       loginUA,
 			NativeSession: nativeSession,
+			LoginName:     loginNameOf(ctx),
 		},
 	}, nil)
 	if err != nil {

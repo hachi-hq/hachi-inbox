@@ -198,6 +198,10 @@ export const API_ROUTES = {
   me: { method: "GET", path: "/api/me" },
   /** Task:#567: body setupStepBody (setup-steps.ts): a step of setting up that only the page sees, for product analytics. Response: {}. Sent once and never waited for. */
   setupStep: { method: "POST", path: "/api/setup-step" },
+  /** Task:#570: body loginScreenBody (login-track.ts): the screens a chat app's sign-in showed, for product analytics. Response: {}. In batches, each record known by its attempt and `n`: one sent again counts once. */
+  loginScreen: { method: "POST", path: "/api/login-screen" },
+  /** Task #577: body waitsBody (waits.ts): how long this page's person waited, for product analytics. Response: {}. Sent once a page and never waited for. */
+  waits: { method: "POST", path: "/api/waits" },
   /** Body: the action's params. Response: apiResponse(action result). Humans never need approval. */
   action: { method: "POST", path: "/api/actions/{action}" },
   /**
@@ -820,6 +824,12 @@ export function isPreviewAsset(pathname: string): boolean {
  * On an HTML page's response, Server-Timing: no live session came with this request. All the first frame may know before /api/me says more: a word, not a fact about anyone, and it opens nothing (it only keeps a frame for the signed-in from being drawn). The page reads it from its navigation's timing entry: no cookie, nothing in the page, the CSP as it is.
  */
 export const NO_SESSION_TIMING = "jinbox-no-session";
+/**
+ * Whether the page is sent before its session is looked up (:#577, 2026-12-22), with nothing said:
+ * the inbox's own address and nothing after it, asked for with a session's cookie. Its first frame holds no chat, name or
+ * address, and /api/me decides. Every other page is looked up first: Hachi's chats draw their kept titles before /api/me.
+ */
+export const sentBeforeSession = (pathname: string, search: string, cookie: string | null | undefined): boolean => pathname === WEB_PAGES.inbox && search === "" && !!cookie;
 
 // ---- session cookies ----
 // Two kinds, two names, two server-side stores (or a stored kind that is checked): the web surface

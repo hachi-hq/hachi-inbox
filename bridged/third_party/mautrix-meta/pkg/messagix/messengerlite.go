@@ -43,6 +43,21 @@ func (m *MessengerLiteMethods) SetLoginDevice(device *bloks.DeviceIdentity) {
 	}
 }
 
+// LoginBrowser (hachi patch) is the browser of the sign-in in progress, or nil.
+func (m *MessengerLiteMethods) LoginBrowser() *bloks.Browser {
+	if m == nil {
+		return nil
+	}
+	return m.browser
+}
+
+// ForgetLoginBrowser (hachi patch): the next DoLoginSteps starts from a fresh login page.
+func (m *MessengerLiteMethods) ForgetLoginBrowser() {
+	if m != nil {
+		m.browser = nil
+	}
+}
+
 func (m *MessengerLiteMethods) GetNativeSession() *types.NativeSession {
 	if m == nil {
 		return nil

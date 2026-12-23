@@ -1,0 +1,1349 @@
+{
+  "about": "Every state of an X sign-in (task #570): what the owner sees (says, in English) and the test id of what they press next, null for none. `how` is what brings it: `state` is one the bridge gives (`state`, after `after`), any other the page's, the phone's or the website sheet's own. `from` says where each comes from: codes and steps. A code can end in .<n>, the tries left. The same code can be a stop or stay on the form: `atPasscode` has the ones that are another state on a passcode step. `never`: what the connector has and nobody can meet. login_states_test.go goes red when the connector has one that is not listed.",
+  "states": [
+    {
+      "id": "connect-press",
+      "group": "normal",
+      "title": "Press Connect",
+      "how": "list",
+      "says": "X",
+      "next": "chat-connect"
+    },
+    {
+      "id": "reconnect-press",
+      "group": "normal",
+      "title": "Press Reconnect",
+      "how": "list",
+      "says": "X",
+      "next": "chat-reconnect"
+    },
+    {
+      "id": "preparing",
+      "group": "normal",
+      "title": "Getting ready",
+      "how": "start-slow",
+      "says": "Getting ready",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "handoff-qr",
+      "group": "normal",
+      "title": "Scan with iPhone",
+      "how": "handoff",
+      "says": "Scan with your iPhone camera",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "handoff-phone-browser",
+      "group": "normal",
+      "title": "Open in Hachi",
+      "how": "handoff",
+      "says": "Sign in to X in the Hachi app",
+      "next": "chat-login-open-app"
+    },
+    {
+      "id": "link-in-browser",
+      "group": "normal",
+      "title": "Link opened in Safari",
+      "how": "handoff",
+      "says": "Continue in the Hachi app",
+      "next": "chat-login-open-app"
+    },
+    {
+      "id": "no-iphone",
+      "group": "special",
+      "title": "No iPhone or app",
+      "how": "pressed",
+      "says": "X needs the Hachi iPhone app",
+      "next": "chat-login-back"
+    },
+    {
+      "id": "link-expired",
+      "group": "end",
+      "title": "Link expired",
+      "how": "handoff",
+      "says": "This link expired",
+      "next": "chat-login-here"
+    },
+    {
+      "id": "phone-again-loop",
+      "group": "end",
+      "title": "Try again repeats",
+      "how": "handoff",
+      "says": "Sign-in not finished",
+      "next": "chat-login-again"
+    },
+    {
+      "id": "sheet-x-login",
+      "group": "normal",
+      "title": "Sign in on x.com",
+      "how": "state",
+      "says": "Sign in on x.com",
+      "next": "chat-login-cancel",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "website",
+          "stepID": "fi.mau.twitter.login.enter_cookies",
+          "site": "x.com",
+          "request": {
+            "title": "Sign in to X",
+            "url": "https://x.com/i/flow/login",
+            "fields": [
+              {
+                "id": "ct0",
+                "name": "ct0",
+                "type": "cookie"
+              },
+              {
+                "id": "auth_token",
+                "name": "auth_token",
+                "type": "cookie"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "sheet-x-checks",
+      "group": "normal",
+      "title": "X's own checks",
+      "how": "sheet",
+      "says": "Sign in on x.com",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "sheet-buttons-left",
+      "group": "special",
+      "title": "Google buttons remain",
+      "how": "sheet",
+      "says": "Sign in on x.com",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "sheet-google-stopped",
+      "group": "special",
+      "title": "Google/Apple stopped",
+      "how": "sheet",
+      "says": "Use your X password here",
+      "next": null
+    },
+    {
+      "id": "sheet-passkey-stopped",
+      "group": "special",
+      "title": "Passkey stopped",
+      "how": "sheet",
+      "says": "Passkeys don’t work here",
+      "next": null
+    },
+    {
+      "id": "sheet-no-cookies",
+      "group": "special",
+      "title": "Never signed in",
+      "how": "sheet",
+      "says": "Stuck?",
+      "next": null
+    },
+    {
+      "id": "sheet-closed",
+      "group": "end",
+      "title": "Sheet closed",
+      "how": "state",
+      "says": "Sign-in not finished",
+      "next": "chat-login-again",
+      "state": {
+        "status": "cancelled",
+        "problem": "window-closed"
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "website",
+          "stepID": "fi.mau.twitter.login.enter_cookies",
+          "site": "x.com",
+          "request": {
+            "title": "Sign in to X",
+            "url": "https://x.com/i/flow/login",
+            "fields": [
+              {
+                "id": "ct0",
+                "name": "ct0",
+                "type": "cookie"
+              },
+              {
+                "id": "auth_token",
+                "name": "auth_token",
+                "type": "cookie"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "sheet-load-failed",
+      "group": "end",
+      "title": "x.com didn't open",
+      "how": "state",
+      "says": "Can’t reach X",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.WEBSITE_NOT_OPENED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "website",
+          "stepID": "fi.mau.twitter.login.enter_cookies",
+          "site": "x.com",
+          "request": {
+            "title": "Sign in to X",
+            "url": "https://x.com/i/flow/login",
+            "fields": [
+              {
+                "id": "ct0",
+                "name": "ct0",
+                "type": "cookie"
+              },
+              {
+                "id": "auth_token",
+                "name": "auth_token",
+                "type": "cookie"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "send-lost",
+      "group": "in-place",
+      "title": "Session not delivered",
+      "how": "submit-lost",
+      "says": "Connection dropped",
+      "next": "chat-login-again"
+    },
+    {
+      "id": "handoff-goes-on",
+      "group": "normal",
+      "title": "Goes on in the app",
+      "how": "state",
+      "says": "Signed in on your iPhone",
+      "next": "chat-login-cancel",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.1",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      }
+    },
+    {
+      "id": "finishing-phone",
+      "group": "normal",
+      "title": "Finishing from iPhone",
+      "how": "state",
+      "says": "Signing in…",
+      "next": "chat-login-cancel",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.1",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      }
+    },
+    {
+      "id": "phone-left",
+      "group": "end",
+      "title": "Phone left midway",
+      "how": "state",
+      "says": "Your iPhone lost the connection",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.TWITTER.PHONE_LEFT",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.1",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      }
+    },
+    {
+      "id": "cloudflare",
+      "group": "end",
+      "title": "Cloudflare blocked",
+      "how": "state",
+      "says": "X is checking this network",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.X_CLOUDFLARE_CHALLENGE",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.1",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      }
+    },
+    {
+      "id": "session-refused",
+      "group": "end",
+      "title": "X refused the session",
+      "how": "state",
+      "says": "X didn’t accept that sign-in",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "FI.MAU.TWITTER.BAD_COOKIES",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.1",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      }
+    },
+    {
+      "id": "no-account-id",
+      "group": "end",
+      "title": "No account ID",
+      "how": "state",
+      "says": "Couldn’t read your X account",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "FI.MAU.TWITTER.MISSING_USER_ID",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.1",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      }
+    },
+    {
+      "id": "account-locked",
+      "group": "end",
+      "title": "X locked the account",
+      "how": "state",
+      "says": "X locked this account for now",
+      "next": "chat-login-open-site",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "FI.MAU.TWITTER.ACCOUNT_LOCKED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.1",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      }
+    },
+    {
+      "id": "account-suspended",
+      "group": "end",
+      "title": "Account suspended",
+      "how": "state",
+      "says": "X suspended this account",
+      "next": "chat-login-open-site",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "FI.MAU.TWITTER.ACCOUNT_SUSPENDED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.1",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      }
+    },
+    {
+      "id": "x-rate-limited",
+      "group": "end",
+      "title": "X rate limit",
+      "how": "state",
+      "says": "Too many attempts",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "FI.MAU.TWITTER.RATE_LIMITED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.1",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      }
+    },
+    {
+      "id": "passcode",
+      "group": "normal",
+      "title": "X Chat passcode",
+      "how": "state",
+      "says": "Enter your X Chat passcode",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "passcode-short",
+      "group": "in-place",
+      "title": "Fewer than 4 digits",
+      "how": "state",
+      "says": "The passcode has 4 digits",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true
+      }
+    },
+    {
+      "id": "passcode-checking",
+      "group": "normal",
+      "title": "Checking passcode",
+      "how": "state",
+      "says": "Opening your messages",
+      "next": "chat-login-cancel",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.4",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "passcode-wrong",
+      "group": "in-place",
+      "title": "Wrong passcode",
+      "how": "state",
+      "says": "Wrong passcode. 2 tries left",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.TWITTER.PASSCODE_WRONG.2",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "passcode-last",
+      "group": "in-place",
+      "title": "One guess left",
+      "how": "state",
+      "says": "Last try. One more miss locks X Chat",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.TWITTER.PASSCODE_LAST_TRY",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "passcode-locked",
+      "group": "in-place",
+      "title": "X Chat locked",
+      "how": "state",
+      "says": "X Chat is locked",
+      "next": "chat-login-again",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TWITTER.JUICEBOX_LOCKED",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "passcode-locked-already",
+      "group": "in-place",
+      "title": "Already locked",
+      "how": "state",
+      "says": "X Chat is locked",
+      "next": "chat-login-again",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.TWITTER.PASSCODE_LOCKED_BEFORE",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "passcode-forgot",
+      "group": "in-place",
+      "title": "Forgot passcode",
+      "how": "pressed",
+      "says": "Change it in the X app",
+      "next": "chat-login-back"
+    },
+    {
+      "id": "passcode-create",
+      "group": "normal",
+      "title": "Create a passcode",
+      "how": "state",
+      "says": "Choose an X Chat passcode",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.twitter.login.passcode_create",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Create your PIN code",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "passcode-create-unsaid",
+      "group": "in-place",
+      "title": "Creating by mistake",
+      "how": "state",
+      "says": "Couldn’t read your X Chat settings",
+      "next": "chat-login-again",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.twitter.login.passcode_unread",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "passcode-create-failed",
+      "group": "in-place",
+      "title": "Setup failed",
+      "how": "state",
+      "says": "Couldn’t set the passcode",
+      "next": "chat-login-again",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.twitter.login.passcode_create",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Create your PIN code",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.TWITTER.PASSCODE_NOT_SAVED",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "passcode-not-registered",
+      "group": "in-place",
+      "title": "Passcode not registered",
+      "how": "state",
+      "says": "X Chat has no passcode yet",
+      "next": "chat-login-again",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TWITTER.JUICEBOX_NOT_REGISTERED",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "passcode-rate-limited",
+      "group": "in-place",
+      "title": "Too many tries",
+      "how": "state",
+      "says": "Couldn’t check your passcode",
+      "next": "chat-login-again",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TWITTER.JUICEBOX_RATE_LIMITED",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "passcode-not-verified",
+      "group": "in-place",
+      "title": "Couldn't verify",
+      "how": "state",
+      "says": "Couldn’t check your passcode",
+      "next": "chat-login-again",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.TWITTER.PASSCODE_NOT_CHECKED",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "passcode-server-down",
+      "group": "in-place",
+      "title": "Passcode server down",
+      "how": "state",
+      "says": "Couldn’t check your passcode",
+      "next": "chat-login-again",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TWITTER.JUICEBOX_TRANSIENT",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "hachi-outdated",
+      "group": "end",
+      "title": "Hachi out of date",
+      "how": "state",
+      "says": "This one’s on us. Please try again later",
+      "next": "chat-login-close",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TWITTER.JUICEBOX_UPGRADE_REQUIRED",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "passcode-phone-left",
+      "group": "in-place",
+      "title": "Phone left at passcode",
+      "how": "state",
+      "says": "Open Hachi on your iPhone",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.TWITTER.PHONE_LEFT",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "connected",
+      "group": "normal",
+      "title": "Connected",
+      "how": "state",
+      "says": "Connected",
+      "next": "chat-login-done-button",
+      "state": {
+        "status": "done",
+        "account": {
+          "name": "Linden Demo"
+        }
+      }
+    },
+    {
+      "id": "phone-connected",
+      "group": "normal",
+      "title": "Done on the phone",
+      "how": "state",
+      "says": "Connected",
+      "next": null,
+      "state": {
+        "status": "done",
+        "account": {
+          "name": "Linden Demo"
+        }
+      }
+    },
+    {
+      "id": "connected-load-fails",
+      "group": "special",
+      "title": "Connected, nothing loads",
+      "how": "list",
+      "says": "X isn’t letting messages through yet",
+      "next": null
+    },
+    {
+      "id": "reconnect-passcode-only",
+      "group": "normal",
+      "title": "Passcode only",
+      "how": "reconnect",
+      "says": "Enter your X Chat passcode",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.twitter.login.juicebox_pin",
+          "fields": [
+            {
+              "id": "pin",
+              "label": "Passcode",
+              "kind": "code",
+              "minLength": 4,
+              "maxLength": 4
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "reconnect-minute-wait",
+      "group": "normal",
+      "title": "Reconnect stalls 60 s",
+      "how": "reconnect",
+      "says": "Scan with your iPhone camera",
+      "next": "chat-login-cancel",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.1",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      }
+    },
+    {
+      "id": "reconnect-other-account",
+      "group": "normal",
+      "title": "Another account",
+      "how": "other-account",
+      "says": "Your other one is still here",
+      "next": "chat-login-done-button",
+      "state": {
+        "status": "done",
+        "account": {
+          "name": "Linden Studio"
+        }
+      }
+    },
+    {
+      "id": "second-account",
+      "group": "special",
+      "title": "Add a second account",
+      "how": "list",
+      "says": "X",
+      "next": "chat-connect"
+    },
+    {
+      "id": "account-gone",
+      "group": "end",
+      "title": "Account gone",
+      "how": "start-says",
+      "says": "This account was removed",
+      "next": "chat-login-new"
+    },
+    {
+      "id": "mac-window",
+      "group": "normal",
+      "title": "Window on the Mac",
+      "how": "mac",
+      "says": "Sign in to X on your Mac",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "mac-window-closed",
+      "group": "end",
+      "title": "Mac window closed",
+      "how": "mac",
+      "says": "Sign-in not finished",
+      "next": "chat-login-again",
+      "state": {
+        "status": "cancelled",
+        "problem": "window-closed"
+      }
+    },
+    {
+      "id": "mac-window-missing",
+      "group": "end",
+      "title": "Window can't open",
+      "how": "mac",
+      "says": "The window couldn’t open on your Mac",
+      "next": "chat-login-iphone-instead",
+      "state": {
+        "status": "failed",
+        "problem": "no-window"
+      }
+    },
+    {
+      "id": "ext-offer",
+      "group": "normal",
+      "title": "Browser extension",
+      "how": "extension",
+      "says": "Sign in with this browser",
+      "next": "chat-login-extension"
+    },
+    {
+      "id": "ext-finish-on-x",
+      "group": "in-place",
+      "title": "Not signed in there yet",
+      "how": "extension",
+      "says": "Sign in to X in the new tab",
+      "next": null
+    },
+    {
+      "id": "ext-cannot-read",
+      "group": "in-place",
+      "title": "Extension can't read",
+      "how": "extension",
+      "says": "This browser didn’t work",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "network-lost",
+      "group": "in-place",
+      "title": "You are offline",
+      "how": "poll-lost",
+      "says": "You’re offline",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "inbox-offline",
+      "group": "in-place",
+      "title": "Hachi inbox offline",
+      "how": "poll-fails",
+      "says": "Hachi is offline",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "check-failing",
+      "group": "in-place",
+      "title": "Can't check progress",
+      "how": "poll-fails",
+      "says": "Reconnecting to Hachi…",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "start-refused",
+      "group": "end",
+      "title": "Start refused",
+      "how": "start-says",
+      "says": "Couldn’t start signing in",
+      "next": "chat-login-again"
+    },
+    {
+      "id": "start-conflict",
+      "group": "normal",
+      "title": "Another still ending",
+      "how": "start-says",
+      "says": "Finishing your last sign-in",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "inbox-restarting",
+      "group": "normal",
+      "title": "Inbox restarting",
+      "how": "start-says",
+      "says": "Getting your inbox ready",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "no-secure-connection",
+      "group": "end",
+      "title": "No secure connection",
+      "how": "start-says",
+      "says": "This one’s on us. Please try again later",
+      "next": "chat-login-close"
+    },
+    {
+      "id": "page-outdated",
+      "group": "end",
+      "title": "Page out of date",
+      "how": "start-outdated",
+      "says": "Hachi was updated",
+      "next": "chat-login-again"
+    },
+    {
+      "id": "plan-limit",
+      "group": "end",
+      "title": "Plan is full",
+      "how": "start-says",
+      "says": "Your plan is full",
+      "next": "chat-login-plans"
+    },
+    {
+      "id": "not-offered",
+      "group": "end",
+      "title": "X not available here",
+      "how": "start-says",
+      "says": "This inbox can’t connect X yet",
+      "next": "chat-login-close"
+    },
+    {
+      "id": "old-app",
+      "group": "special",
+      "title": "iPhone app too old",
+      "how": "list",
+      "says": "Update Hachi to connect",
+      "next": null
+    },
+    {
+      "id": "expired",
+      "group": "end",
+      "title": "Expired",
+      "how": "state",
+      "says": "Sign-in expired",
+      "next": "chat-login-again",
+      "state": {
+        "status": "expired"
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "website",
+          "stepID": "fi.mau.twitter.login.enter_cookies",
+          "site": "x.com",
+          "request": {
+            "title": "Sign in to X",
+            "url": "https://x.com/i/flow/login",
+            "fields": [
+              {
+                "id": "ct0",
+                "name": "ct0",
+                "type": "cookie"
+              },
+              {
+                "id": "auth_token",
+                "name": "auth_token",
+                "type": "cookie"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "replaced",
+      "group": "end",
+      "title": "Signed in elsewhere",
+      "how": "state",
+      "says": "Sign-in moved to another window",
+      "next": "chat-login-again",
+      "state": {
+        "status": "cancelled"
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "website",
+          "stepID": "fi.mau.twitter.login.enter_cookies",
+          "site": "x.com",
+          "request": {
+            "title": "Sign in to X",
+            "url": "https://x.com/i/flow/login",
+            "fields": [
+              {
+                "id": "ct0",
+                "name": "ct0",
+                "type": "cookie"
+              },
+              {
+                "id": "auth_token",
+                "name": "auth_token",
+                "type": "cookie"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "cancelled",
+      "group": "leave",
+      "title": "Cancelled",
+      "how": "cancel",
+      "says": null,
+      "next": null
+    },
+    {
+      "id": "page-closed",
+      "group": "leave",
+      "title": "Page closed",
+      "how": "leave",
+      "says": null,
+      "next": null
+    },
+    {
+      "id": "never-seen",
+      "group": "special",
+      "title": "A check we never saw",
+      "how": "state",
+      "says": "X needs one more step",
+      "next": "chat-login-open-site",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "UNSUPPORTED_STEP",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "request",
+          "stepID": "hachi.client_http.1",
+          "site": "x.com",
+          "request": {
+            "method": "GET",
+            "url": "https://x.com/messages",
+            "headers": []
+          }
+        }
+      }
+    }
+  ],
+  "from": {
+    "codes": {
+      "FI.MAU.TWITTER.BAD_COOKIES": "session-refused",
+      "FI.MAU.TWITTER.MISSING_USER_ID": "no-account-id",
+      "FI.MAU.TWITTER.ACCOUNT_LOCKED": "account-locked",
+      "FI.MAU.TWITTER.ACCOUNT_SUSPENDED": "account-suspended",
+      "FI.MAU.TWITTER.RATE_LIMITED": "x-rate-limited",
+      "HACHI.X_CLOUDFLARE_CHALLENGE": "cloudflare",
+      "HACHI.TWITTER.PHONE_LEFT": "phone-left",
+      "M_UNKNOWN": "never-seen",
+      "UNSUPPORTED_STEP": "never-seen",
+      "HACHI.WEBSITE_NOT_OPENED": "sheet-load-failed",
+      "HACHI.TWITTER.PASSCODE_WRONG": "passcode-wrong",
+      "HACHI.TWITTER.PASSCODE_LAST_TRY": "passcode-last",
+      "FI.MAU.TWITTER.JUICEBOX_LOCKED": "passcode-locked",
+      "HACHI.TWITTER.PASSCODE_LOCKED_BEFORE": "passcode-locked-already",
+      "FI.MAU.TWITTER.JUICEBOX_NOT_REGISTERED": "passcode-not-registered",
+      "FI.MAU.TWITTER.JUICEBOX_RATE_LIMITED": "passcode-rate-limited",
+      "FI.MAU.TWITTER.JUICEBOX_INVALID_AUTH": "passcode-not-verified",
+      "HACHI.TWITTER.PASSCODE_NOT_CHECKED": "passcode-not-verified",
+      "FI.MAU.TWITTER.JUICEBOX_TRANSIENT": "passcode-server-down",
+      "HACHI.TWITTER.NOT_ANSWERED": "passcode-server-down",
+      "FI.MAU.TWITTER.JUICEBOX_UPGRADE_REQUIRED": "hachi-outdated",
+      "HACHI.TWITTER.PASSCODE_NOT_SAVED": "passcode-create-failed"
+    },
+    "steps": {
+      "fi.mau.twitter.login.enter_cookies": "sheet-x-login",
+      "hachi.client_http.": "finishing-phone",
+      "fi.mau.twitter.login.juicebox_pin": "passcode",
+      "hachi.twitter.login.passcode_create": "passcode-create",
+      "hachi.twitter.login.passcode_unread": "passcode-create-unsaid",
+      "fi.mau.twitter.login.complete": "connected"
+    },
+    "atPasscode": {
+      "HACHI.TWITTER.PHONE_LEFT": "passcode-phone-left",
+      "FI.MAU.TWITTER.RATE_LIMITED": "x-rate-limited"
+    }
+  },
+  "never": {
+    "fi.mau.twitter.login.browser_identity": "the username and password flow, which Hachi does not offer",
+    "fi.mau.twitter.login.castle_token": "the username and password flow, which Hachi does not offer",
+    "fi.mau.twitter.login.enter_credentials": "the username and password flow, which Hachi does not offer",
+    "fi.mau.twitter.login.enter_verification": "the username and password flow, which Hachi does not offer",
+    "fi.mau.twitter.login.prepare": "the username and password flow, which Hachi does not offer",
+    "fi.mau.twitter.login.select_auth_method": "the username and password flow, which Hachi does not offer",
+    "FI.MAU.TWITTER.LOGIN_FAILED": "the username and password flow, which Hachi does not offer",
+    "FI.MAU.TWITTER.COOKIES_REQUIRED": "a passcode step comes only after the website step",
+    "FI.MAU.TWITTER.MISSING_LOGIN_INPUT": "the bridge refuses an empty form before it gets there"
+  }
+}

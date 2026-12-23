@@ -133,6 +133,22 @@ func TestCoalescingAndSeq(t *testing.T) {
 	}
 }
 
+// Task:#585: the first change after a quiet moment waits First; the next waits out Delay.
+func TestWaitAfterQuiet(t *testing.T) {
+	_, h, _ := setup(t)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.Delay, h.First = time.Hour, 5*time.Millisecond
+	h.last = time.Now().Add(-2 * time.Hour)
+	if d := h.waitLocked(); d != h.First {
+		t.Fatalf("after a quiet moment: %v", d)
+	}
+	h.last = time.Now()
+	if d := h.waitLocked(); d < 59*time.Minute {
+		t.Fatalf("in a burst: %v", d)
+	}
+}
+
 func TestReceiptAnnouncesOwnMessages(t *testing.T) {
 	st, h, url := setup(t)
 	ctx := context.Background()

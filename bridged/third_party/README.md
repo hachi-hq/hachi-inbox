@@ -55,6 +55,12 @@ of the version named below (tests and testdata dropped) plus the patch listed, s
   Patch (task:401, 2026-12-08): `twid` too (X's cookie naming the signed-in account, from which the
   client reads its user ID); without it the login loaded the messages page, found no user ID and asked the phone for
   fresh cookies that never came. Test: the field list in `TestHachiCookieStepAsksForTheSheetsBrowser`.
+  Patch (task #570): a cookie sign-in says with a code where it stopped. `pkg/connector/login_hachi.go` (new, says what and
+  why) with small hooks marked "Hachi patch" in `login.go`: a refusal after x.com ends the sign-in (`websiteError`; upstream
+  gives the cookies step again), one about the X Chat passcode keeps the step (`chatError`, `passcodeError`; JUICEBOX_TRANSIENT
+  was a 500) with the tries left in the code (`wrongPasscode`, in place of the step again with a sentence), a new passcode has
+  a step ID of its own and is registered from that step only, and `passcode_unread` (bridged's `login.Actor`) reads X's key
+  list again. Tests: `pkg/connector/login_hachi_test.go`. Keep this on an upgrade.
 - `mautrix-linkedin`: go.mau.fi/mautrix-linkedin v0.2609.1-0.20261112022632-5d70ff4e47b2. Patches:
   `pkg/linkedingo/login_hydration_quotes.go` (new) + `login_sdui.go` read LinkedIn's login page rehydration chunks
   written as single-quoted JavaScript strings as well as JSON strings. On 2026-11-21 about 7 of 10 loads of
@@ -62,6 +68,16 @@ of the version named below (tests and testdata dropped) plus the patch listed, s
   `unsupported_bootstrap` ("LinkedIn wants an extra check"); upstream 6a016fb has the same gap.
   `login_redact.go` logs the redacted sign-in answers at info, not debug (turned on by
   `LogRedactedLoginResponses` in `internal/networks/linkedin`). Drop this copy once upstream reads both forms.
+  Backport (task #570): upstream 1a09443 (#168), the password field's own encryption (AES-GCM under
+  RSA-OAEP SHA-256, `EncryptionScheme_..._v1` and `_v2`), which LinkedIn's login page asks for since mid December 2026.
+  With the old one LinkedIn answered "Wrong email or password." to a right password (seen 2026-12-22 on dev; the same
+  account signed in at once with this). Drop it when this copy moves to a version that has it.
+  Backports, same task: upstream cb3775d (#160), the in-app approval sent as an SDUI screen, and aebdb7c (#165), actions
+  sent as compact protobuf. Drop them with the one above.
+  Patch, same task: `pkg/linkedingo/login_code_challenge_hachi.go` (new; called from `login.go` `postAuthentication` and
+  `login_checkpoint.go` `Kind`, `SubmitCode`) does the check that asks for a mailed or texted code with an SDUI screen,
+  and names any other check that comes as one (a picture check is never answered). Upstream reads only the in-app
+  approval's screen, so these ended as `bad_response`. Drop it when upstream does the code screens.
   Patch (task #167): `pkg/linkedingo/proxy.go` (new) adds `linkedingo.SetProxy`, one explicit proxy for every
   LinkedIn connection, set by `internal/networks/linkedin` from `HACHI_META_PROXY` (never the process's
   HTTPS_PROXY, which would move WhatsApp and Telegram too). `client.go` NewClient's transport (API, realtime event
@@ -69,6 +85,12 @@ of the version named below (tests and testdata dropped) plus the patch listed, s
   `login.go` NewPasswordLoginClient's default client and `connector/login_password.go` newLoginClient's bridge
   client (`linkedingo.UseProxy`) use it for the password sign-in. A sign-in run on the person's device
   (clientHTTP) is left as it is. Upstream has no per-client proxy setting; keep this on an upgrade.
+  Patch (task #570), for the password sign-in in `internal/networks/linkedin/login.go`: `pkg/linkedingo/login_checkpoint_hachi.go`
+  (new) says what a check page Hachi cannot do is (`Page`: captcha, restricted), why one could not be loaded (`LoadError`) and
+  sends a saved recovery code (`CanUseRecoveryCode`, `SubmitRecoveryCode`); `login_checkpoint.go` keeps that error (`loadErr`)
+  and gives the page with a challenge that follows a form. `pkg/connector/login_hachi.go` (new) `CompletePasswordLogin` is
+  `completeLinkedInLogin` for a caller outside the package, which saves the name typed (`dbmeta.go` `SignInName`, never the
+  password) for a reconnect to fill in. Tests: `internal/networks/linkedin/login_test.go`. Keep this on an upgrade.
 - `mautrix-meta`: go.mau.fi/mautrix-meta v0.2610.1-0.20261111115113-f5d5c35aab87. Patch: `pkg/messagix/bloks/selenium.go`
   `BrowserConfig.Device` (`DeviceIdentity`, `NewDeviceIdentity`), `pkg/messagix/messengerlite.go` `SetLoginDevice`,
   `pkg/connector/connector.go` `MetaConnector.NativeLoginDevice` (asked in `pkg/connector/login.go` `StartWithParams`):
@@ -121,5 +143,24 @@ of the version named below (tests and testdata dropped) plus the patch listed, s
   checked; before, every failure read "Couldn't restore encrypted history". Hachi's PIN screen knows it by "PIN wasn't
   checked", so keep those words. Test: `pkg/connector/login_history_hachi_test.go`. On an upgrade past upstream 286ba27
   (a restore step of its own, with other words) look at both again.
+  Patch (task #570), for the sign-in screens in `internal/networks/{instagram,messenger}` (`messenger/metalogin` is the
+  part they share). Upstream says why a question is asked again only as English before the next question, and gives the
+  whole sign-in up where the page is still good. `pkg/messagix/bloks/login_hachi.go` (new): `AskedAgain` (that reason by
+  itself), `TryAnotherWay`, `ResendCode` and their `Can...` (leave a code or an approval for the list of ways, ask for a new
+  code), `DialogError` (a box of Meta's as a typed error, from `interp.go`; its text is Meta's, never log it) and `codeRefused`:
+  a box about the code at a code page asks again instead of ending the sign-in (each hook in `selenium.go` says "hachi patch").
+  `selenium_platform.go` keeps the cause under Instagram's redacted login error (`redactedError`), and `withoutWords` takes
+  Meta's sentences out of every error that leaves `DoLoginStep` and of the browser's own log lines, for both networks.
+  `pkg/messagix/messengerlite.go` `LoginBrowser`, `ForgetLoginBrowser` and `pkg/instameow/login_caa.go` `InstagramCAABrowser`
+  give the browser. `pkg/connector/login_hachi.go` and `pkg/igconnector/login_hachi.go` (new): `Browser`, `SignedIn`,
+  `Continue`, `StartOver`; `igconnector/login_native.go` `failure` keeps what a failed step was, and `keepsCAALogin` keeps the
+  sign-in after an approval that ran out and a text message that can't be sent.
+  `pkg/connector/login_history.go`: `PINProblem` says why the PIN is asked again (out of `SubmitUserInput`:
+  `historyRestoreFailed`), and after a refused PIN the backup is read anew, for a PIN reset in Messenger meanwhile.
+  `pkg/metaid/dbmeta.go` `LoginName`: the email or username typed at the last Messenger sign-in (never the password), for a
+  reconnect to fill in. Tests: `pkg/messagix/bloks/login_hachi_test.go` (synthetic pages; `scripts/bridged-test.ts` does not
+  run this package), `pkg/connector/login_history_hachi_test.go`, `pkg/igconnector/login_native_hachi_test.go`, and
+  `internal/networks/messenger/metalogin/login_states_test.go`, which goes red on a step, code or way that is new. Keep this
+  on an upgrade.
   Drop this copy once upstream lets the caller give the device, resubmits credentials, dials with the
-  current proxy and keeps the profile switch's security check typed.
+  current proxy, keeps the profile switch's security check typed and says why it asks again.

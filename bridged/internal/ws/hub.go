@@ -49,11 +49,15 @@ type Hub struct {
 	log    zerolog.Logger
 	// Delay coalesces bursts (a history sync writes thousands of events) into fewer events.
 	Delay time.Duration
+	// First is the wait when nothing was sent for Delay: one new message goes at once, with what its own write
+	// brings (the chat after the message), and only a burst waits (task #585).
+	First time.Duration
 
 	mu       sync.Mutex // guards everything below; held while logging and fanning out
 	pend     map[string]*pending
 	order    []string
 	timer    *time.Timer
+	last     time.Time // when the last batch went
 	clients  map[*client]struct{}
 	appState string
 	closed   bool
@@ -61,7 +65,7 @@ type Hub struct {
 }
 
 func NewHub(st *store.Store, render Renderer, log zerolog.Logger) *Hub {
-	return &Hub{store: st, render: render, log: log, Delay: 50 * time.Millisecond, pend: map[string]*pending{}, clients: map[*client]struct{}{}, typing: map[string]*typingChat{}}
+	return &Hub{store: st, render: render, log: log, Delay: 50 * time.Millisecond, First: 5 * time.Millisecond, pend: map[string]*pending{}, clients: map[*client]struct{}{}, typing: map[string]*typingChat{}}
 }
 
 // pendLocked is what is pending for a chat, added to the flush order the first time.
@@ -99,9 +103,14 @@ func (h *Hub) Notify(c store.Change) {
 	if c.Immediate || h.closed {
 		h.flushLocked()
 	} else if h.timer == nil {
-		h.timer = time.AfterFunc(h.Delay, h.Flush)
+		h.timer = time.AfterFunc(h.waitLocked(), h.Flush)
 	}
 	h.mu.Unlock()
+}
+
+// waitLocked is how long the next batch waits: First after a quiet Delay, else what is left of Delay since the last.
+func (h *Hub) waitLocked() time.Duration {
+	return max(h.First, h.Delay-time.Since(h.last))
 }
 
 // Flush sends everything pending now.
@@ -117,6 +126,9 @@ func (h *Hub) flushLocked() {
 		h.timer = nil
 	}
 	pend, order := h.pend, h.order
+	if len(order) > 0 {
+		h.last = time.Now()
+	}
 	h.pend, h.order = map[string]*pending{}, nil
 	ctx := context.Background()
 	for _, chatID := range order {

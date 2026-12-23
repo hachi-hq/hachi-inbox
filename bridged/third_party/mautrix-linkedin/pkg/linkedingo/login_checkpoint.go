@@ -48,6 +48,12 @@ type PasswordCheckpoint struct {
 	page    []byte
 	form    *passwordCheckpointForm
 	headers http.Header
+	loadErr error // Hachi patch: LoadError
+	app     *appChallenge
+
+	// Hachi patch: login_code_challenge_hachi.go
+	code       *codeChallenge
+	screenName string
 }
 
 type passwordCheckpointForm struct {
@@ -60,14 +66,18 @@ type passwordCheckpointForm struct {
 }
 
 func (c *PasswordCheckpoint) Kind() PasswordCheckpointKind {
-	if c.form == nil {
+	if c.app != nil {
+		return PasswordCheckpointApp
+	} else if c.code != nil {
+		return c.code.kind
+	} else if c.form == nil {
 		return ""
 	}
 	return c.form.kind
 }
 
 func (c *PasswordCheckpoint) CanTryAnotherWay() bool {
-	return c.Kind() == PasswordCheckpointApp && c.form.tryAnotherWay
+	return c.form != nil && c.form.kind == PasswordCheckpointApp && c.form.tryAnotherWay
 }
 
 func checkpointAttr(node *html.Node, name string) string {
@@ -198,6 +208,9 @@ func (c *PasswordCheckpoint) SubmitCode(ctx context.Context, code string) (*Pass
 	if !validCheckpointCode(code) {
 		return nil, &PasswordLoginError{Kind: PasswordLoginRejected, Stage: string(kind) + "_code", checkpoint: c}
 	}
+	if c.code != nil {
+		return c.submitChallengeCode(ctx, code)
+	}
 	fields := maps.Clone(c.form.fields)
 	fields.Set("pin", code)
 	return c.submitForm(ctx, fields)
@@ -215,7 +228,9 @@ func (c *PasswordCheckpoint) TryAnotherWay(ctx context.Context) (*PasswordLoginS
 // LinkedIn's app challenge polls immediately, then at the interval supplied in
 // the page. Only SOLVED authorizes submitting the original verification form.
 func (c *PasswordCheckpoint) WaitForApp(ctx context.Context) (*PasswordLoginSession, error) {
-	if c.Kind() != PasswordCheckpointApp {
+	if c.app != nil {
+		return c.waitForAppChallenge(ctx)
+	} else if c.Kind() != PasswordCheckpointApp {
 		return nil, &PasswordLoginError{Kind: PasswordLoginUnsupported, Stage: "app_poll"}
 	}
 	form := c.form
@@ -337,7 +352,8 @@ func (c *PasswordCheckpoint) submitForm(ctx context.Context, fields url.Values) 
 		}
 		return c.client.postAuthentication(ctx, passwordAuthenticationRequest, body, c.headers, "checkpoint_complete", c.path)
 	}
-	return nil, &PasswordLoginError{Kind: PasswordLoginChallenge, Stage: stage, Status: resp.StatusCode}
+	// Hachi patch: with the page, for Page.
+	return nil, &PasswordLoginError{Kind: PasswordLoginChallenge, Stage: stage, Status: resp.StatusCode, checkpoint: c}
 }
 
 func (c *PasswordCheckpoint) challengeResult(previous PasswordCheckpointKind, stage string, status int) error {
@@ -354,6 +370,7 @@ func (c *PasswordLoginClient) checkpointError(ctx context.Context, location *url
 			return ctx.Err()
 		}
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("LinkedIn checkpoint page could not be loaded")
+		checkpoint.loadErr = err
 	}
 	return &PasswordLoginError{Kind: PasswordLoginChallenge, Stage: stage, Status: status, checkpoint: checkpoint}
 }

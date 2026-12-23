@@ -57,6 +57,10 @@ modernc.org/sqlite instead, which always has FTS5 (and the trigram tokenizer): `
 3. `go vet ./... && go test ./...`. New methods on `bridgev2.MatrixConnector` or
    `bridgev2.MatrixAPI` show up as compile errors at the `var _ ... = (*Matrix)(nil)` asserts in
    `internal/localmatrix`; upstream changes them often (5 times between 2026-10-19 and 2026-11-11).
+   A new step, error code or way of sending a code in the WhatsApp or Telegram sign-in turns that network's
+   `TestEveryStateIsListed` red: decide its screen and list it in `login_states.json`. Telegram's sign-in is our own
+   (`internal/networks/telegram/login.go`): it uses the connector's gotd packages and hands the signed-in session to
+   the connector's `manual` flow, which `server_test.go` runs against gotd's own test server.
 4. Run the WhatsApp, Instagram and X smoke checks in README.md (login flows, a real QR with no scan,
    Instagram's credentials form with nothing submitted). igconnector's flow ids and step ids are
    what protocol `BRIDGED_CHAT_APP_FLOWS` and the connector's checkpoint codes rely on.

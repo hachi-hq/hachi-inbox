@@ -150,7 +150,7 @@ func (profile browserPlatformProfile) logCredentialSubmissionError(
 	safeDetail string,
 ) {
 	if !profile.isInstagram {
-		log.Debug().Err(err).Msg("Got error from username/password submission")
+		log.Debug().Err(withoutWords(err, StateEmailPasswordPage)).Msg("Got error from username/password submission")
 		return
 	}
 	event := log.Debug().Str("error_kind", errorKind)
@@ -176,10 +176,11 @@ func (profile browserPlatformProfile) unhandledCredentialError(
 	if !profile.isInstagram {
 		return fmt.Errorf("tapping login button: %w", err)
 	}
+	// hachi patch: the cause stays under the redacted words (redactedError), for the sign-in to tell what it was.
 	if safeDetail != "" {
-		return fmt.Errorf("tapping instagram login button failed (%s %s)", errorKind, safeDetail)
+		return &redactedError{fmt.Sprintf("tapping instagram login button failed (%s %s)", errorKind, safeDetail), err}
 	}
-	return fmt.Errorf("tapping instagram login button failed (%s)", errorKind)
+	return &redactedError{fmt.Sprintf("tapping instagram login button failed (%s)", errorKind), err}
 }
 
 func (profile browserPlatformProfile) fallbackCodeInput(

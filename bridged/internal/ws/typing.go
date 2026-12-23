@@ -73,7 +73,7 @@ func (h *Hub) typingChangedLocked(chatID string, r *typingChat, now time.Time) {
 	if key != r.sentKey || (key != "" && until.Sub(r.sentUntil) > until.Sub(now)/2) {
 		h.pendLocked(chatID).typing = true
 		if h.timer == nil {
-			h.timer = time.AfterFunc(h.Delay, h.Flush)
+			h.timer = time.AfterFunc(h.waitLocked(), h.Flush)
 		}
 	}
 	if r.timer != nil {

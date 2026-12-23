@@ -51,6 +51,8 @@ import type { Outcome, RequestContext } from "./actions.ts";
 type Raw = Record<string, any>;
 const isObj = (v: unknown): v is Raw => typeof v === "object" && v !== null && !Array.isArray(v);
 const enc = encodeURIComponent;
+/** hachi-bridged's field for something a step can do besides taking an answer (its login.ActionField). */
+const ACTION_FIELD = "hachi.action";
 const err = (code: ErrorBody["code"], message: string): Outcome<never> => ({ ok: false, error: makeError(code, message) });
 
 /** What a website sign-in step asks the sign-in window to collect (Beeper's cookies step, as is). */
@@ -428,10 +430,19 @@ export function createChatLogin(o: ChatLoginOptions) {
       const name = accountName(r);
       ending = { status: "done", account: name ? { name } : {} };
     } else if (r.status === "cancelled") ending = { status: "cancelled" };
-    else if (r.status === "failed") ending = !s.macWindow && checkpointOf(r) ? { status: "cancelled", problem: "needs-mac" } : { status: "failed", ...reasonOf(r) };
+    else if (r.status === "failed") ending = !s.macWindow && checkpointOf(r) ? { status: "cancelled", problem: "needs-mac", ...reasonOf(r) } : { status: "failed", ...reasonOf(r) };
     else if (!s.macWindow && checkpointOf(r)) {
       // Still open there (the same form again, with the error): it would only fail again. Cancelled there too.
-      void end(s, { status: "cancelled", problem: "needs-mac" }, true);
+      void end(s, { status: "cancelled", problem: "needs-mac", ...reasonOf(r) }, true);
+      return true;
+    } else if (step?.type === "cookies" && isObj(r.error)) {
+      // The app refused the session the site gave (blocked, rate limited, a cookie missing): the bridge shows the same
+      // website step again with the reason. The window or sheet has closed by now and is not opened twice for a step, so the
+      // page would say "Waiting for you to sign in…" until the sign-in expired (connector sign-in review, 2026-11-16). It
+      // ends here with the app's own reason, whichever call or poll learnt it (task #570: X's comes with a phone's answer);
+      // Try again starts a new one. The step with no reason is the bridge asking for the site again
+      // (rare, 2026-11-16): a new ask, which the page opens the site for again.
+      void end(s, { status: "failed", ...reasonOf(r) }, true);
       return true;
     }
     if (!ending) return false;
@@ -447,7 +458,9 @@ export function createChatLogin(o: ChatLoginOptions) {
     const step = isObj(r.currentStep) ? r.currentStep : null;
     if (step?.type === "user_input" && typeof step.stepID === "string") {
       const form = formStep(step);
-      if (form) return { ...base, status: "input", step: form, ...(s.retryStep === step.stepID ? { retry: true as const, ...reasonOf(r) } : {}) };
+      // A form with an error is one that was refused, however that was learnt: the submit's own answer, or later (task #570:
+      // X's passcode, whose check runs through the phone's requests).
+      if (form) return { ...base, status: "input", step: form, ...(s.retryStep === step.stepID || isObj(r.error) ? { retry: true as const, ...reasonOf(r) } : {}) };
     }
     if (step?.type === "display_and_wait" && typeof step.stepID === "string") {
       waitForPhone(s, step.stepID);
@@ -501,7 +514,8 @@ export function createChatLogin(o: ChatLoginOptions) {
       return { ...base, status: "waiting", step: { kind: "website", stepID: String(step.stepID), site, request } };
     }
     if (!s.macWindow) {
-      void end(s, { status: "cancelled", problem: "needs-mac" }, true);
+      // Which website step it was, for a page that words them apart (task #570).
+      void end(s, { status: "cancelled", problem: "needs-mac", reason: { code: String(step.stepID).slice(0, 100) || "WEBSITE", message: "This check needs the website." } }, true);
       return { ...base, ...s.over! };
     }
     if (s.windowStep !== step.stepID) {
@@ -555,15 +569,7 @@ export function createChatLogin(o: ChatLoginOptions) {
     if (out.ok && isObj(out.body)) {
       s.latest = out.body;
       s.wrote++;
-      if (settle(s)) return;
-      // The app refused the session the site gave (blocked, rate limited, a cookie missing): hachi-bridged shows the
-      // same website step again with the reason. The window or sheet has closed by now and is not opened twice for a
-      // step, so the page would say "Waiting for you to sign in…" until the sign-in expired (connector sign-in review,
-      // 2026-11-16). It ends here with the app's own reason; Try again starts a new one.
-      // The same step with no reason is the bridge asking for the site again (rare, 2026-11-16): a new ask, which
-      // the page opens the site for again.
-      const next = isObj(out.body.currentStep) ? out.body.currentStep : null;
-      if (next?.type === "cookies" && next.stepID === stepID && isObj(out.body.error)) await end(s, { status: "failed", ...reasonOf(out.body) }, true);
+      settle(s);
     } else void end(s, { status: "failed" }, true);
   }
 
@@ -653,6 +659,27 @@ export function createChatLogin(o: ChatLoginOptions) {
       // Still on a display step: wait again (the QR code was replaced, or the call ran out of time).
       if (!s.over && sessions.get(s.id) === s && isObj(s.latest.currentStep) && s.latest.currentStep.type === "display_and_wait") waitForPhone(s, String(s.latest.currentStep.stepID));
     })();
+  }
+
+  /**
+   * An action on a display step (task #570: "use a code instead" while an approval is waited for). The bridge's answer is
+   * the step the action leads to, which may take it a while: held for `responseHoldMs` at most, then the polls show it. The
+   * background wait for the phone goes on beside it and ends with the same step.
+   */
+  async function actOnDisplay(s: Session, stepID: string, fields: Record<string, string>): Promise<void> {
+    const before = s.wrote;
+    const sent = (async () => {
+      let out: BeeperCall = await client.write("POST", `${sessionPath(s)}/steps/${enc(stepID)}`, { type: "display_and_wait", fields }, { signal: s.ctl.signal, timeoutMs: waitTimeoutMs });
+      // Refused (the step moved on meanwhile): where does the sign-in stand now?
+      if (!out.ok && !s.over) out = await client.get(sessionPath(s), { timeoutMs: 10_000 });
+      if (s.over || s.wrote !== before || !out.ok || !isObj(out.body)) return;
+      s.latest = out.body;
+      s.wrote++;
+      settle(s);
+    })().catch(() => undefined);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    await Promise.race([sent, new Promise<void>((r) => (timer = setTimeout(r, responseHoldMs)))]);
+    clearTimeout(timer);
   }
 
   function ended(s: Session) {
@@ -862,10 +889,19 @@ export function createChatLogin(o: ChatLoginOptions) {
     s.askedAt = now();
     if (ended(s)) return answer(s);
     const step = isObj(s.latest.currentStep) ? s.latest.currentStep : null;
+    if (step?.type === "display_and_wait" && step.stepID === p.stepID && Object.keys(p.fields).join() === ACTION_FIELD) {
+      await actOnDisplay(s, p.stepID, p.fields);
+      return answer(s);
+    }
     if (!step || step.type !== "user_input" || step.stepID !== p.stepID) return answer(s);
+    // What was refused before is over once this one is on its way: polls say so, and a refusal after it is a new one (task #570).
+    const refused = s.retryStep;
+    s.retryStep = null;
     // The owner's values go to Beeper and nowhere else (never logged; the answer carries none of them).
     const r = await client.write("POST", `${sessionPath(s)}/steps/${enc(p.stepID)}`, { type: "user_input", fields: p.fields }, call(ctx));
     if (ended(s)) return answer(s);
+    // It never got there: the form is as it was.
+    if (!r.ok && r.error.code !== "UNKNOWN_OUTCOME" && r.error.code !== "TIMEOUT") s.retryStep = refused;
     if (r.ok && isObj(r.body)) {
       s.latest = r.body;
       s.wrote++;
@@ -907,7 +943,7 @@ export function createChatLogin(o: ChatLoginOptions) {
       return answer(s);
     }
     if (p.failed || !p.fields || !Object.keys(p.fields).length) {
-      await end(s, { status: "failed" }, true);
+      await end(s, { status: "failed", ...(p.failed ? { reason: { code: "HACHI.WEBSITE_NOT_OPENED", message: `${CHAT_APP_NAMES[s.app]}'s website could not be opened.` } } : {}) }, true);
       return answer(s);
     }
     // The answer waits for Beeper's (the next step, or done), as a form's submit does.

@@ -338,3 +338,23 @@ export const CARD_QUESTION_ID_MIN = 12;
 
 /** Task:#542: the spaces (workspaces) /api/me lists for a person, at most (web.ts meResponse.spaces). */
 export const ME_SPACES_MAX = 20;
+
+// ---------- A chat app's sign-in, screen by screen (login-track.ts, task #570) ----------
+/** Records of one attempt at most. The page keeps the last two for "too-many" (the rest was cut) and how it ended. */
+export const LOGIN_SCREENS_MAX = 200;
+/** Attempts of one account a room keeps, so at most this many a day; past it one "too-many" says that day was cut. */
+export const LOGIN_ATTEMPTS_MAX = 60;
+/** An attempt with no new record for this long and no end was left: a sign-in itself is over sooner (CHAT_LOGIN_MAX_MS). */
+export const LOGIN_SCREEN_LEFT_MS = 11 * 60_000;
+/** A record's time since its attempt began, at most (a dialog left open; later ones are kept at this). */
+export const LOGIN_SCREEN_AT_MAX_MS = 2 * 86_400_000;
+/** The bridge's constant code in a record. */
+export const LOGIN_CODE_MAX = 64;
+
+// How long people wait (task #577, waits.ts).
+/** The chats opened that one page times, at most: its first ones. */
+export const WAIT_CHAT_OPENS_MAX = 4;
+/** A page's wait counts as this long at most, in milliseconds; the page itself leaves out a longer one (a computer that slept). */
+export const WAIT_MAX_MS = 120_000;
+/** The pages of one account that may say their waits in a UTC day, at most: later ones are dropped. */
+export const WAIT_POSTS_PER_DAY = 100;

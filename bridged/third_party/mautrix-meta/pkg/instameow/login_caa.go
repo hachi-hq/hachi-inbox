@@ -87,6 +87,14 @@ func (c *Client) ClearInstagramCAALoginState() {
 	}
 }
 
+// InstagramCAABrowser (hachi patch) is the browser of the sign-in in progress, or nil.
+func (c *Client) InstagramCAABrowser() *bloks.Browser {
+	if c == nil || c.caaLogin == nil {
+		return nil
+	}
+	return c.caaLogin.Browser
+}
+
 func (c *Client) CancelInstagramCAALoginStep(ctx context.Context) error {
 	if c == nil || c.caaLogin == nil || c.caaLogin.Browser == nil {
 		return errors.New("instagram login browser is not initialized")

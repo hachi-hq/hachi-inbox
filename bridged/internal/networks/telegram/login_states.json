@@ -1,0 +1,1154 @@
+{
+  "about": "Every state of a Telegram sign-in (task #570): what the owner sees (says, in English) and the test id of what they press next on a computer. `from` says where each comes from: codes and steps (three of them only an older image's), and ways, Telegram's own names for how it sends a code. `never`: what the connector has and nobody can meet. login_states_test.go goes red when the connector, Telegram's client or login.go has one that is not listed; web/test/browser/run.py telegram_login_states opens the states on a computer and a phone, in English and Chinese.",
+  "states": [
+    {
+      "id": "start",
+      "group": "normal",
+      "title": "Connect is pressed",
+      "how": "list",
+      "says": "Telegram",
+      "next": "chat-connect"
+    },
+    {
+      "id": "reconnect",
+      "group": "normal",
+      "title": "An account signs in again",
+      "how": "reconnect",
+      "says": "Scan with Telegram on your phone",
+      "next": "chat-login-alternative",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "preparing",
+      "group": "normal",
+      "title": "Getting ready",
+      "how": "start-slow",
+      "says": "Getting your QR code",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "inbox-getting-ready",
+      "group": "normal",
+      "title": "The inbox is still getting ready",
+      "how": "start-says",
+      "says": "Getting your inbox ready",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "start-refused",
+      "group": "end",
+      "title": "The sign-in could not start",
+      "how": "start-says",
+      "says": "Couldn’t start signing in",
+      "next": "chat-login-again"
+    },
+    {
+      "id": "start-conflict",
+      "group": "normal",
+      "title": "The last sign-in is still ending",
+      "how": "start-says",
+      "says": "Finishing your last sign-in",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "hachi-problem",
+      "group": "end",
+      "title": "Something of ours: the app key or version",
+      "how": "start",
+      "says": "This one’s on us. Please try again later",
+      "next": "chat-login-close",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.TELEGRAM.OURS",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "page-outdated",
+      "group": "end",
+      "title": "The page is older than Hachi",
+      "how": "start-outdated",
+      "says": "Hachi was updated",
+      "next": "chat-login-again"
+    },
+    {
+      "id": "plan-limit",
+      "group": "end",
+      "title": "The plan connects no more apps",
+      "how": "start-says",
+      "says": "Your plan is full",
+      "next": "chat-login-plans"
+    },
+    {
+      "id": "account-gone",
+      "group": "end",
+      "title": "The account to sign in again was removed",
+      "how": "start-says",
+      "says": "This account was removed",
+      "next": "chat-login-new"
+    },
+    {
+      "id": "self-hosted",
+      "group": "special",
+      "title": "A self-hosted inbox has no Telegram",
+      "how": "list",
+      "says": "Not available on a self-hosted inbox",
+      "next": null
+    },
+    {
+      "id": "qr",
+      "group": "normal",
+      "title": "A QR code to scan",
+      "how": "state",
+      "says": "Scan with Telegram on your phone",
+      "next": "chat-login-alternative",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "qr-renewed",
+      "group": "normal",
+      "title": "The QR code ran out, a new one is there",
+      "how": "state",
+      "says": "Scan with Telegram on your phone",
+      "next": "chat-login-alternative",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-2",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "qr-failed",
+      "group": "end",
+      "title": "Telegram did not take the scan",
+      "how": "state",
+      "says": "That scan didn’t go through",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.TELEGRAM.QR_FAILED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "phone-number",
+      "group": "normal",
+      "title": "The phone number is asked for",
+      "how": "state",
+      "says": "Enter your Telegram number",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.phone_number",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "Include the country code with +"
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "number-short",
+      "group": "in-place",
+      "title": "The number is too short",
+      "how": "typed-short",
+      "says": "This number is too short",
+      "next": "chat-login-continue",
+      "flow": "phone"
+    },
+    {
+      "id": "number-sent",
+      "group": "normal",
+      "title": "The number is on its way",
+      "how": "submit-slow",
+      "says": "Enter your Telegram number",
+      "next": "chat-login-cancel",
+      "flow": "phone"
+    },
+    {
+      "id": "number-refused",
+      "group": "in-place",
+      "title": "Telegram does not take the number",
+      "how": "state",
+      "says": "Telegram doesn’t recognize this number",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.phone_number",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "Include the country code with +"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TELEGRAM.PHONE_NUMBER_INVALID",
+          "message": "raw words of the bridge"
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "number-banned",
+      "group": "in-place",
+      "title": "Telegram banned the number",
+      "how": "state",
+      "says": "Telegram banned this number",
+      "next": "chat-login-other-number",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.phone_number",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "Include the country code with +"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TELEGRAM.PHONE_NUMBER_BANNED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "not-registered",
+      "group": "in-place",
+      "title": "The number has no Telegram account",
+      "how": "state",
+      "says": "This number isn’t on Telegram",
+      "next": "chat-login-other-number",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.phone_number",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "Include the country code with +"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TELEGRAM.SIGN_UP_NOT_SUPPORTED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "email-required",
+      "group": "in-place",
+      "title": "Telegram wants a login email set up first",
+      "how": "state",
+      "says": "Telegram wants a login email first",
+      "next": "chat-login-qr-instead",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.phone_number",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "Include the country code with +"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TELEGRAM.LOGIN_EMAIL_REQUIRED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code-not-sent",
+      "group": "in-place",
+      "title": "Telegram could not send the code",
+      "how": "state",
+      "says": "Telegram couldn’t send the code",
+      "next": "chat-login-qr-instead",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.phone_number",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "Include the country code with +"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.TELEGRAM.CODE_NOT_SENT",
+          "message": "raw words of the bridge"
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code-flood",
+      "group": "in-place",
+      "title": "Too many codes were asked for",
+      "how": "state",
+      "says": "Too many codes requested",
+      "next": "chat-login-qr-instead",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.phone_number",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "Include the country code with +"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.TELEGRAM.CODE_FLOOD",
+          "message": "raw words of the bridge"
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code-app",
+      "group": "normal",
+      "title": "A code in the Telegram app",
+      "how": "state",
+      "says": "Enter the code from Telegram",
+      "next": "chat-login-no-code",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.telegram.login.code.app",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.code",
+              "label": "Code",
+              "kind": "code",
+              "placeholder": "The code was sent to the Telegram app on your phone",
+              "minLength": 5,
+              "maxLength": 5
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code-sms",
+      "group": "normal",
+      "title": "A code by text message",
+      "how": "state",
+      "says": "Enter the code from your text message",
+      "next": "chat-login-no-code",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.telegram.login.code.sms",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.code",
+              "label": "Code",
+              "kind": "code",
+              "placeholder": "The code was sent to your phone via SMS",
+              "minLength": 5,
+              "maxLength": 5
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code-call",
+      "group": "normal",
+      "title": "A code read out in a call",
+      "how": "state",
+      "says": "Enter the code from the phone call",
+      "next": "chat-login-no-code",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.telegram.login.code.call",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.code",
+              "label": "Code",
+              "kind": "code",
+              "placeholder": "The code will be read to you in a phone call",
+              "minLength": 5,
+              "maxLength": 5
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code-email",
+      "group": "normal",
+      "title": "A code by email",
+      "how": "state",
+      "says": "Telegram sent it to l***@example.com",
+      "next": "chat-login-no-code",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.telegram.login.code.email",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.code",
+              "label": "Code",
+              "kind": "code",
+              "placeholder": "The code was sent to your email (l***@example.com)",
+              "minLength": 6,
+              "maxLength": 6
+            }
+          ],
+          "instructions": "l***@example.com"
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code-fragment",
+      "group": "normal",
+      "title": "A code on Fragment",
+      "how": "state",
+      "says": "Enter the code from Fragment",
+      "next": "chat-login-no-code",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.telegram.login.code.fragment",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.code",
+              "label": "Code",
+              "kind": "code",
+              "placeholder": "The code was sent to your Fragment account (https://fragment.com/number/888)",
+              "minLength": 5,
+              "maxLength": 5
+            }
+          ],
+          "instructions": "https://fragment.com/number/888"
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code-word",
+      "group": "normal",
+      "title": "A word by text message",
+      "how": "state",
+      "says": "Enter the word from your text message",
+      "next": "chat-login-no-code",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.telegram.login.code.word",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.code",
+              "label": "Code",
+              "kind": "code",
+              "placeholder": "A word was sent to your phone via SMS"
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code-options",
+      "group": "normal",
+      "title": "Didn’t get a code? is open",
+      "how": "pressed",
+      "says": "Send again",
+      "next": "chat-login-resend",
+      "flow": "phone"
+    },
+    {
+      "id": "code-checking",
+      "group": "normal",
+      "title": "The code is being checked",
+      "how": "submit-slow",
+      "says": "Enter the code from your text message",
+      "next": "chat-login-cancel",
+      "flow": "phone"
+    },
+    {
+      "id": "wrong-code",
+      "group": "in-place",
+      "title": "The code is wrong",
+      "how": "state",
+      "says": "Wrong code. Use the newest one",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.telegram.login.code.sms",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.code",
+              "label": "Code",
+              "kind": "code",
+              "placeholder": "The code was sent to your phone via SMS",
+              "minLength": 5,
+              "maxLength": 5
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TELEGRAM.PHONE_CODE_INVALID",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.telegram.login.code.sms",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.code",
+              "label": "Code",
+              "kind": "code",
+              "placeholder": "The code was sent to your phone via SMS",
+              "minLength": 5,
+              "maxLength": 5
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "code-expired",
+      "group": "in-place",
+      "title": "The code is too old",
+      "how": "state",
+      "says": "That code expired",
+      "next": "chat-login-again",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.telegram.login.code.sms",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.code",
+              "label": "Code",
+              "kind": "code",
+              "placeholder": "The code was sent to your phone via SMS",
+              "minLength": 5,
+              "maxLength": 5
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TELEGRAM.PHONE_CODE_EXPIRED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.telegram.login.code.sms",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.code",
+              "label": "Code",
+              "kind": "code",
+              "placeholder": "The code was sent to your phone via SMS",
+              "minLength": 5,
+              "maxLength": 5
+            }
+          ]
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "password",
+      "group": "normal",
+      "title": "The two-step password is asked for",
+      "how": "state",
+      "says": "Enter your Telegram password",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.password",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ],
+          "instructions": "You have two-factor authentication enabled."
+        }
+      }
+    },
+    {
+      "id": "password-checking",
+      "group": "normal",
+      "title": "The password is being checked",
+      "how": "submit-slow",
+      "says": "Enter your Telegram password",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "wrong-password",
+      "group": "in-place",
+      "title": "The password is wrong",
+      "how": "state",
+      "says": "Wrong password",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.password",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ],
+          "instructions": "You have two-factor authentication enabled."
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.TELEGRAM.INVALID_PASSWORD",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.password",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ],
+          "instructions": "You have two-factor authentication enabled."
+        }
+      }
+    },
+    {
+      "id": "password-forgot",
+      "group": "normal",
+      "title": "Forgot password? is open",
+      "how": "pressed",
+      "says": "Reset it in the Telegram app",
+      "next": "chat-login-back"
+    },
+    {
+      "id": "password-not-checked",
+      "group": "in-place",
+      "title": "Telegram could not check the password",
+      "how": "state",
+      "says": "Couldn’t check your password",
+      "next": "chat-login-back",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.password",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ],
+          "instructions": "You have two-factor authentication enabled."
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.TELEGRAM.PASSWORD_NOT_CHECKED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.password",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ],
+          "instructions": "You have two-factor authentication enabled."
+        }
+      }
+    },
+    {
+      "id": "finishing",
+      "group": "normal",
+      "title": "Telegram or the phone said yes, the account is on its way",
+      "how": "state",
+      "says": "Signing in…",
+      "next": "chat-login-cancel",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "hachi.telegram.login.finishing",
+          "show": "nothing",
+          "instructions": "Telegram said yes. Connecting…"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "signed-out-at-once",
+      "group": "end",
+      "title": "Telegram signed Hachi out right away",
+      "how": "state",
+      "says": "Telegram signed Hachi out",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.TELEGRAM.SIGNED_OUT",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "account-deactivated",
+      "group": "end",
+      "title": "Telegram suspended the account",
+      "how": "state",
+      "says": "Telegram suspended this account",
+      "next": "chat-login-telegram-help",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.TELEGRAM.DEACTIVATED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "connected",
+      "group": "normal",
+      "title": "Connected",
+      "how": "state",
+      "says": "Connected",
+      "next": "chat-login-done-button",
+      "state": {
+        "status": "done",
+        "account": {
+          "name": "+1 555 010 0200"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "other-account",
+      "group": "special",
+      "title": "Signed in again as another account: both are kept",
+      "how": "other-number",
+      "says": "Your other account is still here",
+      "next": "chat-login-done-button"
+    },
+    {
+      "id": "second-account",
+      "group": "special",
+      "title": "Another account is added beside the first",
+      "how": "list",
+      "says": "Another Telegram account",
+      "next": "chat-connect"
+    },
+    {
+      "id": "offline",
+      "group": "in-place",
+      "title": "The page lost its connection",
+      "how": "poll-lost",
+      "says": "You’re offline",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "inbox-offline",
+      "group": "in-place",
+      "title": "The inbox is offline",
+      "how": "start-says",
+      "says": "Hachi is offline",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "check-failing",
+      "group": "in-place",
+      "title": "How it is going cannot be read",
+      "how": "poll-fails",
+      "says": "Reconnecting to Hachi…",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "unreachable",
+      "group": "end",
+      "title": "Telegram cannot be reached",
+      "how": "state",
+      "says": "Can’t reach Telegram",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.TELEGRAM.UNREACHABLE",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "rate-limited",
+      "group": "end",
+      "title": "Too many tries",
+      "how": "state",
+      "says": "Too many attempts",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.TELEGRAM.RATE_LIMITED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "generic-stop",
+      "group": "end",
+      "title": "Telegram stopped it, or gave a reason we have no words for",
+      "how": "state",
+      "says": "Telegram stopped this sign-in",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.TELEGRAM.STOPPED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "never-seen",
+      "group": "special",
+      "title": "Telegram wants something the page cannot show",
+      "how": "state",
+      "says": "Telegram needs one more step",
+      "next": "chat-login-qr-instead",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.telegram.login.phone_number",
+          "fields": [
+            {
+              "id": "fi.mau.telegram.login.phone_number",
+              "label": "Phone number",
+              "kind": "tel",
+              "placeholder": "Include the country code with +"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.TELEGRAM.CODE_UNSUPPORTED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "flow": "phone"
+    },
+    {
+      "id": "timed-out",
+      "group": "end",
+      "title": "The sign-in was left too long",
+      "how": "state",
+      "says": "expired",
+      "next": "chat-login-again",
+      "state": {
+        "status": "expired"
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "moved",
+      "group": "end",
+      "title": "The sign-in goes on in another window",
+      "how": "state",
+      "says": "Sign-in moved to another window",
+      "next": "chat-login-again",
+      "state": {
+        "status": "cancelled"
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "fi.mau.telegram.login.show_qr",
+          "show": "qr",
+          "data": "qr-1",
+          "instructions": "Scan the QR code on your phone to log in"
+        }
+      }
+    },
+    {
+      "id": "cancelled",
+      "group": "leave",
+      "title": "The owner cancels",
+      "how": "cancel",
+      "says": null,
+      "next": null
+    },
+    {
+      "id": "page-closed",
+      "group": "leave",
+      "title": "The page closes",
+      "how": "leave",
+      "says": null,
+      "next": null
+    }
+  ],
+  "from": {
+    "codes": {
+      "FI.MAU.TELEGRAM.PHONE_NUMBER_INVALID": "number-refused",
+      "FI.MAU.TELEGRAM.PHONE_NUMBER_BANNED": "number-banned",
+      "FI.MAU.TELEGRAM.SIGN_UP_NOT_SUPPORTED": "not-registered",
+      "FI.MAU.TELEGRAM.LOGIN_EMAIL_REQUIRED": "email-required",
+      "FI.MAU.TELEGRAM.PHONE_CODE_INVALID": "wrong-code",
+      "FI.MAU.TELEGRAM.PHONE_CODE_EXPIRED": "code-expired",
+      "FI.MAU.TELEGRAM.INVALID_PASSWORD": "wrong-password",
+      "FI.MAU.TELEGRAM.LOGIN_TIMED_OUT": "timed-out",
+      "HACHI.TELEGRAM.CODE_NOT_SENT": "code-not-sent",
+      "HACHI.TELEGRAM.CODE_FLOOD": "code-flood",
+      "HACHI.TELEGRAM.CODE_UNSUPPORTED": "never-seen",
+      "HACHI.TELEGRAM.PASSWORD_NOT_CHECKED": "password-not-checked",
+      "HACHI.TELEGRAM.RATE_LIMITED": "rate-limited",
+      "HACHI.TELEGRAM.UNREACHABLE": "unreachable",
+      "HACHI.TELEGRAM.QR_FAILED": "qr-failed",
+      "HACHI.TELEGRAM.OURS": "hachi-problem",
+      "HACHI.TELEGRAM.SIGNED_OUT": "signed-out-at-once",
+      "HACHI.TELEGRAM.DEACTIVATED": "account-deactivated",
+      "HACHI.TELEGRAM.STOPPED": "generic-stop",
+      "UNSUPPORTED_STEP": "never-seen"
+    },
+    "steps": {
+      "fi.mau.telegram.login.show_qr": "qr",
+      "fi.mau.telegram.login.phone_number": "phone-number",
+      "hachi.telegram.login.code.app": "code-app",
+      "hachi.telegram.login.code.sms": "code-sms",
+      "hachi.telegram.login.code.call": "code-call",
+      "hachi.telegram.login.code.email": "code-email",
+      "hachi.telegram.login.code.fragment": "code-fragment",
+      "hachi.telegram.login.code.word": "code-word",
+      "fi.mau.telegram.login.password": "password",
+      "hachi.telegram.login.finishing": "finishing",
+      "fi.mau.telegram.login.complete": "connected",
+      "fi.mau.telegram.login.code": "code-app",
+      "fi.mau.telegram.login.code.incorrect": "wrong-code",
+      "fi.mau.telegram.login.password.incorrect": "wrong-password"
+    },
+    "ways": {
+      "App": "code-app",
+      "SMS": "code-sms",
+      "FirebaseSMS": "code-sms",
+      "Call": "code-call",
+      "EmailCode": "code-email",
+      "FragmentSMS": "code-fragment",
+      "SMSWord": "code-word",
+      "SMSPhrase": "code-word",
+      "SetUpEmailRequired": "email-required",
+      "FlashCall": "never-seen",
+      "MissedCall": "never-seen"
+    }
+  },
+  "never": {
+    "FI.MAU.TELEGRAM.PHONE_NUMBER_NOT_PROVIDED": "the bridge refuses an empty form before it gets there",
+    "FI.MAU.TELEGRAM.PASSWORD_NOT_PROVIDED": "the same",
+    "fi.mau.telegram.login.bot_token": "a flow Hachi does not offer",
+    "fi.mau.telegram.login.manual_session": "only the bridge itself uses this flow, to add an account that signed in"
+  }
+}

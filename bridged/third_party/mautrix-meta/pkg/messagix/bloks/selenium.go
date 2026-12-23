@@ -384,6 +384,12 @@ type Browser struct {
 	// credentialsSubmitted (hachi patch): the credentials page's Log in was tapped. After a rejection that page is
 	// stuck (a later tap sends nothing), so the next credentials start again from a fresh login page.
 	credentialsSubmitted bool
+
+	// askedAgain (hachi patch): why the step just returned asks the same thing again, or "": Meta's words or ours. It is
+	// also in the instructions, as upstream puts it there.
+	askedAgain string
+	// onlyWay (hachi patch): the list of ways had one Hachi can use, so it was picked by itself and would be again.
+	onlyWay bool
 }
 
 func (b *Browser) passwordResetRequiredError() error {
@@ -1207,6 +1213,7 @@ func pendingDialogOptions(dialog *BloksDialog) ([]string, map[string]*BloksDialo
 }
 
 func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) (step *bridgev2.LoginStep, err error) {
+	defer func(at BrowserState) { err = withoutWords(err, at) }(b.State) // hachi patch
 	log := zerolog.Ctx(ctx)
 	{
 		fields := []string{}
@@ -1217,6 +1224,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 	}
 	prevState := b.State
 	prevPageTransitionCount := b.PageTransitionCount
+	b.askedAgain = b.LastError
 	switch b.State {
 
 	case StateDialog:
@@ -1423,6 +1431,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		}
 
 		b.credentialsSubmitted = true
+		b.onlyWay = false
 		err = b.CurrentPage.
 			FindDescendant(FilterByAttribute("bk.data.TextSpan", "text", "Log in")).
 			FindContainingButton().
@@ -1679,12 +1688,14 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			)
 		}
 		if err != nil {
-			log.Debug().Err(err).Msg("Got error from OTP code submission")
+			log.Debug().Err(withoutWords(err, b.State)).Msg("Got error from OTP code submission")
 			if resetErr := b.passwordResetRequiredError(); resetErr != nil {
 				return nil, resetErr
 			}
 			if strings.Contains(err.Error(), "Please re-enter") {
 				// retry
+			} else if b.codeRefused(err) {
+				break // hachi patch
 			} else if strings.Contains(err.Error(), "An unexpected error occurred") {
 				return nil, b.uninformativeLoginError("otp submit unexpected error")
 			} else {
@@ -1744,6 +1755,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		if err != nil {
+			if b.codeRefused(err) {
+				break // hachi patch
+			}
 			return nil, fmt.Errorf("tapping continue: %w", err)
 		}
 
@@ -1987,6 +2001,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			return nil, fmt.Errorf("couldn't find any mfa types at all")
 		}
 
+		b.onlyWay = len(foundMethods) == 1
 		chosenMethod := userInput["mfatype"]
 		if chosenMethod == "" && len(foundMethods) == 1 {
 			chosenMethod = methodNames[0]
@@ -2094,6 +2109,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 		actionRPCCountBefore := b.ActionRPCCount
 		err = continueButton.TapButton(ctx, b.CurrentPage.Interpreter)
 		if err != nil {
+			if b.codeRefused(err) {
+				break // hachi patch
+			}
 			return nil, fmt.Errorf("tapping continue: %w", err)
 		}
 		b.profile.finishCodeSubmission(b, StateTOTPPage, actionRPCCountBefore)
@@ -2280,7 +2298,7 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 				// email/password screen then we'd want to generalize this code.
 				//
 				// Warning: I haven't tested the "return to previous screen" logic.
-				log.Debug().Err(err).Msg("Got error from no-op captcha on_mount script")
+				log.Debug().Err(withoutWords(err, b.State)).Msg("Got error from no-op captcha on_mount script")
 				if strings.Contains(err.Error(), "Invalid username or password") && b.PreviousState == StateEmailPasswordPage {
 					log.Debug().Str("cur_state", string(b.State)).Str("prev_state", string(b.PreviousState)).Msg("Returning to previous Bloks screen")
 					b.State = StateEmailPasswordPage
@@ -2353,6 +2371,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		if err != nil {
+			if b.codeRefused(err) {
+				break // hachi patch
+			}
 			return nil, fmt.Errorf("tapping continue: %w", err)
 		}
 
@@ -2496,6 +2517,9 @@ func (b *Browser) DoLoginStep(ctx context.Context, userInput map[string]string) 
 			FindContainingButton().
 			TapButton(ctx, b.CurrentPage.Interpreter)
 		if err != nil {
+			if b.codeRefused(err) {
+				break // hachi patch
+			}
 			return nil, fmt.Errorf("tapping continue: %w", err)
 		}
 
@@ -2680,7 +2704,7 @@ func (b *Browser) handleAuthenticationCodeOptions(
 			return nil, true, nil
 		}
 		if tapErr != nil || b.ActionRPCCount == actionRPCCountBefore {
-			log.Warn().Err(tapErr).Msg("Instagram resend code request did not complete")
+			log.Warn().Err(withoutWords(tapErr, b.State)).Msg("Instagram resend code request did not complete")
 			b.LastError = authCodeResendFailed
 		} else {
 			b.LastError = authCodeResendAccepted

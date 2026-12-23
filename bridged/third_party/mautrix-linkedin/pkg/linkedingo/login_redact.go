@@ -40,6 +40,7 @@ func makeLoginRedactPolicy() redact.Policy {
 	p.KeepPatterns = []*regexp.Regexp{
 		regexp.MustCompile(`^(?:proto\.sdui|com\.linkedin\.sdui)\.[A-Za-z0-9_.]+$`),
 		regexp.MustCompile(`^AuthenticationType_[A-Z_]+$`),
+		regexp.MustCompile(`^EncryptionScheme_[A-Za-z0-9_]+$`),
 		regexp.MustCompile(`^/(?:login|flagship-web/login|authwall|feed/?|checkpoint/challenge(?:/(?:verify|verifyV2|resend))?)$`),
 		regexp.MustCompile(`^(?:CREATED|SHOWN|SOLVED|LINKEDIN_APP_CHALLENGE)$`),
 		regexp.MustCompile(`^\$(?:[0-9a-f]+|L[0-9a-f]+|undefined)?$`),
@@ -119,7 +120,7 @@ func loginResponseRoute(rawURL string) string {
 		return "login"
 	case "/authwall":
 		return "authwall"
-	case "/flagship-web/rsc-action/actions/server-request":
+	case "/flagship-web/rsc-action/actions/server-request", "/flagship-web/rsc-action/actions/navigation":
 		return "action"
 	case "/feed", "/feed/":
 		return "feed"

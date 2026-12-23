@@ -299,7 +299,7 @@ func (p *PasswordLogin) complete(ctx context.Context, session *linkedingo.Passwo
 	if session == nil || session.Cookies == nil {
 		return nil, ErrLoginUnknown
 	}
-	return p.main.completeLinkedInLogin(ctx, p.user, session.Cookies, "", "", session.BrowserHeaders)
+	return p.main.completeLinkedInLogin(ctx, p.user, session.Cookies, "", "", session.BrowserHeaders, "")
 }
 
 func (p *PasswordLogin) fallbackStep(instructions string) *bridgev2.LoginStep {

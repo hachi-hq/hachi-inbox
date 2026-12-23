@@ -1727,7 +1727,7 @@ func (i *Interpreter) Evaluate(ctx context.Context, form *BloksScriptNode) (*Blo
 		if err != nil {
 			return nil, err
 		}
-		return nil, fmt.Errorf("%s", msg)
+		return nil, &DialogError{Message: msg} // hachi patch: typed; the text is as upstream's
 	case "bk.action.callback.Apply":
 		if len(call.Args) < 1 {
 			return nil, fmt.Errorf("callback.Apply needs a callback")

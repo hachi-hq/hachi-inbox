@@ -20,6 +20,10 @@ type MessengerHistoryLogin struct {
 	historyComplete *bridgev2.LoginStep
 	historyBackup   *securehistory.Backup
 	historyRestored bool
+
+	// hachi patch: login_hachi.go
+	pinProblem   PINProblem
+	pinTriesLeft int
 }
 
 var historyPINPattern = regexp.MustCompile(`^[0-9]{6}$`)
@@ -80,12 +84,13 @@ func (m *MessengerHistoryLogin) startHistory(ctx context.Context, complete *brid
 		if errors.Is(err, types.ErrPleaseLogIn) || errors.Is(err, httpclient.ErrTokenInvalidated) {
 			return nil, loginerrors.TokenInvalidated
 		}
-		return historyPINStep("Couldn't check your saved history. Enter your PIN to try again, or leave it empty to continue."), nil
+		return m.historyPINProblem(PINUnread, "Couldn't check your saved history. Enter your PIN to try again, or leave it empty to continue."), nil
 	}
 	return historyPINStep(""), nil
 }
 
 func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
+	m.pinProblem, m.pinTriesLeft = "", 0
 	if m.historyComplete == nil {
 		return nil, errors.New("sign in before restoring Messenger history")
 	} else if input["pin"] == "" {
@@ -102,23 +107,33 @@ func (m *MessengerHistoryLogin) SubmitUserInput(ctx context.Context, input map[s
 		if errors.Is(err, types.ErrPleaseLogIn) || errors.Is(err, httpclient.ErrTokenInvalidated) {
 			return nil, loginerrors.TokenInvalidated
 		}
-		message := historyRestoreFailedMessage
-		var unchecked *historyPINUncheckedError
-		if errors.As(err, &unchecked) {
-			return historyPINStep(unchecked.message), nil
-		}
-		var recoveryErr *securehistory.RecoveryError
-		if errors.As(err, &recoveryErr) && recoveryErr.AttemptsRemaining != nil {
-			if *recoveryErr.AttemptsRemaining == 0 {
-				return nil, loginerrors.HistoryPINLimit
-			}
-			message = fmt.Sprintf("Couldn't verify your PIN. Messenger reports %d attempts remaining.", *recoveryErr.AttemptsRemaining)
-		} else if device := client.historyDevice(); device != nil && device.ID == "" {
-			message = "Messenger hasn't confirmed history setup. Leave the PIN empty to finish signing in."
-		}
-		return historyPINStep(message), nil
+		return m.historyRestoreFailed(client, err)
 	}
 	return m.finishHistory(ctx)
+}
+
+// historyRestoreFailed (hachi patch: out of SubmitUserInput) is the PIN step after a restore that failed with err.
+func (m *MessengerHistoryLogin) historyRestoreFailed(client *MetaClient, err error) (*bridgev2.LoginStep, error) {
+	message, problem := historyRestoreFailedMessage, PINRestoreFailed
+	var unchecked *historyPINUncheckedError
+	if errors.As(err, &unchecked) {
+		return m.historyPINProblem(PINNotChecked, unchecked.message), nil
+	}
+	var recoveryErr *securehistory.RecoveryError
+	if errors.As(err, &recoveryErr) && recoveryErr.AttemptsRemaining != nil {
+		if *recoveryErr.AttemptsRemaining == 0 {
+			// hachi patch: the PIN has to be reset in Messenger, which makes a new backup: read it anew at the next try.
+			m.historyBackup, m.pinProblem = nil, PINLocked
+			return nil, loginerrors.HistoryPINLimit
+		}
+		problem, m.pinTriesLeft = PINWrong, *recoveryErr.AttemptsRemaining
+		message = fmt.Sprintf("Couldn't verify your PIN. Messenger reports %d attempts remaining.", *recoveryErr.AttemptsRemaining)
+	} else if device := client.historyDevice(); device != nil && device.ID == "" {
+		message, problem = "Messenger hasn't confirmed history setup. Leave the PIN empty to finish signing in.", PINUnconfirmed
+	}
+	// hachi patch: the person may reset the PIN in Messenger meanwhile, so the next try reads the backup anew.
+	m.historyBackup = nil
+	return m.historyPINProblem(problem, message), nil
 }
 
 func (m *MessengerHistoryLogin) finishHistory(ctx context.Context) (*bridgev2.LoginStep, error) {
@@ -129,12 +144,12 @@ func (m *MessengerHistoryLogin) finishHistory(ctx context.Context) (*bridgev2.Lo
 		client.backfillLock.Unlock()
 		if err != nil {
 			client.UserLogin.Log.Warn().Err(err).Msg("Failed to save Messenger history enrollment")
-			return historyPINStep("Couldn't save history setup. Leave the PIN empty to retry saving it."), nil
+			return m.historyPINProblem(PINNotSaved, "Couldn't save history setup. Leave the PIN empty to retry saving it."), nil
 		}
 		if m.historyRestored {
 			if err := client.queueEncryptedBackfill(ctx); err != nil {
 				client.UserLogin.Log.Warn().Err(err).Msg("Failed to queue Messenger encrypted history")
-				return historyPINStep("Couldn't queue your saved history. Leave the PIN empty to try again."), nil
+				return m.historyPINProblem(PINNotSaved, "Couldn't queue your saved history. Leave the PIN empty to try again."), nil
 			}
 			m.historyRestored = false
 		}

@@ -1,0 +1,1177 @@
+{
+  "about": "Every state of a LinkedIn sign-in (task #570): what the owner sees (says, in English) and the test id of what they press next, null for none. `how` is what brings it: `state` is one the bridge gives (`state`, after `after`), any other the page's, the phone's or the website sheet's own. `from` says where each comes from: codes, steps (app_method, app_approval and browser_fallback are only an older image's) and kinds, linkedingo's names for how a sign-in goes wrong. `onWebsite`: the codes that are another state on the website way. `never`: what the connector has and nobody can meet. login_states_test.go goes red when the connector, linkedingo or login.go has one that is not listed.",
+  "states": [
+    {
+      "id": "start",
+      "group": "normal",
+      "title": "Press Connect",
+      "how": "list",
+      "says": "LinkedIn",
+      "next": "chat-connect"
+    },
+    {
+      "id": "reconnect",
+      "group": "normal",
+      "title": "Reconnect an account",
+      "how": "reconnect",
+      "says": "Sign in to LinkedIn",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text",
+              "initial": "linden@example.com"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "preparing",
+      "group": "normal",
+      "title": "Inbox getting ready",
+      "how": "start-says",
+      "says": "Getting your inbox ready",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "no-connection-place",
+      "group": "end",
+      "title": "No secure connection available",
+      "how": "start-says",
+      "says": "This one’s on us. Please try again later",
+      "next": "chat-login-close"
+    },
+    {
+      "id": "start-refused",
+      "group": "end",
+      "title": "Start refused",
+      "how": "start-says",
+      "says": "Couldn’t start signing in",
+      "next": "chat-login-again"
+    },
+    {
+      "id": "password",
+      "group": "normal",
+      "title": "Email and password",
+      "how": "state",
+      "says": "Sign in to LinkedIn",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "phone-way",
+      "group": "normal",
+      "title": "Continue on your iPhone",
+      "how": "pressed",
+      "says": "Scan with your iPhone camera",
+      "next": "chat-login-form-instead"
+    },
+    {
+      "id": "no-iphone",
+      "group": "special",
+      "title": "No iPhone",
+      "how": "pressed",
+      "says": "Clear the check on LinkedIn first",
+      "next": "chat-login-open-site"
+    },
+    {
+      "id": "signing-in",
+      "group": "normal",
+      "title": "Signing in",
+      "how": "submit-slow",
+      "says": "Sign in to LinkedIn",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "wrong-details",
+      "group": "in-place",
+      "title": "Wrong email or password",
+      "how": "state",
+      "says": "Wrong email or password",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.LINKEDIN.DETAILS_REFUSED",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "website-sheet",
+      "group": "normal",
+      "title": "linkedin.com sheet",
+      "how": "state",
+      "says": "Sign in on linkedin.com",
+      "next": "chat-login-form-instead",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "website",
+          "stepID": "fi.mau.linkedin.login.enter_cookies",
+          "site": "www.linkedin.com",
+          "request": {
+            "title": "Sign in to LinkedIn",
+            "url": "https://www.linkedin.com/login",
+            "fields": [
+              {
+                "id": "li_at",
+                "name": "li_at",
+                "type": "cookie"
+              },
+              {
+                "id": "JSESSIONID",
+                "name": "JSESSIONID",
+                "type": "cookie"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "website-check",
+      "group": "normal",
+      "title": "A check in the sheet",
+      "how": "sheet",
+      "says": "Sign in on linkedin.com",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "website-google-passkey",
+      "group": "special",
+      "title": "Google, Apple or passkey in the sheet",
+      "how": "sheet",
+      "says": "Use your LinkedIn password here",
+      "next": null
+    },
+    {
+      "id": "website-not-picked-up",
+      "group": "special",
+      "title": "Signed in there, sheet stays",
+      "how": "sheet",
+      "says": "Hachi hasn’t got the sign-in",
+      "next": null
+    },
+    {
+      "id": "website-sending",
+      "group": "normal",
+      "title": "Handing the session over",
+      "how": "submit-slow",
+      "says": "Connecting to Hachi…",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "website-closed",
+      "group": "end",
+      "title": "Sheet closed",
+      "how": "state",
+      "says": "Sign-in not finished",
+      "next": "chat-login-again",
+      "state": {
+        "status": "cancelled",
+        "problem": "window-closed"
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "website",
+          "stepID": "fi.mau.linkedin.login.enter_cookies",
+          "site": "www.linkedin.com",
+          "request": {
+            "title": "Sign in to LinkedIn",
+            "url": "https://www.linkedin.com/login",
+            "fields": [
+              {
+                "id": "li_at",
+                "name": "li_at",
+                "type": "cookie"
+              },
+              {
+                "id": "JSESSIONID",
+                "name": "JSESSIONID",
+                "type": "cookie"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "website-refused",
+      "group": "end",
+      "title": "Session not accepted",
+      "how": "state",
+      "says": "LinkedIn didn’t let Hachi in",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "FI.MAU.LINKEDIN.BAD_COOKIES",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "website",
+          "stepID": "fi.mau.linkedin.login.enter_cookies",
+          "site": "www.linkedin.com",
+          "request": {
+            "title": "Sign in to LinkedIn",
+            "url": "https://www.linkedin.com/login",
+            "fields": [
+              {
+                "id": "li_at",
+                "name": "li_at",
+                "type": "cookie"
+              },
+              {
+                "id": "JSESSIONID",
+                "name": "JSESSIONID",
+                "type": "cookie"
+              }
+            ]
+          }
+        }
+      }
+    },
+    {
+      "id": "email-code",
+      "group": "normal",
+      "title": "Code by email",
+      "how": "state",
+      "says": "Enter the code from your email",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.email_code",
+          "fields": [
+            {
+              "id": "code",
+              "label": "Email verification code",
+              "kind": "code",
+              "minLength": 6,
+              "maxLength": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "sms-code",
+      "group": "normal",
+      "title": "Code by text message",
+      "how": "state",
+      "says": "Enter the code from your text message",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.sms_code",
+          "fields": [
+            {
+              "id": "code",
+              "label": "SMS verification code",
+              "kind": "code",
+              "minLength": 6,
+              "maxLength": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "totp",
+      "group": "normal",
+      "title": "Authenticator code",
+      "how": "state",
+      "says": "Enter your authenticator code",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.linkedin.login.totp_code.recovery",
+          "fields": [
+            {
+              "id": "code",
+              "label": "Authenticator app code",
+              "kind": "code",
+              "minLength": 6,
+              "maxLength": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "recovery-code",
+      "group": "normal",
+      "title": "Recovery code",
+      "how": "state",
+      "says": "Enter a recovery code",
+      "next": "chat-login-continue",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "hachi.linkedin.login.recovery_code",
+          "fields": [
+            {
+              "id": "recovery_code",
+              "label": "Recovery code",
+              "kind": "text"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "wrong-code",
+      "group": "in-place",
+      "title": "Wrong code",
+      "how": "state",
+      "says": "Wrong code. Use the newest one",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.email_code",
+          "fields": [
+            {
+              "id": "code",
+              "label": "Email verification code",
+              "kind": "code",
+              "minLength": 6,
+              "maxLength": 6
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "HACHI.LINKEDIN.CODE_REFUSED",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "code-missing",
+      "group": "in-place",
+      "title": "Code not received",
+      "how": "pressed",
+      "says": "Check your spam folder too",
+      "next": "chat-login-again"
+    },
+    {
+      "id": "stop-looks-like-wrong-code",
+      "group": "end",
+      "title": "A stop shown as a wrong code",
+      "how": "state",
+      "says": "It wasn’t the code",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.STOPPED_AT_CODE",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.email_code",
+          "fields": [
+            {
+              "id": "code",
+              "label": "Email verification code",
+              "kind": "code",
+              "minLength": 6,
+              "maxLength": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "approve",
+      "group": "normal",
+      "title": "Approve in the LinkedIn app",
+      "how": "state",
+      "says": "Approve it on your phone",
+      "next": "chat-login-cancel",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "hachi.linkedin.login.approve.or_code",
+          "show": "nothing"
+        }
+      }
+    },
+    {
+      "id": "approve-expired",
+      "group": "end",
+      "title": "Approval ran out",
+      "how": "state",
+      "says": "The request expired",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.APPROVAL_EXPIRED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "hachi.linkedin.login.approve.or_code",
+          "show": "nothing"
+        }
+      }
+    },
+    {
+      "id": "approve-refused",
+      "group": "end",
+      "title": "Not approved",
+      "how": "state",
+      "says": "This sign-in wasn’t approved",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.APPROVAL_REFUSED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "hachi.linkedin.login.approve.or_code",
+          "show": "nothing"
+        }
+      }
+    },
+    {
+      "id": "several-checks",
+      "group": "normal",
+      "title": "Several checks in a row",
+      "how": "state",
+      "says": "That worked. Here’s the next check",
+      "next": "chat-login-field",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.sms_code",
+          "fields": [
+            {
+              "id": "code",
+              "label": "SMS verification code",
+              "kind": "code",
+              "minLength": 6,
+              "maxLength": 6
+            }
+          ]
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.email_code",
+          "fields": [
+            {
+              "id": "code",
+              "label": "Email verification code",
+              "kind": "code",
+              "minLength": 6,
+              "maxLength": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "web-check",
+      "group": "end",
+      "title": "A check on LinkedIn's website",
+      "how": "state",
+      "says": "One more check on linkedin.com",
+      "next": "chat-login-use-iphone",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.CHECK_ON_WEBSITE",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "captcha",
+      "group": "end",
+      "title": "A check that you are a person",
+      "how": "state",
+      "says": "LinkedIn needs to know you’re human",
+      "next": "chat-login-use-iphone",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.CAPTCHA",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "restricted",
+      "group": "end",
+      "title": "Account restricted",
+      "how": "state",
+      "says": "LinkedIn restricted this account",
+      "next": "chat-login-open-site",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.RESTRICTED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "blocked",
+      "group": "end",
+      "title": "Blocked by LinkedIn",
+      "how": "state",
+      "says": "LinkedIn blocked this sign-in",
+      "next": "chat-login-open-site",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "FI.MAU.LINKEDIN.LOGIN_BLOCKED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "page-unreadable",
+      "group": "end",
+      "title": "Hachi can't read LinkedIn's page",
+      "how": "state",
+      "says": "Hachi can’t open LinkedIn’s sign-in page",
+      "next": "chat-login-use-iphone",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.PAGE_UNREADABLE",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "region",
+      "group": "end",
+      "title": "Sent to LinkedIn's China site",
+      "how": "state",
+      "says": "LinkedIn sent Hachi to its China site",
+      "next": "chat-login-use-iphone",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.REGION",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "verified-not-finished",
+      "group": "end",
+      "title": "Verified, not signed in",
+      "how": "state",
+      "says": "Verified, but not signed in",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.VERIFIED_NOT_FINISHED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.email_code",
+          "fields": [
+            {
+              "id": "code",
+              "label": "Email verification code",
+              "kind": "code",
+              "minLength": 6,
+              "maxLength": 6
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "finishing",
+      "group": "normal",
+      "title": "Finishing",
+      "how": "state",
+      "says": "LinkedIn said yes",
+      "next": "chat-login-cancel",
+      "state": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "hachi.linkedin.login.finishing",
+          "show": "nothing"
+        }
+      }
+    },
+    {
+      "id": "session-refused",
+      "group": "end",
+      "title": "Signed in, then refused",
+      "how": "state",
+      "says": "LinkedIn didn’t let Hachi in",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "FI.MAU.LINKEDIN.BAD_COOKIES",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "hachi.linkedin.login.finishing",
+          "show": "nothing"
+        }
+      }
+    },
+    {
+      "id": "signed-out-at-once",
+      "group": "end",
+      "title": "Signed out right away",
+      "how": "state",
+      "says": "LinkedIn signed Hachi out",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.SIGNED_OUT",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "hachi.linkedin.login.finishing",
+          "show": "nothing"
+        }
+      }
+    },
+    {
+      "id": "connected",
+      "group": "normal",
+      "title": "Connected",
+      "how": "state",
+      "says": "Connected",
+      "next": "chat-login-done-button",
+      "state": {
+        "status": "done",
+        "account": {
+          "name": "Linden Demo"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "hachi.linkedin.login.finishing",
+          "show": "nothing"
+        }
+      }
+    },
+    {
+      "id": "other-account",
+      "group": "normal",
+      "title": "Reconnected as another account",
+      "how": "other-account",
+      "says": "Your other one is still here",
+      "next": "chat-login-done-button",
+      "state": {
+        "status": "done",
+        "account": {
+          "name": "Linden Studio"
+        }
+      },
+      "after": {
+        "status": "waiting",
+        "step": {
+          "kind": "display",
+          "stepID": "hachi.linkedin.login.finishing",
+          "show": "nothing"
+        }
+      }
+    },
+    {
+      "id": "rate-limited",
+      "group": "in-place",
+      "title": "Too many attempts",
+      "how": "state",
+      "says": "Too many attempts",
+      "next": "chat-login-again",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.LINKEDIN.RATE_LIMITED",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "unreachable",
+      "group": "in-place",
+      "title": "Can't reach LinkedIn",
+      "how": "state",
+      "says": "Can’t reach LinkedIn",
+      "next": "chat-login-again",
+      "state": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        },
+        "retry": true,
+        "reason": {
+          "code": "FI.MAU.LINKEDIN.LOGIN_UNAVAILABLE",
+          "message": "raw words of the bridge"
+        }
+      }
+    },
+    {
+      "id": "generic-stop",
+      "group": "end",
+      "title": "Stopped with no reason",
+      "how": "state",
+      "says": "LinkedIn stopped this sign-in",
+      "next": "chat-login-again",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.STOPPED",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "never-seen",
+      "group": "special",
+      "title": "A check we have never seen",
+      "how": "state",
+      "says": "LinkedIn needs one more step",
+      "next": "chat-login-use-iphone",
+      "state": {
+        "status": "failed",
+        "reason": {
+          "code": "HACHI.LINKEDIN.UNKNOWN_CHECK",
+          "message": "raw words of the bridge"
+        }
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "offline",
+      "group": "in-place",
+      "title": "You're offline",
+      "how": "poll-lost",
+      "says": "You’re offline",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "inbox-offline",
+      "group": "in-place",
+      "title": "Hachi's inbox offline",
+      "how": "poll-fails",
+      "says": "Hachi is offline",
+      "next": "chat-login-cancel"
+    },
+    {
+      "id": "timed-out",
+      "group": "end",
+      "title": "Sign-in timed out",
+      "how": "state",
+      "says": "Sign-in expired",
+      "next": "chat-login-again",
+      "state": {
+        "status": "expired"
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "stopped",
+      "group": "end",
+      "title": "Moved to another window",
+      "how": "state",
+      "says": "Sign-in moved to another window",
+      "next": "chat-login-again",
+      "state": {
+        "status": "cancelled"
+      },
+      "after": {
+        "status": "input",
+        "step": {
+          "kind": "form",
+          "stepID": "fi.mau.linkedin.login.credentials",
+          "fields": [
+            {
+              "id": "identifier",
+              "label": "Email or phone number",
+              "kind": "text"
+            },
+            {
+              "id": "password",
+              "label": "Password",
+              "kind": "password"
+            }
+          ]
+        }
+      }
+    },
+    {
+      "id": "cancelled",
+      "group": "leave",
+      "title": "Cancelled",
+      "how": "cancel",
+      "says": null,
+      "next": null
+    },
+    {
+      "id": "page-closed",
+      "group": "leave",
+      "title": "Page closed",
+      "how": "leave",
+      "says": null,
+      "next": null
+    }
+  ],
+  "from": {
+    "codes": {
+      "FI.MAU.LINKEDIN.RATE_LIMITED": "rate-limited",
+      "FI.MAU.LINKEDIN.LOGIN_UNAVAILABLE": "unreachable",
+      "FI.MAU.LINKEDIN.LOGIN_BLOCKED": "blocked",
+      "FI.MAU.LINKEDIN.BAD_COOKIES": "session-refused",
+      "M_UNKNOWN": "generic-stop",
+      "UNSUPPORTED_STEP": "never-seen",
+      "HACHI.WEBSITE_NOT_OPENED": "unreachable",
+      "HACHI.LINKEDIN.DETAILS_REFUSED": "wrong-details",
+      "HACHI.LINKEDIN.CODE_REFUSED": "wrong-code",
+      "HACHI.LINKEDIN.RECOVERY_CODE_REFUSED": "wrong-code",
+      "HACHI.LINKEDIN.APPROVAL_EXPIRED": "approve-expired",
+      "HACHI.LINKEDIN.APPROVAL_REFUSED": "approve-refused",
+      "HACHI.LINKEDIN.CHECK_ON_WEBSITE": "web-check",
+      "HACHI.LINKEDIN.CAPTCHA": "captcha",
+      "HACHI.LINKEDIN.RESTRICTED": "restricted",
+      "HACHI.LINKEDIN.UNKNOWN_CHECK": "never-seen",
+      "HACHI.LINKEDIN.PAGE_UNREADABLE": "page-unreadable",
+      "HACHI.LINKEDIN.REGION": "region",
+      "HACHI.LINKEDIN.VERIFIED_NOT_FINISHED": "verified-not-finished",
+      "HACHI.LINKEDIN.STOPPED_AT_CODE": "stop-looks-like-wrong-code",
+      "HACHI.LINKEDIN.STOPPED": "generic-stop",
+      "HACHI.LINKEDIN.SIGNED_OUT": "signed-out-at-once"
+    },
+    "steps": {
+      "fi.mau.linkedin.login.credentials": "password",
+      "fi.mau.linkedin.login.email_code": "email-code",
+      "fi.mau.linkedin.login.sms_code": "sms-code",
+      "fi.mau.linkedin.login.totp_code": "totp",
+      "hachi.linkedin.login.totp_code.recovery": "totp",
+      "hachi.linkedin.login.recovery_code": "recovery-code",
+      "hachi.linkedin.login.approve": "approve",
+      "hachi.linkedin.login.approve.or_code": "approve",
+      "hachi.linkedin.login.finishing": "finishing",
+      "fi.mau.linkedin.login.enter_cookies": "website-sheet",
+      "fi.mau.linkedin.login.complete": "connected",
+      "fi.mau.linkedin.login.app_method": "approve",
+      "fi.mau.linkedin.login.app_approval": "approve",
+      "fi.mau.linkedin.login.browser_fallback": "web-check"
+    },
+    "kinds": {
+      "unavailable": "unreachable",
+      "rate_limited": "rate-limited",
+      "blocked": "blocked",
+      "unsupported_bootstrap": "page-unreadable",
+      "rejected": "wrong-details",
+      "challenge": "web-check",
+      "bad_response": "page-unreadable",
+      "region_locked": "region"
+    },
+    "onWebsite": {
+      "FI.MAU.LINKEDIN.BAD_COOKIES": "website-refused"
+    }
+  },
+  "never": {
+    "fi.mau.linkedin.login.cookie_header": "a field of the website step",
+    "fi.mau.linkedin.login.header.": "a field of the website step",
+    "fi.mau.linkedin.login.x_li_page_instance": "a field of the website step",
+    "fi.mau.linkedin.login.x_li_track": "a field of the website step"
+  }
+}

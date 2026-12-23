@@ -167,3 +167,25 @@ func TestPasswordFormAfterASecurityCheck(t *testing.T) {
 		t.Errorf("after cancelling: %q", got)
 	}
 }
+
+// Task #570: after a refused approval or a text that can't be sent the page in the browser is still good; every other
+// failure still clears the sign-in, and says to the caller what it was.
+func TestKeepsCAALogin(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want bool
+	}{
+		{fmt.Errorf("AFAD callback: %w", loginerrors.AFADStopped), true},
+		{loginerrors.WithMessage(loginerrors.NoSMSAvailable, "Instagram's own words"), true},
+		{loginerrors.RateLimited, false},
+		{errors.New("synthetic"), false},
+	} {
+		if got := keepsCAALogin(tc.err); got != tc.want {
+			t.Errorf("%v: %v", tc.err, got)
+		}
+	}
+	m := &MetaNativeLogin{}
+	if m.Browser() != nil || m.SignedIn() || m.Failure() != nil {
+		t.Fatal("a sign-in that has not begun")
+	}
+}

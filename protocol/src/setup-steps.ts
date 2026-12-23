@@ -23,7 +23,7 @@ export const SETUP_PAGE_STEPS = {
   self_host_copy: ["agent", "command", "docker"],
   self_host_download: null,
   self_host_share: null,
-  /** "Connect your chats": shown, an app pressed (before any sign-in started), left with none connected. */
+  /** "Connect your email" (or a chat app): shown, an app pressed (before any sign-in started), left with none connected. */
   apps_seen: null,
   app_pressed: [...CONNECTABLE_CHAT_APPS, "gmail", "outlook"],
   apps_skipped: null,

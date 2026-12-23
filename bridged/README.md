@@ -131,7 +131,10 @@ Shapes follow `vendor/beeper-client-api-spec.json`; `fake-beeper/` is the refere
   `{flowID?, accountID?, loginID?, clientHTTP?}` (one per bridge, 409 when busy, 10 min max),
   `GET|DELETE .../login-sessions/{s}`, `POST .../steps/{step}` `{type, fields}` (display_and_wait
   holds up to 120 s; a 4xx error from the network, e.g. a wrong password, shows the same step again
-  with `error`, as Beeper does; `complete` waits up to 20 s for the new account to stop connecting;
+  with `error`, as Beeper does; a reconnect whose saved number the network refuses starts on the number's form
+  with `error`; our own `{"hachi.action": "resend"}` or `"change-number"`, as a form's only field, asks Telegram's
+  sign-in for that in place of an answer; `complete` waits up to 20 s for the new account to stop connecting (Telegram's first 10 s more, and a session
+  Telegram ends right there is `failed`, not `complete`);
   a select field carries `options` (not in Beeper's shape) and its first one as `initialValue`, a
   submitted value must be one of them; a form's pictures, a captcha, go in `attachments` as data: URLs),
   `GET /v1/bridges/{b}/logins/{l}`, `POST .../logins/{l}/remove {scope}`
@@ -214,6 +217,7 @@ internal/send/          outbox, idempotency, MessageStatus, restart recovery
 internal/accounts/      bridge state → Beeper account status; first-sync readiness
 internal/ws/            /v1/ws hub: coalescing, seq, 7-day replay log
 internal/networks/whatsapp/  mautrix-whatsapp with our settings
+internal/networks/telegram/  mautrix-telegram with our settings and our own sign-in on its Telegram client (login.go)
 internal/networks/instagram/ mautrix-meta's Instagram connector with our settings and flow order
 internal/networks/twitter/   mautrix-twitter (X) with our settings and flow order
 internal/fakenet/       the scripted network

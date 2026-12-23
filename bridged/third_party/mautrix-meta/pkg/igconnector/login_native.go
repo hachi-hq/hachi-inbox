@@ -121,6 +121,8 @@ type MetaNativeLogin struct {
 	// securityCheckFirst: the last step ended on a security check from Instagram, so the password form that
 	// follows says to finish it in Instagram first (HAC-256).
 	securityCheckFirst bool
+	// failure (hachi patch): what the last failed step really was, under the few words the person gets.
+	failure error
 }
 
 var _ bridgev2.LoginProcessUserInput = (*MetaNativeLogin)(nil)
@@ -502,6 +504,7 @@ func (m *MetaNativeLogin) handleWebAuthPlatformResult(ctx context.Context, step 
 }
 
 func (m *MetaNativeLogin) continueCAAFallback(ctx context.Context, input map[string]string) (*bridgev2.LoginStep, error) {
+	m.failure = nil
 	if password := input[loginFieldPassword]; password != "" && !m.nativeLogin {
 		m.caaPassword = password
 	}
@@ -514,6 +517,9 @@ func (m *MetaNativeLogin) continueCAAFallback(ctx context.Context, input map[str
 	}
 	if errors.Is(err, bridgev2.ErrLoginStepCancelled) {
 		return nil, err
+	} else if keepsCAALogin(err) {
+		m.failure = err
+		return nil, err // hachi patch
 	} else if err != nil {
 		return m.caaFailed(ctx, err)
 	} else if step != nil {
@@ -534,6 +540,7 @@ func (m *MetaNativeLogin) continueCAAFallback(ctx context.Context, input map[str
 }
 
 func (m *MetaNativeLogin) caaFailed(ctx context.Context, err error) (*bridgev2.LoginStep, error) {
+	m.failure = err
 	m.clearCAAFallback()
 	restart, failure := caaFallbackFailure(ctx, &m.User.Log, err, m.webSessionReady)
 	if restart != "" {

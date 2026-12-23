@@ -3,7 +3,6 @@
 package instagram
 
 import (
-	"errors"
 	"slices"
 	"time"
 
@@ -31,18 +30,10 @@ func Network() bridges.Network {
 		// (thread_backfill), and each chat's messages through the backfill queue after that.
 		FirstSyncQuiet: 45 * time.Second,
 		FirstSyncMax:   10 * time.Minute,
-		RetrySubmit:    retrySubmit,
+		// A reconnect as another account adds it and leaves the old one as it was (task #570).
+		KeepOverridden: true,
 		ReelStream:     reelStream,
 	}
-}
-
-// retrySubmit: Instagram answers the first username and password from a new device with a screen
-// mautrix-meta does not know (com.bloks.www.caa.assistive_login_confirmation, reported as
-// FI.MAU.META_CAA_FAILED) and the same submit again goes through, as seen on 2026-11-12 (03:14 then
-// 03:15, 03:31 then 03:32). Only the credentials step, and only that error, is sent twice.
-func retrySubmit(stepID string, err error) bool {
-	var re bridgev2.RespError
-	return stepID == igconnector.LoginStepIDCredentials && errors.As(err, &re) && re.ErrCode == "FI.MAU.META_CAA_FAILED"
 }
 
 // Connector is igconnector's connector with its login flows in FlowOrder. Every other method
