@@ -12,7 +12,6 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { SigninRequest, SigninResult, SigninWindow, SigninWindows } from "./chat-login.ts";
 
-export const SIGNIN_APP_NAME = "J-Inbox Sign-in.app";
 export const SIGNIN_EXECUTABLE = "J-Inbox Sign-in";
 
 /** The helper's executable inside its app. */

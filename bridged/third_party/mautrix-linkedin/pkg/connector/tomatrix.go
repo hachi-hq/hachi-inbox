@@ -24,6 +24,7 @@ import (
 	"fmt"
 	"html"
 	"io"
+	"slices"
 	"strings"
 
 	"github.com/rs/zerolog"
@@ -33,6 +34,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
+	"github.com/hachi-hq/hachi-inbox/bridged/msgpart"
 	"go.mau.fi/mautrix-linkedin/pkg/connector/linkedinfmt"
 	"go.mau.fi/mautrix-linkedin/pkg/linkedingo"
 )
@@ -46,133 +48,148 @@ const (
 
 func (l *LinkedInClient) convertToMatrix(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, msg linkedingo.Message) (*bridgev2.ConvertedMessage, error) {
 	var cm bridgev2.ConvertedMessage
-	var textPart *bridgev2.ConvertedMessagePart
-
-	if len(msg.Body.Text) > 0 {
-		content, err := linkedinfmt.Parse(ctx, msg.Body.Text, msg.Body.Attributes, l.linkedinFmtParams)
-		if err != nil {
-			return nil, err
-		}
-
-		textPart = &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
-		cm.Parts = []*bridgev2.ConvertedMessagePart{textPart}
+	content, err := linkedinfmt.Parse(ctx, msg.Body.Text, msg.Body.Attributes, l.linkedinFmtParams)
+	if err != nil {
+		return nil, err
 	}
+	// Every part but a file goes into the text: one message there is one message here.
+	text := &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
 
 	if msg.Subject != "" {
-		if textPart == nil {
-			textPart = &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: &event.MessageEventContent{MsgType: event.MsgText}}
-			cm.Parts = []*bridgev2.ConvertedMessagePart{textPart}
-		}
-		textPart.Content.EnsureHasHTML()
+		content.EnsureHasHTML()
 		subjectHTML := fmt.Sprintf("<strong>%s</strong>", html.EscapeString(msg.Subject))
-		if textPart.Content.Body == "" {
-			textPart.Content.Body = msg.Subject
-			textPart.Content.FormattedBody = subjectHTML
+		if content.Body == "" {
+			content.Body = msg.Subject
+			content.FormattedBody = subjectHTML
 		} else {
-			textPart.Content.Body = msg.Subject + "\n\n" + textPart.Content.Body
-			textPart.Content.FormattedBody = subjectHTML + "<br><br>" + textPart.Content.FormattedBody
+			content.Body = msg.Subject + "\n\n" + content.Body
+			content.FormattedBody = subjectHTML + "<br><br>" + content.FormattedBody
 		}
 	}
 
+	var forwarded *bridgev2.ConvertedMessagePart
+	var forward *msgpart.Quote
+	var said msgpart.Content
 	ctx = context.WithValue(ctx, contextKeyMsgID, msg.MessageID())
 	for i, rc := range msg.RenderContent {
 		partID := networkid.PartID(fmt.Sprintf("part_%d", i))
 		ctx := context.WithValue(ctx, contextKeyPartID, partID)
-		var err error
-		var part *bridgev2.ConvertedMessagePart
+		media := func(convert func(context.Context) (*bridgev2.ConvertedMessagePart, error)) {
+			cm.Parts = append(cm.Parts, msgpart.Try(ctx, partID, msgpart.MediaFailed, convert))
+		}
 		switch {
 		case rc.Audio != nil:
-			part, err = l.convertAudioToMatrix(ctx, portal, intent, rc.Audio)
+			media(func(ctx context.Context) (*bridgev2.ConvertedMessagePart, error) {
+				return l.convertAudioToMatrix(ctx, portal, intent, rc.Audio)
+			})
 		case rc.ExternalMedia != nil:
-			part, err = l.convertExternalMediaToMatrix(ctx, portal, intent, rc.ExternalMedia)
+			media(func(ctx context.Context) (*bridgev2.ConvertedMessagePart, error) {
+				return l.convertExternalMediaToMatrix(ctx, portal, intent, rc.ExternalMedia)
+			})
 		case rc.File != nil:
-			part, err = l.convertFileToMatrix(ctx, portal, intent, rc.File)
-		case rc.ForwardedMessage != nil:
-			if textPart == nil {
-				content := &event.MessageEventContent{
-					MsgType: event.MsgText,
-					Body:    "",
-				}
-				textPart = &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}
-				cm.Parts = append(cm.Parts, textPart)
-			}
-			var senderName string
-			sender := rc.ForwardedMessage.OriginalSender.ParticipantType
-			switch {
-			case sender.Member != nil:
-				senderName = fmt.Sprintf("%s %s:", sender.Member.FirstName.Text, sender.Member.LastName.Text)
-			case sender.Organization != nil:
-				senderName = fmt.Sprintf("%s:", sender.Organization.Name.Text)
-			}
-			content, err := linkedinfmt.Parse(ctx, rc.ForwardedMessage.ForwardedBody.Text, rc.ForwardedMessage.ForwardedBody.Attributes, l.linkedinFmtParams)
-			if err == nil {
-				textPart.Content.EnsureHasHTML()
-				content.EnsureHasHTML()
-				textPart.Content.FormattedBody += fmt.Sprintf("<blockquote><p><strong>%s</strong></p>%s<p>%s</p></blockquote>",
-					senderName,
-					content.FormattedBody,
-					event.TextToHTML(rc.ForwardedMessage.FooterText.Text))
-				textPart.Content.Body += fmt.Sprintf("\n>%s\n%s\n%s",
-					senderName,
-					content.Body,
-					rc.ForwardedMessage.FooterText.Text)
-			} else {
-				zerolog.Ctx(ctx).Debug().Err(err).Msg("failed to parse ForwardedMessage body")
-			}
-		case rc.HostURNData != nil:
-			part, err = l.convertHostURNToMatrix(ctx, portal, intent, rc.HostURNData, textPart)
-		case rc.RepliedMessageContent != nil:
-			cm.ReplyTo = &networkid.MessageOptionalPartID{
-				MessageID: rc.RepliedMessageContent.OriginalMessage.MessageID(),
-			}
+			media(func(ctx context.Context) (*bridgev2.ConvertedMessagePart, error) {
+				return l.convertFileToMatrix(ctx, portal, intent, rc.File)
+			})
 		case rc.VectorImage != nil:
-			part, err = l.convertVectorImageToMatrix(ctx, portal, intent, rc.VectorImage)
+			media(func(ctx context.Context) (*bridgev2.ConvertedMessagePart, error) {
+				return l.convertVectorImageToMatrix(ctx, portal, intent, rc.VectorImage)
+			})
 		case rc.Video != nil:
-			part, err = l.convertVideoToMatrix(ctx, portal, intent, rc.Video)
+			media(func(ctx context.Context) (*bridgev2.ConvertedMessagePart, error) {
+				return l.convertVideoToMatrix(ctx, portal, intent, rc.Video)
+			})
+		case rc.ForwardedMessage != nil:
+			body, err := linkedinfmt.Parse(ctx, rc.ForwardedMessage.ForwardedBody.Text, rc.ForwardedMessage.ForwardedBody.Attributes, l.linkedinFmtParams)
+			if err != nil {
+				return nil, err
+			}
+			forwarded = &bridgev2.ConvertedMessagePart{ID: partID, Type: event.EventMessage, Content: body}
+			forward = &msgpart.Quote{Of: msgpart.OfForward, Name: participantName(rc.ForwardedMessage.OriginalSender)}
+		case rc.RepliedMessageContent != nil:
+			original := rc.RepliedMessageContent.OriginalMessage
+			if !original.EntityURN.IsEmpty() {
+				cm.ReplyTo = &networkid.MessageOptionalPartID{MessageID: original.MessageID()}
+			}
+			said.About = &msgpart.Quote{Of: msgpart.OfMessage, Name: participantName(original.Sender), Text: original.Body.Text}
+		case rc.HostURNData != nil && rc.HostURNData.Type == "FEED_UPDATE" && !rc.HostURNData.HostURN.IsEmpty():
+			l.addPost(ctx, portal, intent, rc.HostURNData.HostURN, content)
 		default:
-		}
-		if err != nil {
-			return nil, err
-		} else if part != nil {
-			cm.Parts = append(cm.Parts, part)
+			zerolog.Ctx(ctx).Debug().Str("card", rc.Other).Any("host_urn_data", rc.HostURNData).Msg("Card without a converter")
+			card, picture := l.addCard(ctx, content, rc)
+			if said.Kind == "" {
+				said.Kind, said.At = card.Kind, card.At
+			}
+			if picture != nil {
+				part := msgpart.Try(ctx, partID, msgpart.MediaFailed, func(ctx context.Context) (*bridgev2.ConvertedMessagePart, error) {
+					return l.convertVectorImageToMatrix(ctx, portal, intent, picture)
+				})
+				if msgpart.From(part.Extra).Kind != msgpart.MediaFailed { // an ad says enough without its banner
+					cm.Parts = append(cm.Parts, part)
+				}
+			}
 		}
 	}
+	if said.Kind == "" && msg.MustAnswer() && !l.makeSender(msg.Sender).IsFromMe {
+		said.Kind = msgpart.AnswerInApp
+	}
 
+	if forwarded != nil {
+		if content.Body == "" {
+			text, forwarded.ID, said.About = forwarded, "", forward
+		} else {
+			msgpart.Say(forwarded, msgpart.Content{About: forward})
+			cm.Parts = append([]*bridgev2.ConvertedMessagePart{forwarded}, cm.Parts...)
+		}
+	}
+	if text.Content.Body != "" || (len(cm.Parts) == 0 && (said.Kind != "" || said.About != nil)) {
+		cm.Parts = append([]*bridgev2.ConvertedMessagePart{text}, cm.Parts...)
+	} else if len(cm.Parts) == 0 && msg.MessageBodyRenderFormat == linkedingo.MessageBodyRenderFormatSystem {
+		return nil, fmt.Errorf("%w: a system message without words", bridgev2.ErrIgnoringRemoteEvent)
+	}
 	cm.MergeCaption()
-
-	if len(cm.Parts) == 0 {
-		zerolog.Ctx(ctx).Warn().
-			Str("body_text", msg.Body.Text).
-			Int("render_content_count", len(msg.RenderContent)).
-			Str("render_format", string(msg.MessageBodyRenderFormat)).
-			Stringer("message_urn", msg.EntityURN).
-			Msg("Message conversion resulted in empty parts")
+	msgpart.Complete(&cm)
+	if said.Kind != "" || said.About != nil {
+		msgpart.Say(cm.Parts[0], said)
 	}
-
+	if cm.Parts[0].Content.MsgType == event.MsgText && msg.MessageBodyRenderFormat == linkedingo.MessageBodyRenderFormatSystem {
+		cm.Parts[0].Content.MsgType = event.MsgNotice
+	}
 	return &cm, nil
 }
 
 func (l *LinkedInClient) convertEditToMatrix(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, existing []*database.Message, msg linkedingo.Message) (*bridgev2.ConvertedEdit, error) {
-	if len(existing) != 1 {
-		return nil, fmt.Errorf("editing a message that was bridged as multiple parts is not supported")
-	}
 	bodyJSON, err := json.Marshal(msg.Body)
 	if err != nil {
 		return nil, fmt.Errorf("failed to marshal edit body: %w", err)
 	}
+	// Hachi patch: only the part with the words changes. It has no ID; a picture alone gets its words by the edit.
+	words := existing[0]
+	if i := slices.IndexFunc(existing, func(part *database.Message) bool { return part.PartID == "" }); i >= 0 {
+		words = existing[i]
+	} else if len(existing) > 1 {
+		words = nil
+	}
 	editHash := sha256.Sum256(bodyJSON)
-	if existingMeta, ok := existing[0].Metadata.(*MessageMetadata); ok && bytes.Equal(existingMeta.EditHash, editHash[:]) {
-		return nil, fmt.Errorf("%w: edit body is unchanged", bridgev2.ErrIgnoringRemoteEvent)
+	if words != nil {
+		if existingMeta, ok := words.Metadata.(*MessageMetadata); ok && bytes.Equal(existingMeta.EditHash, editHash[:]) {
+			return nil, fmt.Errorf("%w: edit body is unchanged", bridgev2.ErrIgnoringRemoteEvent)
+		}
 	}
 	converted, err := l.convertToMatrix(ctx, portal, intent, msg)
 	if err != nil {
 		return nil, err
 	}
-	if len(converted.Parts) != 1 {
-		return nil, fmt.Errorf("editing a message in a way that creates multiple parts is not supported")
+	part := converted.Parts[0]
+	switch {
+	case part.ID != "" && len(existing) > 1 && words != nil:
+		return &bridgev2.ConvertedEdit{DeletedParts: []*database.Message{words}}, nil
+	case part.ID != "" && len(existing) > 1:
+		return nil, fmt.Errorf("%w: edit without words", bridgev2.ErrIgnoringRemoteEvent)
+	case words == nil:
+		return &bridgev2.ConvertedEdit{AddedParts: &bridgev2.ConvertedMessage{Parts: []*bridgev2.ConvertedMessagePart{part}}}, nil
 	}
 
-	editPart := converted.Parts[0].ToEditPart(existing[0])
+	editPart := part.ToEditPart(words)
 	meta, ok := editPart.Part.Metadata.(*MessageMetadata)
 	if !ok || meta == nil {
 		meta = &MessageMetadata{}
@@ -292,22 +309,17 @@ func (l *LinkedInClient) convertFileToMatrix(ctx context.Context, portal *bridge
 	}, err
 }
 
-func (l *LinkedInClient) convertHostURNToMatrix(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, hostURNData *linkedingo.HostURNData, textPart *bridgev2.ConvertedMessagePart) (cmp *bridgev2.ConvertedMessagePart, err error) {
-	if hostURNData.Type != "FEED_UPDATE" || hostURNData.HostURN.IsEmpty() {
-		zerolog.Ctx(ctx).Debug().Any("hostUrnData", hostURNData).Msg("Unhandled hostUrnData")
-		return nil, nil
-	}
-	data, err := l.client.GetFeedDashUpdates(ctx, hostURNData.HostURN)
+// addPost puts a shared post's address and its card into the message's text.
+func (l *LinkedInClient) addPost(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, hostURN linkedingo.URN, textContent *event.MessageEventContent) {
+	data, err := l.client.GetFeedDashUpdates(ctx, hostURN)
 	if err != nil {
-		return nil, err
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to get a shared post, showing its address only")
+		data = &linkedingo.IncludedData{}
 	}
 
 	// urn:li:fsd_update:(urn:li:activity:id,MESSAGING_RESHARE,EMPTY,DEFAULT,false)
-	updateID := hostURNData.HostURN.String()
-	index := strings.Index(updateID, "(")
-	updateID = updateID[index+1:]
-	index = strings.Index(updateID, ",")
-	updateID = updateID[:index]
+	updateID := hostURN.String()
+	updateID, _, _ = strings.Cut(updateID[strings.Index(updateID, "(")+1:], ",")
 
 	url := "https://www.linkedin.com/feed/update/" + updateID
 	linkPreview := event.BeeperLinkPreview{
@@ -316,7 +328,7 @@ func (l *LinkedInClient) convertHostURNToMatrix(ctx context.Context, portal *bri
 		},
 		MatchedURL: url,
 	}
-	if data.Actor != nil {
+	if data.Actor != nil && data.Actor.Name != nil {
 		linkPreview.Title = data.Actor.Name.Text
 	}
 	if data.Commentary != nil {
@@ -358,24 +370,17 @@ func (l *LinkedInClient) convertHostURNToMatrix(ctx context.Context, portal *bri
 		}
 	}
 
-	if textPart == nil {
-		content := event.MessageEventContent{
-			MsgType:            event.MsgText,
-			Body:               url,
-			BeeperLinkPreviews: []*event.BeeperLinkPreview{&linkPreview},
+	if textContent.Body != "" {
+		textContent.Body += " "
+		if textContent.FormattedBody != "" {
+			textContent.FormattedBody += " "
 		}
-		return &bridgev2.ConvertedMessagePart{
-			Type:    event.EventMessage,
-			Content: &content,
-		}, nil
-	} else {
-		textPart.Content.Body += " " + url
-		if textPart.Content.FormattedBody != "" {
-			textPart.Content.FormattedBody += fmt.Sprintf(` <a href="%s">%s</a>`, html.EscapeString(url), html.EscapeString(url))
-		}
-		textPart.Content.BeeperLinkPreviews = []*event.BeeperLinkPreview{&linkPreview}
-		return nil, nil
 	}
+	textContent.Body += url
+	if textContent.FormattedBody != "" {
+		textContent.FormattedBody += fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(url), html.EscapeString(url))
+	}
+	textContent.BeeperLinkPreviews = append(textContent.BeeperLinkPreviews, &linkPreview)
 }
 
 func (l *LinkedInClient) convertVectorImageToMatrix(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, img *linkedingo.VectorImage) (cmp *bridgev2.ConvertedMessagePart, err error) {

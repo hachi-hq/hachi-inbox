@@ -7,7 +7,7 @@ final class SettingsTests: XCTestCase {
     let s = try InboxSettings(info: ["HachiCloudURL": "https://dev.hachi.im/", "HachiFolderName": "Hachi Inbox Dev"])
     XCTAssertEqual(s.cloudURL.absoluteString, "https://dev.hachi.im")
     XCTAssertEqual(s.pairURL.absoluteString, "https://dev.hachi.im/pair")
-    XCTAssertEqual(s.networks, "whatsapp,instagram,linkedin,messenger,twitter")
+    XCTAssertEqual(s.networks, "whatsapp,instagram,linkedin,messenger,twitter,imessage")
     XCTAssertEqual(s.bridgedPort, 23375)
   }
 
@@ -31,7 +31,7 @@ final class EnvironmentTests: XCTestCase {
     XCTAssertEqual(env["HACHI_ENGINE"], "bridged")
     XCTAssertEqual(env["BUN_JSC_useDFGJIT"], "0")
     XCTAssertEqual(env["BUN_JSC_useFTLJIT"], "0")
-    XCTAssertEqual(env["HACHI_BRIDGED_NETWORKS"], "whatsapp,instagram,linkedin,messenger,twitter")
+    XCTAssertEqual(env["HACHI_BRIDGED_NETWORKS"], "whatsapp,instagram,linkedin,messenger,twitter,imessage")
     XCTAssertEqual(env["HOME"], data + "/home")
     XCTAssertEqual(env["TMPDIR"], data + "/tmp")
     XCTAssertEqual(env["XDG_STATE_HOME"], data + "/home/.local/state")
@@ -43,9 +43,75 @@ final class EnvironmentTests: XCTestCase {
     // Task #414: the sign-in window, where build.sh puts it.
     XCTAssertEqual(env["HACHI_SIGNIN_WINDOW"], "/Applications/Hachi Inbox.app/Contents/Helpers/Hachi Sign-in.app/Contents/MacOS/Hachi Sign-in")
     XCTAssertEqual(env["HACHI_CLOUD_URL"], "https://app.hachi.im")
+    XCTAssertEqual(env["PATH"], "/Applications/Hachi Inbox.app/Contents/MacOS:/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin")
     XCTAssertEqual(env["USER"], "me")
     XCTAssertNil(env["SECRET"])
     XCTAssertNil(env["J_INBOX_CONFIG_DIR"])
+  }
+}
+
+final class MessagesTests: XCTestCase {
+  private func version(_ major: Int, _ minor: Int) -> OperatingSystemVersion { OperatingSystemVersion(majorVersion: major, minorVersion: minor, patchVersion: 0) }
+
+  func testStates() {
+    XCTAssertEqual(MessagesAccess.state(on: false, canRead: true, sendRefused: false, askControl: true), .off)
+    XCTAssertEqual(MessagesAccess.state(on: true, canRead: false, sendRefused: false, askControl: true), .needsAccess)
+    XCTAssertEqual(MessagesAccess.state(on: true, canRead: true, sendRefused: false, askControl: false), .on)
+    XCTAssertEqual(MessagesAccess.state(on: true, canRead: true, sendRefused: false, askControl: true), .needsControl)
+    XCTAssertEqual(MessagesAccess.state(on: true, canRead: true, sendRefused: true, askControl: true), .cannotSend)
+  }
+
+  // macOS quits the app when Full Disk Access is turned on, sometimes after the app could already read (2026-12-23).
+  func testOpensAgainAfterMacOSQuitIt() {
+    let now = Date()
+    XCTAssertTrue(MessagesAccess.reopens(.needsAccess, accessCame: nil, now: now))
+    XCTAssertTrue(MessagesAccess.reopens(.on, accessCame: now.addingTimeInterval(-3), now: now))
+    XCTAssertFalse(MessagesAccess.reopens(.on, accessCame: nil, now: now))
+    XCTAssertFalse(MessagesAccess.reopens(.on, accessCame: now.addingTimeInterval(-3600), now: now))
+  }
+
+  func testReadsOnlyAFileItMayOpen() throws {
+    let home = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: home) }
+    let file = MessagesAccess.database(home: home)
+    XCTAssertFalse(MessagesAccess.canRead(file))
+    try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+    try Data().write(to: file)
+    XCTAssertTrue(MessagesAccess.canRead(file))
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+    XCTAssertFalse(MessagesAccess.canRead(file))
+  }
+
+  // macOS 27.3 dropped the link to Full Disk Access and no longer lists the app there. The others were tried on 27.3 too.
+  func testWhereTheSettingIs() {
+    for v in [version(13, 0), version(26, 6), version(27, 2)] {
+      XCTAssertFalse(MessagesAccess.addsByHand(v))
+      XCTAssertTrue(MessagesAccess.settingsURL(v).absoluteString.hasSuffix("?Privacy_AllFiles"))
+    }
+    for v in [version(27, 3), version(28, 0)] {
+      XCTAssertTrue(MessagesAccess.addsByHand(v))
+      XCTAssertTrue(MessagesAccess.settingsURL(v).absoluteString.hasSuffix("?Privacy_FilesAndFolders"))
+    }
+  }
+
+  func testTurnedOnWhereTheEngineLooks() {
+    let p = InboxPaths(home: URL(fileURLWithPath: "/Users/me"), folderName: "Hachi Inbox")
+    XCTAssertEqual(p.messagesOn.path, "/Users/me/Library/Application Support/Hachi Inbox/bridged/imessage-on")
+    XCTAssertEqual(p.messagesNames.path, "/Users/me/Library/Application Support/Hachi Inbox/bridged/imessage-names.json")
+  }
+
+  // The form hachi-bridged reads (readNamesFile), for this user only.
+  func testNamesForTheEngine() throws {
+    let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+    defer { try? FileManager.default.removeItem(at: file) }
+    XCTAssertFalse(MessagesNames.closed(file))
+    let cards = [NameCard(first: "Ana", last: "Example", nick: "", org: "", to: ["+15550100001"]), NameCard(first: "No", last: "Address", nick: "", org: "", to: [])]
+    XCTAssertTrue(try MessagesNames.write(cards, to: file))
+    XCTAssertFalse(try MessagesNames.write(cards, to: file))
+    XCTAssertEqual(String(data: try Data(contentsOf: file), encoding: .utf8), #"[{"first":"Ana","last":"Example","nick":"","org":"","to":["+15550100001"]}]"#)
+    XCTAssertEqual(try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int, 0o600)
+    try FileManager.default.setAttributes([.posixPermissions: 0], ofItemAtPath: file.path)
+    XCTAssertTrue(MessagesNames.closed(file))
   }
 }
 

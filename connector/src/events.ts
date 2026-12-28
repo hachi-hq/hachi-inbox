@@ -5,7 +5,7 @@
 // (reachable:false is "Beeper down") and re-sends it every few checks; Reconciler refetches
 // recent chats after every subscription (also the first: Beeper may have come up after us),
 // because Beeper's socket is at-most-once. Every frame is metadata only.
-import { BEEPER_APP_STATES, BEEPER_HEALTH_INTERVAL_MS, MAX_ACCOUNTS, backoffDelay, eventFrame, isBeeperOwnAccount, parse, sanitizeLine, type Account, type AccountHealth, type BeeperHealth, type EventFrame } from "@j-inbox/protocol";
+import { BEEPER_APP_STATES, BEEPER_HEALTH_INTERVAL_MS, MAX_ACCOUNTS, backoffDelay, eventFrame, parse, sanitizeLine, type Account, type AccountHealth, type BeeperHealth, type EventFrame } from "@j-inbox/protocol";
 import type { BeeperClient } from "./beeper-client.ts";
 import { mapBeeperEvent, parseBeeperControl, subscribeCommand } from "./beeper-ws.ts";
 import { mapAccount, mapChat } from "./beeper-map.ts";
@@ -31,11 +31,6 @@ function parseJSON(text: unknown): unknown {
   } catch {
     return undefined;
   }
-}
-
-export function parseBeeperMessage(text: string, ctx: { beeperVersion: string | null; now: string }): EventFrame[] {
-  const msg = parseJSON(text);
-  return msg === undefined ? [] : mapBeeperEvent(msg, ctx);
 }
 
 const defaultFactory: SocketFactory = (url, headers) => new WebSocket(url, { headers } as any) as unknown as SocketLike;
@@ -209,13 +204,12 @@ export type HealthMonitorOptions = {
   moreAccounts?: () => Account[];
 };
 
-/** Task #145: each chat account's id, network and status (Beeper's own account is no chat app). null: not readable. */
+/** Task #145: each chat account's id, network and status. null: not readable. */
 export function accountHealthOf(body: unknown, more: Account[] = []): AccountHealth[] | null {
   const list: unknown = Array.isArray(body) ? body : body && typeof body === "object" ? (body as { items?: unknown }).items : null;
   if (!Array.isArray(list)) return null;
   const out: AccountHealth[] = [];
   for (const raw of list) {
-    if (raw && typeof raw === "object" && isBeeperOwnAccount(raw)) continue;
     const a = mapAccount(raw);
     if (a) out.push({ accountID: a.accountID, network: a.network, status: a.status });
   }
@@ -347,7 +341,7 @@ export class Reconciler {
       if (!c) continue;
       // Everything that moves a chat between lists or changes its row or its composer (a message request accepted, task
       // #371; Beeper's socket may have lost the event).
-      const fp = `${c.lastActivity}|${c.unreadCount}|${c.isArchived}|${c.isMarkedUnread ?? ""}|${c.isLowPriority ?? ""}|${c.isMuted}|${c.isPinned}|${c.isMessageRequest ?? ""}`;
+      const fp = `${c.lastActivity}|${c.unreadCount}|${c.isArchived}|${c.isMarkedUnread ?? ""}|${c.isLowPriority ?? ""}|${c.isMuted}|${c.isPinned}|${c.isMessageRequest ?? ""}|${c.isReadOnly ?? ""}|${c.kind ?? ""}|${JSON.stringify(c.facts ?? "")}`;
       if (this.seen.get(c.id) === fp) continue;
       const f: EventFrame = { type: "event", kind: "chat", op: "upserted", chatID: c.id, ts, unreadCount: c.unreadCount };
       if (!parse(eventFrame, f).ok || !this.o.send(f)) continue;

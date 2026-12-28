@@ -2,7 +2,7 @@
 
 Task #310 (Linux), HAC-239 (Mac). The same three programs as the Docker image (`hosting/image/Dockerfile`): `j-inbox`
 (the connector), `hachi-bridged` (the chat bridges, AGPL-3.0) and `hachi-supervise`, built as plain programs, and an
-installer that runs them as the image does, on Linux and on a Mac (Apple silicon, macOS 13 or newer).
+installer that runs them as the image does (with `lottie2webp`, which draws animated stickers), on Linux and on a Mac (Apple silicon, macOS 13 or newer).
 
 - `scripts/release/inbox-binaries.sh [<version>]`: builds the archives (see its header for how).
 - `install.sh`: the installer, served at `https://hachi.im/install.sh`. How to use it: `../image/SELF-HOST.md`.
@@ -13,14 +13,14 @@ installer that runs them as the image does, on Linux and on a Mac (Apple silicon
 
 ```sh
 . /path/to/env.sh && bun install                 # Bun, at the repository's root
-scripts/release/inbox-binaries.sh 0.2.3          # on an Apple Silicon Mac; Docker (Colima) running; zig on PATH for the Linux Go programs
+scripts/release/inbox-binaries.sh 0.2.3          # on an Apple Silicon Mac; Docker (Colima) running; zig on PATH for the Linux programs
 ```
 
 It writes:
 
 ```
 dist/latest.json                                       the newest version, and each target's archive and sha256
-dist/0.2.3/hachi-inbox-0.2.3-linux-x64.tar.gz          j-inbox, hachi-bridged, hachi-supervise, VERSION,
+dist/0.2.3/hachi-inbox-0.2.3-linux-x64.tar.gz          j-inbox, hachi-bridged, hachi-supervise, lottie2webp, VERSION,
 dist/0.2.3/hachi-inbox-0.2.3-linux-arm64.tar.gz        README.txt, LICENSE*/NOTICE*, licenses/, THIRD_PARTY_NOTICES.md
 dist/0.2.3/hachi-inbox-0.2.3-darwin-arm64.tar.gz       (the Mac's: Apple silicon, macOS 13 or newer)
 dist/0.2.3/SHA256SUMS

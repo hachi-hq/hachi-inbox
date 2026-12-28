@@ -36,7 +36,7 @@ import type { AssetAllowlist } from "./assets.ts";
 import type { BeeperActions, Outcome, RequestContext } from "./actions.ts";
 import type { IdempotencyCache } from "./idempotency.ts";
 import { openMedia } from "./media.ts";
-import { createRouter } from "./sources.ts";
+import { createRouter, type Router } from "./sources.ts";
 import type { OutlookService } from "./outlook/service.ts";
 import { SourceFailure } from "./merge.ts";
 import type { GmailService } from "./gmail/service.ts";
@@ -57,12 +57,6 @@ const fail = (code: ErrorBody["code"], message: string): DispatchResult => ({ ki
 /** set_todo, get_older_unread and add_older_unread since HAC-63 (2026-11-19): To do is gone. */
 const retired = fail("NOT_SUPPORTED", "To do is gone from Hachi: there is nothing to mark done.");
 
-/**
- * The owner's actions that change one chat at the source (its row, its messages): inbox.db reads it again after, with the opId.
- * Others that change chats do it through their own events, with no opId (README "Which owner's actions put their opId"):
- * gmail_connect. A page ends its copy of those on the answer.
- */
-const CHAT_ACTIONS: ReadonlySet<string> = new Set(["send_message", "react", "mark_read", "archive", "pin_chat", "draft_reply", "email_label", "email_draft_save", "outlook_move"]);
 /** The longest an answer waits for inbox.db to take in what its action changed. */
 export const SYNC_WAIT_MS = 3_000;
 /**
@@ -143,7 +137,7 @@ export function createDispatcher(o: {
   uploads?: UploadStore;
   /** Connecting chat apps (chat-login.ts). Without one (tests): over this dispatcher's client, with no sign-in window on the Mac. */
   chatLogin?: ChatLogin;
-  /** The inbox kept for sync (inbox/). Without one: sync_pull is NOT_SUPPORTED (and the hello does not say "sync.v1"). */
+  /** The inbox kept for sync (inbox/). The service always has one; without it (a test's dispatcher) sync_pull is NOT_SUPPORTED. */
   inbox?: SyncHooks | null;
 }) {
   // Without a file (tests): in memory.
@@ -181,7 +175,7 @@ export function createDispatcher(o: {
     return r.ok ? { kind: "res", ok: true, data: r.value } : fail("INTERNAL", "The connector produced an invalid result.");
   };
   const via =
-    (name: Exclude<ConnectorActionName, "outlook_inventory" | "get_media" | "get_email_html" | "discard_upload" | `draft_store_${string}` | `upload_store_${string}` | "set_todo" | "sync_pull" | "get_older_unread" | "add_older_unread" | "chat_apps" | `chat_login_${string}`>): Handler =>
+    (name: keyof Router): Handler =>
     async (p, ctx) => {
       const r = await (router[name] as (p: unknown, ctx: RequestContext) => Promise<{ ok: boolean; data?: unknown; error?: ErrorBody }>)(p, ctx);
       if (!r.ok) return { kind: "res", ok: false, error: r.error! };
@@ -189,40 +183,12 @@ export function createDispatcher(o: {
     };
 
   const handlers = {
-    status: via("status"),
-    list_chats: via("list_chats"),
-    unread_summary: via("unread_summary"),
-    read_chat: via("read_chat"),
-    search_messages: via("search_messages"),
-    draft_reply: via("draft_reply"),
-    draft_recipient_preview: via("draft_recipient_preview"),
-    send_message: via("send_message"),
-    react: via("react"),
-    resolve_media: via("resolve_media"),
-    reel_stream: via("reel_stream"),
-    mark_read: via("mark_read"),
-    archive: via("archive"),
-    pin_chat: via("pin_chat"),
-    email_label: via("email_label"),
-    email_unsubscribe: via("email_unsubscribe"),
-    email_draft_save: via("email_draft_save"),
-    email_draft_get: via("email_draft_get"),
-    email_draft_delete: via("email_draft_delete"),
-    mail_recipients: via("mail_recipients"),
-    mail_signature: via("mail_signature"),
-    remove_account: via("remove_account"),
-    set_account_paused: via("set_account_paused"),
-    compose_email: via("compose_email"),
-    forward_email: via("forward_email"),
-    outlook_connect: via("outlook_connect"),
-    outlook_prepare: via("outlook_prepare"),
+    // Every action the router has goes straight to it.
+    ...(Object.fromEntries((Object.keys(router) as (keyof Router)[]).map((n) => [n, via(n)])) as Record<keyof Router, Handler>),
     // Never infer absence from a filtered status, truncated health frame or unavailable database.
     outlook_inventory: async () => o.outlook
       ? checked("outlook_inventory", { complete: true, accountIDs: o.outlook.statusAccounts().map((a) => a.accountID) })
       : fail("NOT_SUPPORTED", "Outlook storage is unavailable."),
-    outlook_folders: via("outlook_folders"),
-    outlook_move: via("outlook_move"),
-    gmail_connect: via("gmail_connect"),
     draft_store_put: async (p: { requestId: string; chatID: string; instruction: string; deadline: string }) => {
       if (!available(p.chatID)) return fail("NOT_FOUND", "This mailbox has been removed.");
       drafts.put(p);
@@ -296,7 +262,7 @@ export function createDispatcher(o: {
       return whole(bytes, { mimeType: "text/html", size: bytes.length });
     },
     discard_upload: async (p: { uploadId: string }) => checked("discard_upload", { uploadId: p.uploadId, deleted: uploads.discard(p.uploadId) }),
-    // sync.v1 (task #57): inbox.db answers it. Without an inbox (it could not be opened) the hello does not say sync.v1, so the cloud does not ask.
+    // sync.v1 (task #57): inbox.db answers it.
     sync_pull: async (p: { epoch?: string | null; cursor?: number | null; page?: string }) => {
       if (!o.inbox) return fail("NOT_SUPPORTED", "This computer does not keep the inbox for sync.");
       const r = o.inbox.pull(p);
@@ -344,7 +310,7 @@ export function createDispatcher(o: {
       if (action === "chat_login_start" && isOutlookID(target.accountID)) return fail("NOT_ALLOWED", "Use the Microsoft mailbox connection.");
       if ((target.outlookMoveID || target.outlookUndoID) && !parseOutlookChatID(target.chatID)) return fail("BAD_PARAMS", "Choose an Outlook conversation.");
       // The owner's action on a chat: inbox.db holds that chat's reads until it is done, then reads it with the opId.
-      const chatID = o.inbox && CHAT_ACTIONS.has(action) ? (p.value as { chatID?: string }).chatID : undefined;
+      const chatID = o.inbox && ACTIONS[action].changesChat ? (p.value as { chatID?: string }).chatID : undefined;
       const end = chatID ? o.inbox!.begin(chatID, ctx.opId) : null;
       let r: DispatchResult;
       try {

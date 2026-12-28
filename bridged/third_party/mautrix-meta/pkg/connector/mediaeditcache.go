@@ -2,6 +2,8 @@ package connector
 
 import (
 	"context"
+	"slices"
+	"strconv"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -97,6 +99,20 @@ func (m *MetaConnector) getEditedMediaPart(ctx context.Context, portal *bridgev2
 		Type:    evt.Type,
 		Content: content,
 	}
+}
+
+// wordsPart is the part of a message with what the person wrote (hachi patch): the converters number it after the pictures,
+// and give the pictures and cards of a plain chat IDs that are not numbers.
+func wordsPart(parts []*database.Message) *database.Message {
+	index := func(part *database.Message) int {
+		if part.PartID == "" {
+			return 0
+		} else if i, err := strconv.Atoi(string(part.PartID)); err == nil {
+			return i
+		}
+		return -1
+	}
+	return slices.MaxFunc(parts, func(a, b *database.Message) int { return index(a) - index(b) })
 }
 
 func (m *MetaConnector) mergeEditedCaption(ctx context.Context, portal *bridgev2.Portal, target *database.Message, textPart *bridgev2.ConvertedMessagePart) *bridgev2.ConvertedMessagePart {

@@ -8,7 +8,9 @@ import (
 	"go.mau.fi/mautrix-whatsapp/pkg/connector"
 	"go.mau.fi/mautrix-whatsapp/pkg/waid"
 	"go.mau.fi/util/ptr"
+	"go.mau.fi/whatsmeow/types"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
@@ -28,7 +30,15 @@ func Network() bridges.Network {
 		HistoryUnread:  historyUnread,
 		// A reconnect scanned with another number adds that number and leaves the old account as it was (2026-12-21).
 		KeepOverridden: true,
+		ChatKind:       chatKind,
 	}
+}
+
+func chatKind(p *database.Portal) (string, int) {
+	if jid, err := waid.ParsePortalID(p.ID); err == nil && jid.Server == types.NewsletterServer {
+		return "channel", 0
+	}
+	return "", 0
 }
 
 // historyUnread is the chat's unread count from the history sync. mautrix-whatsapp marks a
@@ -59,9 +69,13 @@ func newConnector() (bridgev2.NetworkConnector, error) {
 	cfg.OSName = "HACHI"
 	cfg.BrowserName = "unknown"
 	// People are shown by their own names; the "(WA)" suffix is for Matrix rooms mixing networks.
-	cfg.DisplaynameTemplate = `{{or .FullName .BusinessName .PushName .Phone .RedactedPhone "Unknown user"}}`
+	cfg.DisplaynameTemplate = `{{or .FullName .BusinessName .PushName .Phone .RedactedPhone}}`
 	// Chats archived on the phone start archived here (Beeper's archive is m.lowpriority).
 	cfg.ArchiveTag = event.RoomTagLowPriority
+	// And the ones pinned there start pinned.
+	cfg.PinnedTag = event.RoomTagFavourite
+	// A view-once picture is opened in WhatsApp only.
+	cfg.DisableViewOnce = true
 	// Status updates are not chats.
 	cfg.EnableStatusBroadcast = false
 	cfg.HistorySync.DispatchWait = 15 * time.Second

@@ -1,17 +1,17 @@
-// Where the tokens live: the Beeper API token, the J-Inbox device token, one Google refresh
+// Where the tokens live: the J-Inbox device token, one Google refresh
 // token per Gmail account (`gmail:<address>`), and the keys that seal local files. Hosted, they are sealed in secrets.enc
 // (hosted/sealed-secrets.ts). Never in config files or logs.
 import { chmodSync, closeSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, writeSync } from "node:fs";
 import { dirname } from "node:path";
 import { normalizeGmailAddress } from "@j-inbox/protocol";
 
-export type SecretName = "beeper-token" | "device-token" | "gmail-cache-key" | "inbox-key" | `gmail:${string}`;
+export type SecretName = "device-token" | "gmail-cache-key" | "inbox-key" | `gmail:${string}`;
 /**
  * The fixed names; Gmail accounts add `gmail:<address>` (gmailSecretName). `gmail-cache-key`: seals the Gmail metadata cache file (made by the
  * service when it runs a Gmail account; random, never leaves this Mac). `inbox-key`: seals inbox.db, the
  * inbox kept for sync (made by the service the first time it runs; random, never leaves this Mac).
  */
-export const SECRET_NAMES: readonly SecretName[] = ["beeper-token", "device-token", "gmail-cache-key", "inbox-key"];
+export const SECRET_NAMES: readonly SecretName[] = ["device-token", "gmail-cache-key", "inbox-key"];
 
 /** Secret name for a Gmail account's refresh token. */
 export function gmailSecretName(email: string): SecretName {

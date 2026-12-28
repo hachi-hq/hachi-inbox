@@ -1,5 +1,5 @@
 // The only Graph transport. Do not include provider errors, opaque URLs or request bodies in exceptions.
-import { MAX_MEDIA_BYTES, makeError, type ErrorCode } from "@j-inbox/protocol";
+import { MAX_UPLOAD_BYTES, makeError, type ErrorCode } from "@j-inbox/protocol";
 import { SourceFailure } from "../merge.ts";
 
 const GRAPH = "https://graph.microsoft.com";
@@ -174,7 +174,7 @@ export class GraphClient {
         }
         this.failures = 0;
         try {
-          const data = await cappedBytes(res, binary ? MAX_MEDIA_BYTES : 8 * 1024 * 1024);
+          const data = await cappedBytes(res, binary ? MAX_UPLOAD_BYTES : 8 * 1024 * 1024);
           if (stop.aborted) fail(write ? "UNKNOWN_OUTCOME" : "TIMEOUT");
           if (binary) return data as T;
           if (!data.length && (res.status === 202 || res.status === 204)) return undefined as T;

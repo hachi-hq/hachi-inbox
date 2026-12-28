@@ -147,6 +147,9 @@ type Connector struct {
 	downloads int
 	// reelLookups counts reelStream calls.
 	reelLookups int
+	// By login ID: how many times it was connected (Connects), and whether its live connection is down (SetDown).
+	connects map[string]int
+	down     map[string]bool
 }
 
 type fakeMedia struct {
@@ -228,7 +231,7 @@ func New() *Connector { return NewNamed("fakenet", "FakeNet") }
 // NewNamed is the scripted network under another name (the --networks name, bridge local-<name>) and display
 // name: the Demo chat app (internal/demo) is one.
 func NewNamed(name, display string) *Connector {
-	return &Connector{chats: map[string]*Chat{}, name: name, display: display}
+	return &Connector{chats: map[string]*Chat{}, name: name, display: display, connects: map[string]int{}, down: map[string]bool{}}
 }
 
 // SetOnSent: f hears each message the bridge sends to the network, after it is recorded (not under the lock).
@@ -519,6 +522,8 @@ func (c *Connector) chatInfo(chat *Chat) *bridgev2.ChatInfo {
 
 // Incoming is a message someone writes on the network.
 type Incoming struct {
+	// ID is its network ID ("": a new one). A network that delivers a message again after a drop gives the same one.
+	ID       string
 	ChatID   string
 	SenderID string // a participant ID, or "self"/"me" for the owner (another device)
 	Text     string
@@ -562,7 +567,10 @@ func (c *Connector) Receive(ctx context.Context, in Incoming) (*Chat, string, er
 			return nil, "", fmt.Errorf("attachment.base64: %w", err)
 		}
 	}
-	msgID := c.next("msg")
+	msgID := in.ID
+	if msgID == "" {
+		msgID = c.next("msg")
+	}
 	ts := in.TS
 	if ts.IsZero() {
 		ts = time.Now()
@@ -753,7 +761,32 @@ func (cl *Client) ResolveMedia(ctx context.Context, portal *bridgev2.Portal, msg
 		Extra: map[string]any{"external_url": u.Base.Body}, TopLevelExtra: map[string]any{"com.beeper.dont_render_edited": true}}}, nil
 }
 
+// Connects says how many times a login was connected.
+func (c *Connector) Connects(loginID string) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.connects[loginID]
+}
+
+// SetDown drops a login's live connection without a word in its state, as X's client does.
+func (c *Connector) SetDown(loginID string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.down[loginID] = true
+}
+
+// HachiDown is true after SetDown, until the next Connect.
+func (cl *Client) HachiDown() bool {
+	cl.c.mu.Lock()
+	defer cl.c.mu.Unlock()
+	return cl.c.down[string(cl.login.ID)]
+}
+
 func (cl *Client) Connect(ctx context.Context) {
+	cl.c.mu.Lock()
+	cl.c.connects[string(cl.login.ID)]++
+	delete(cl.c.down, string(cl.login.ID))
+	cl.c.mu.Unlock()
 	cl.login.BridgeState.Send(status.BridgeState{StateEvent: status.StateConnected})
 }
 func (cl *Client) Disconnect()                      {}

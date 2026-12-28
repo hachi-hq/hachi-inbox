@@ -102,3 +102,28 @@ func (tc *TwitterClient) acceptRequestAfterRefusedReply(ctx context.Context, msg
 	log.Info().Msg("Accepted the request over X Chat after X refused the reply; sending again")
 	return true
 }
+
+// createKeyAfterRefusedSend gives a 1:1 chat its X Chat key after X refused a REST send to it (task #419). X makes a
+// new chat an X Chat conversation with no key and no token, and from then on refuses REST. It is true when the chat
+// has a key now, so the message can be sent once more, encrypted.
+func (tc *TwitterClient) createKeyAfterRefusedSend(ctx context.Context, msg *bridgev2.MatrixMessage, sendErr error) bool {
+	if msg == nil || msg.Portal == nil ||
+		!isRefusedRequestReply(ctx, sendErr, dmOtherUserID(msg.Portal.ID, ParseUserLoginID(tc.userLogin.ID))) {
+		return false
+	}
+	log := zerolog.Ctx(ctx).With().Str("hachi", "x_request").Logger()
+	if err := tc.client.CreateXChatDMKey(ctx, ParsePortalID(msg.Portal.ID)); errors.Is(err, twittermeow.ErrCantDMOnXChat) {
+		log.Info().Msg("X refused the send and says this person can't be messaged on X Chat")
+		return false
+	} else if err != nil {
+		log.Warn().Err(err).Msg("Failed to create the chat's X Chat key after X refused the send")
+		return false
+	}
+	meta, ok := msg.Portal.Metadata.(*PortalMetadata)
+	if !ok || !meta.CanUseXChat() {
+		log.Warn().Msg("The chat's new X Chat key is not on this portal: not sending again")
+		return false
+	}
+	log.Info().Msg("The chat has an X Chat key now; sending again")
+	return true
+}

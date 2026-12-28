@@ -91,8 +91,9 @@ func (l *LinkedInClient) handleConversations(ctx context.Context, convs []linked
 		lastReadState, ok := l.conversationReadState[conv.EntityURN]
 		readStatusChanged := ok && lastReadState.Read != conv.Read
 		l.conversationReadState[conv.EntityURN] = ConversationReadState{
-			LastReadAt: conv.LastReadAt,
-			Read:       conv.Read,
+			LastReadAt:  conv.LastReadAt,
+			Read:        conv.Read,
+			UnreadCount: conv.UnreadCount,
 		}
 		l.conversationStateLock.Unlock()
 

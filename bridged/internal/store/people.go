@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 )
 
 // Member is someone in a room, with what the people table knows of them.
@@ -28,6 +29,7 @@ type Person struct {
 
 // SetMember records a membership. Leaving keeps the row (membership "leave") so history keeps names.
 func (s *Store) SetMember(ctx context.Context, roomID, userID, membership, name, avatar string) error {
+	name = strings.TrimSpace(name)
 	s.writeMu.Lock()
 	res, err := s.db.ExecContext(ctx, `INSERT INTO members (room_id, user_id, membership, name, avatar)
 		SELECT ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM rooms WHERE room_id = ?)
@@ -136,7 +138,9 @@ func (s *Store) UpdatePerson(ctx context.Context, userID string, u PersonUpdate)
 			*dst = *v
 		}
 	}
-	set(&p.Name, u.Name)
+	if u.Name != nil && strings.TrimSpace(*u.Name) != "" {
+		p.Name = strings.TrimSpace(*u.Name) // a blank name is no name: the one known stays
+	}
 	set(&p.Avatar, u.Avatar)
 	set(&p.Phone, u.Phone)
 	set(&p.Email, u.Email)

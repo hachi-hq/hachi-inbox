@@ -9,6 +9,9 @@ import (
 	"testing"
 
 	"github.com/rs/zerolog"
+	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
@@ -22,8 +25,13 @@ func TestWhatsAppStartsAndOffersFlows(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wa := c.(*whatsapp.Connector); wa.Config.OSName != "HACHI" || wa.Config.ArchiveTag != "m.lowpriority" {
+	if wa := c.(*whatsapp.Connector); wa.Config.OSName != "HACHI" || wa.Config.ArchiveTag != "m.lowpriority" || wa.Config.PinnedTag != "m.favourite" || !wa.Config.DisableViewOnce {
 		t.Fatalf("settings not applied: %+v", wa.Config)
+	}
+	for id, want := range map[networkid.PortalID]string{"1@newsletter": "channel", "2@g.us": "", "3@lid": ""} {
+		if kind, _ := n.ChatKind(&database.Portal{PortalKey: networkid.PortalKey{ID: id}}); kind != want {
+			t.Fatalf("%s is %q", id, kind)
+		}
 	}
 	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: "test-token-0123456789", Networks: []bridges.Network{n},
 		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)})
@@ -57,12 +65,22 @@ func TestWhatsAppIgnoresTheInboxProxy(t *testing.T) {
 		t.Setenv(k, "")
 	}
 	t.Setenv(bridges.MetaProxyEnv, "http://u:p@proxy.example:8080")
-	c, err := whatsapp.Network().NewConnector()
+	n := whatsapp.Network()
+	c, err := n.NewConnector()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if wa := c.(*whatsapp.Connector); wa.Config.Proxy != "" || wa.Config.GetProxyURL != "" {
-		t.Fatal("WhatsApp took a proxy")
+	n.NewConnector = func() (bridgev2.NetworkConnector, error) { return c, nil }
+	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: "test-token-0123456789", Networks: []bridges.Network{n}, Log: zerolog.Nop()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer a.Close()
+	// The connector asks its bridge for the proxy at each connection (upstream's proxy.go).
+	for _, reason := range []string{"login", "connect"} {
+		if p, err := c.(*whatsapp.Connector).Bridge.GetProxy(t.Context(), reason); p != "" || err != nil {
+			t.Fatalf("WhatsApp took a proxy to %s: %v", reason, err)
+		}
 	}
 	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
 		if os.Getenv(k) != "" {

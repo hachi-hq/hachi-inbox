@@ -10,7 +10,7 @@ import (
 	"testing/synctest"
 	"time"
 
-	"go.mau.fi/mautrix-telegram/pkg/connector"
+	"github.com/hachi-hq/hachi-inbox/bridged/third_party/mautrix-telegram/pkg/connector"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/telegram/auth"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/tg"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/tgerr"

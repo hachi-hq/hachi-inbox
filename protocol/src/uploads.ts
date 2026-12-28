@@ -36,6 +36,17 @@ export const UPLOAD_BEGIN_PER_MINUTE = 10;
 export const UPLOAD_CHUNK_PER_MINUTE = 240;
 /** A send with a file: the connector uploads it to Beeper (or Gmail) first, so it gets longer than other requests. */
 export const SEND_WITH_FILE_TIMEOUT_MS = 2 * MEDIA_TIMEOUT_MS;
+/**
+ * Does this action get SEND_WITH_FILE_TIMEOUT_MS? A send with a file or several; a forward (it fetches the email's own
+ * files and sends them); a Gmail draft's save or send (its files come from Gmail and go back); and what a program on the
+ * owner's computer does while they wait (SLOW: Messages edits, starts a chat, gets a file from iCloud). A request carries
+ * no timeout: the page, the cloud and the computer each ask this, so they wait alike.
+ */
+const SLOW: ReadonlySet<string> = new Set(["forward_email", "email_draft_save", "edit_message", "unsend_message", "start_chat", "resolve_media"]);
+export function sendsFiles(action: string, params: object): boolean {
+  const p = params as { attachmentId?: unknown; attachmentIds?: unknown; mailDraftId?: unknown };
+  return typeof p.attachmentId === "string" || Array.isArray(p.attachmentIds) || typeof p.mailDraftId === "string" || SLOW.has(action);
+}
 /** POST /api/upload: the head line (uploadHead JSON + "\n") before the file's bytes is at most this long. */
 export const UPLOAD_HEAD_MAX_BYTES = 2048;
 export const DEFAULT_UPLOAD_MIME = "application/octet-stream";

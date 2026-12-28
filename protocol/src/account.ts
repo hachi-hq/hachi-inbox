@@ -111,7 +111,6 @@ export const inviteCreateBody = object({ count: integer({ min: 1, max: INVITE_CR
 export const inviteView = object({ id: string({ min: 1, max: 40, pattern: /^inv_[A-Za-z0-9_-]+$/ }), createdAt: integer({ min: 0, max: Number.MAX_SAFE_INTEGER }), note: nullable(string({ min: 0, max: 200 })), used: boolean(), usedAt: nullable(integer({ min: 0, max: Number.MAX_SAFE_INTEGER })), enterpriseDays: nullable(integer({ min: 1, max: INVITE_ENTERPRISE_DAYS_MAX })) });
 /** The codes just made, each shown this once. */
 export const inviteCreated = object({ items: array(object({ id: inviteView.shape.id, code: string({ min: 11, max: 11 }) }), { min: 1, max: INVITE_CREATE_MAX }) });
-export const inviteList = object({ items: array(inviteView, { max: 100_000 }) });
 
 /**
  * HAC-109 step 3 (team.ts): the token of a team invitation's link, sent with a sign-in from the page that link opened.
@@ -208,6 +207,8 @@ export const RAFT_CONNECT_ERRORS = [
   "state",
   /** Raft did not give a usable answer. */
   "raft",
+  /** Task #561: only the workspace's Owner connects Raft (own.outside): a Member or a Guest started it. */
+  "owner",
 ] as const;
 export type RaftConnectError = (typeof RAFT_CONNECT_ERRORS)[number];
 

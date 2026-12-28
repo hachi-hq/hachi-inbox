@@ -51,7 +51,7 @@ export type SyncIntent =
 export const INBOX_SCHEMA_VERSION = 3;
 
 export type InboxDBOptions = {
-  /** The file (paths.inboxFile), or ":memory:" (tests). */
+  /** The file (paths.inboxFile), or ":memory:" (no key, tests). */
   path: string;
   now?: () => number;
   /** The newest changes always kept (default SYNC_CHANGELOG_KEEP). */
@@ -168,10 +168,21 @@ export class InboxDB {
 
   /**
    * Open (or make) inbox.db. A file that is not a database, of another schema version, or not
-   * sealed with this key, is removed (with its -wal and -shm) and made again; the error of a second
-   * failure is thrown (the service then runs without sync).
+   * sealed with this key, is removed (with its -wal and -shm) and made again. One that cannot be made
+   * either (a broken or read-only disk) is kept in memory instead: sync goes on, built again at every start.
    */
   static open(o: InboxDBOptions): InboxDB {
+    if (o.path === ":memory:") return InboxDB.openAt(o);
+    try {
+      return InboxDB.openAt(o);
+    } catch (e) {
+      const why = String((e as { code?: unknown })?.code ?? (e as Error)?.name ?? "error");
+      o.log?.(`inbox: inbox.db could not be opened (${why}), so the inbox is kept in memory until the connector starts again`);
+      return InboxDB.openAt({ ...o, path: ":memory:" });
+    }
+  }
+
+  private static openAt(o: InboxDBOptions): InboxDB {
     const memory = o.path === ":memory:";
     const box = boxFor(o.key);
     const sealedWithThis = (v: string | undefined) => {
@@ -530,7 +541,7 @@ export class InboxDB {
   /**
    * The kept chats `keep` says yes to, the newest activity first. Task #356 (2026-12-06: Gmail > Inbox showed nothing
    * newer than Nov 25 minutes after the dev inboxes moved to the new connector): what is read again in the background from
-   * these (readForMailLabels, readForPictures) is read in this order, and in the table's own order (as each chat was first
+   * these (readForMailLabels, readForContent) is read in this order, and in the table's own order (as each chat was first
    * kept: the first build's, then each later one's) the mail that came since the build was the last to get its labels.
    */
   chatIDsWhere(keep: (c: ChatSummary) => boolean): string[] {

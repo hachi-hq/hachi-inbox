@@ -32,8 +32,7 @@ func TestBridgedCopy(t *testing.T) {
 	}
 	add("$copy", "!a", true)
 	add("$theirs", "!a", false)
-	add("$sent", "!a", true)
-	if err = st.AddOutbox(ctx, store.OutboxEntry{EventID: "$sent", RoomID: "!a"}); err != nil {
+	if err = st.AddOutbox(ctx, store.OutboxEntry{EventID: "$sent", RoomID: "!a", Event: &store.Event{ID: "$sent", RoomID: "!a", TSMS: 1, Type: "TEXT", IsSender: true}}); err != nil {
 		t.Fatal(err)
 	}
 	for _, c := range []struct {

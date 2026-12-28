@@ -15,11 +15,16 @@ import { MAX_ACTIVE_DRAFTS, askID, draftInstruction, draftMeta, type AskEventOut
 import { pupRef } from "./pup-ref.ts";
 import { MAX_EMAIL_RECIPIENTS, MAX_EMAIL_SUBJECT_LENGTH } from "./mail-compose.ts";
 
+/** The actions that send a person's words to someone. */
+export const SEND_ACTIONS = ["send_message", "compose_email", "forward_email"] as const;
+export type SendAction = (typeof SEND_ACTIONS)[number];
+export const isSendAction = (v: unknown): v is SendAction => (SEND_ACTIONS as readonly unknown[]).includes(v);
+
 /** What an ask is: an agent's written draft, or the approval action it asked for (agent.ts APPROVAL_ACTIONS; a test holds the two lists equal). */
 export const ASK_KINDS = ["draft", "send_message", "react", "mark_read", "archive", "compose_email", "forward_email", "snooze_chat", "unsnooze_chat"] as const;
 export type AskKind = (typeof ASK_KINDS)[number];
 /** The kinds that send words to someone; the others (react, mark read, archive, snooze) only ask for a yes. */
-export const ASK_SEND_KINDS = ["draft", "send_message", "compose_email", "forward_email"] as const satisfies readonly AskKind[];
+export const ASK_SEND_KINDS = ["draft", ...SEND_ACTIONS] as const satisfies readonly AskKind[];
 
 /**
  * waiting: for a person's Send or Refuse, as long as it takes. running: a person pressed Send; it goes at `runAt` unless
@@ -31,9 +36,9 @@ export type AskState = (typeof ASK_STATES)[number];
 /** How a done ask went: sent as the agent wrote it, sent after a person changed its words, or (it sends nothing) done. */
 export const ASK_DONE_OUTCOMES = ["sent", "sent_edited", "executed"] as const;
 /**
- * Why a refused ask will not go: a person refused it (Undo brings it back for APPROVAL_UNDO_MS); a newer one in the chat
- * took its place (the same agent's, or past the chat's limit of agents the oldest other agent's); its agent took it back;
- * its agent lost access; the owner answered in the chat without it (drafts only); its file is no longer on the computer.
+ * Why a refused ask will not go: a person refused it (Undo brings it back for APPROVAL_UNDO_MS); a newer one for the same
+ * thing took its place, any agent's (a reply in the chat, an archive of it, an email to the same people); its agent took it
+ * back; its agent lost access; the owner answered in the chat without it; its file is no longer on the computer.
  */
 export const ASK_REFUSED_OUTCOMES = ["refused", "replaced", "withdrawn", "no_access", "owner_replied", "file_gone"] as const;
 export const ASK_OUTCOMES = [...ASK_DONE_OUTCOMES, ...ASK_REFUSED_OUTCOMES] as const;
@@ -75,6 +80,9 @@ export const askEdits = object({ text: optional(text({ min: 0, max: MAX_SEND_TEX
 
 const { email: _email, attachment: _attachment, ...previewFields } = approvalPreview.shape;
 
+/** What one list_asks answer showed of a draft (askView `review`): the cloud's to read, a page only gives it back. */
+export const askReview = string({ min: 1, max: 100, pattern: /^[A-Za-z0-9_-]+$/ });
+
 const askBase = {
   id: askID,
   kind: enumOf(ASK_KINDS),
@@ -101,6 +109,15 @@ const askBase = {
   instruction: optional(draftInstruction),
   /** Task #26: a draft of a restricted hand-off (as DraftView.newContact): only in list_asks' answer with `withNew: true`. */
   newContact: optional(literal(true)),
+  /**
+   * Task #606, only in list_asks' answer with `withReview: true`, and only on a draft that can be sent (waiting, failed):
+   * it stands for the words (`text`) and the file (`file`, or none) of this very answer. decide_ask send gives it back,
+   * and a draft that holds anything else by then answers CONFLICT with nothing sent and nothing changed. null: what the
+   * draft holds is not known now (the owner's computer did not say which file it has, or has another than the draft's),
+   * so there is nothing to send yet: read again. Never in a live `ask` nor in decide_ask's answer: a page that hears one
+   * of a draft reads it again before Send, and never joins this value with words or a file from anywhere else.
+   */
+  review: optional(nullable(askReview)),
 };
 const decided = {
   decidedAt: isoDateTime(),
@@ -109,6 +126,15 @@ const decided = {
 };
 /** A person changed its words before Send (done says it in its outcome, sent_edited). */
 const edited = optional(boolean());
+/**
+ * Task #591, one card for each thing in a chat (cloud ask-desk.ts one): what a card says of an older one it took the place
+ * of. `earlier`: that one was sent by a person and did not go (unsent), or may have gone (unknown). `overtaken`: a newer card
+ * took this one's place, but the person whose id this is changed its words: their page puts those in the reply box and ends
+ * it (decide_ask refuse); no page draws it. Later keys (web.ts LATER_ASK_KEYS): left out for a page that does not name them.
+ */
+export const ASK_EARLIER = ["unsent", "unknown"] as const;
+export type AskEarlier = (typeof ASK_EARLIER)[number];
+const later = { earlier: optional(enumOf(ASK_EARLIER)), overtaken: optional(string({ min: 1, max: 128 })) };
 
 /**
  * One ask as a page shows it, by state; each state carries its own fields and no other. Never the Gmail draft it would
@@ -118,11 +144,11 @@ const edited = optional(boolean());
  * decide_ask send must carry `confirmed: true`: the person has looked at the chat first (else CONFLICT).
  */
 export const askView = discriminated("state", {
-  waiting: object({ ...askBase, state: literal("waiting") }),
+  waiting: object({ ...askBase, ...later, state: literal("waiting") }),
   running: object({ ...askBase, state: literal("running"), ...decided, runAt: optional(isoDateTime()), edited }),
   done: object({ ...askBase, state: literal("done"), outcome: enumOf(ASK_DONE_OUTCOMES), ...decided }),
   failed: refine(
-    object({ ...askBase, state: literal("failed"), ...decided, edited, error: errorBody, mayHaveSent: optional(literal(true)), confirmAfter: optional(isoDateTime()) }),
+    object({ ...askBase, ...later, state: literal("failed"), ...decided, edited, error: errorBody, mayHaveSent: optional(literal(true)), confirmAfter: optional(isoDateTime()) }),
     (v) => ((v.mayHaveSent === true) !== (v.confirmAfter !== undefined) ? "mayHaveSent and confirmAfter go together" : null),
   ),
   refused: object({ ...askBase, state: literal("refused"), outcome: enumOf(ASK_REFUSED_OUTCOMES), ...decided }),
@@ -132,9 +158,11 @@ export type AskView = Infer<typeof askView>;
 /**
  * list_asks: the asks the caller may see (a person's own Main's: theirs alone), in one chat or all, newest first: every
  * one waiting, running or failed, and the refused ones still in their Undo window. Done ones are not listed: the live
- * `ask` that says so is all a page shows of them.
+ * `ask` that says so is all a page shows of them. `id` (a link's): that ask alone, over or not while the cloud keeps it;
+ * none when there is none the caller may see. `withReview` (task #606): each draft that can be sent says what this answer
+ * shows of it (askView `review`), and with `id` its file is read too.
  */
-export const listAsksParams = object({ chatID: optional(chatID), withNew: optional(literal(true)) });
+export const listAsksParams = object({ id: optional(askID), chatID: optional(chatID), withNew: optional(literal(true)), withReview: optional(literal(true)) });
 export const listAsksResult = object({ items: array(askView, { max: MAX_ASKS_LISTED }) });
 
 /**
@@ -143,6 +171,9 @@ export const listAsksResult = object({ items: array(askView, { max: MAX_ASKS_LIS
  * whose runAt is still ahead goes back to waiting with its edits kept, and one refused within APPROVAL_UNDO_MS comes back.
  * The answer is the ask as it now is. The same person pressing Send again while it runs: the same answer, no second send.
  * Another person's decision first: CONFLICT, the words name them. A Guest may refuse, not send.
+ * `review` (task #606, with send, a draft's only): the draft as the person saw it (askView `review`). Its words or its
+ * file are others now: CONFLICT, nothing is sent and nothing kept, their edit neither. The file is looked at again when it
+ * goes: another by then, and the ask fails (CONFLICT) with their words kept. Without it: as before.
  */
 export const ASK_DECISIONS = ["send", "refuse", "undo"] as const;
 export const decideAskParams = object({
@@ -150,10 +181,12 @@ export const decideAskParams = object({
   // An Outlook agent draft only. The computer must resolve exactly this
   // email and audience after Undo, even if a newer email has arrived.
   outlookReply: optional(object({ messageID, from: emailRecipient, to: recipients, cc: recipients })),
+  review: optional(askReview),
 });
 /** decide_ask's check across params (ActionDef.check). */
 export function decideAskProblem(p: Infer<typeof decideAskParams>): string | null {
   if (p.outlookReply && (p.decision !== "send" || !p.id.startsWith("drq_") || !p.outlookReply.to.length)) return "outlookReply requires a draft send and a recipient";
+  if (p.review !== undefined && (p.decision !== "send" || !p.id.startsWith("drq_"))) return "review goes with a draft's send only";
   return p.decision !== "send" && (p.text !== undefined || p.subject !== undefined || p.replyAll !== undefined || p.confirmed !== undefined) ? "text, subject, replyAll and confirmed go with send only" : null;
 }
 export const decideAskResult = object({ ask: askView });

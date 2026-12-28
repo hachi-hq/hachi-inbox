@@ -172,7 +172,7 @@ func Parse(ctx context.Context, portal *bridgev2.Portal, msg *types.MessageData)
 
 func urlTokenEnd(text []rune, start, fallback int) int {
 	end := start
-	for end < len(text) && !unicode.IsSpace(text[end]) && !strings.ContainsRune("<>()", text[end]) {
+	for end < len(text) && !unicode.IsSpace(text[end]) && !strings.ContainsRune("<>()", text[end]) && !unicode.Is(notInURL, text[end]) {
 		end++
 	}
 	for end > start && strings.ContainsRune(urlTokenTrim, text[end-1]) {
@@ -183,6 +183,10 @@ func urlTokenEnd(text []rune, start, fallback int) int {
 	}
 	return end
 }
+
+// Hachi patch: an address ends at Chinese characters and full-width marks, as on the page (URL_RE in web/src/lib/text.ts).
+var notInURL = &unicode.RangeTable{R16: []unicode.Range16{{Lo: 0x2018, Hi: 0x201d, Stride: 1}, {Lo: 0x2026, Hi: 0x2026, Stride: 1},
+	{Lo: 0x3000, Hi: 0x9fff, Stride: 1}, {Lo: 0xf900, Hi: 0xfaff, Stride: 1}, {Lo: 0xff00, Hi: 0xffef, Stride: 1}}}
 
 const urlTokenTrim = ".,;:!?)]}>\"'"
 

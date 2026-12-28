@@ -111,6 +111,7 @@ type ConversationKeyChangeEvent struct {
 	ConversationKeyVersion      *string                       `thrift:"conversation_key_version,1" json:"conversation_key_version,omitempty"`
 	ConversationParticipantKeys []*ConversationParticipantKey `thrift:"conversation_participant_keys,2" json:"conversation_participant_keys,omitempty"`
 	RatchetTree                 *KeyRotation                  `thrift:"ratchet_tree,3" json:"ratchet_tree,omitempty"`
+	ForKeyRotation              *bool                         `thrift:"for_key_rotation,5" json:"for_key_rotation,omitempty"`
 }
 
 type ConversationMetadataChange struct {

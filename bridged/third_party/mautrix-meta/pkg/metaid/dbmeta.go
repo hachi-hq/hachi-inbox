@@ -28,6 +28,8 @@ type MessageMetadata struct {
 	// Metadata for postponed fetching of XMA media.
 	XMAFetchMeta *XMAFetchMeta `json:"xma_fetch_meta,omitempty"`
 	XMAFetched   bool          `json:"xma_fetched,omitempty"`
+	// Pictures (Hachi patch) are the direct media metas of the small pictures beside the part.
+	Pictures []json.RawMessage `json:"pictures,omitempty"`
 
 	PollID        int64              `json:"poll_id,omitzero"`
 	PollQuestion  string             `json:"poll_question,omitempty"`
@@ -117,6 +119,10 @@ type PortalMetadata struct {
 	IGThreadID string `json:"ig_thread_id,omitempty"`
 
 	EphemeralSettingTimestamp int64 `json:"ephemeral_setting_timestamp,omitempty"`
+
+	// Hachi patch: a broadcast channel of Instagram, and how many people Messenger counts in a chat (0: it did not say).
+	IsChannel   bool `json:"is_channel,omitempty"`
+	MemberCount int  `json:"member_count,omitempty"`
 
 	FetchAttempted atomic.Bool `json:"-"`
 }

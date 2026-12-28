@@ -19,6 +19,8 @@ const (
 	DirectMediaTypeMetaV2     DirectMediaType = 4
 	DirectMediaTypeWhatsAppV2 DirectMediaType = 5
 	DirectMediaTypeMetaXMA    DirectMediaType = 6
+	// DirectMediaTypeMetaPicture (Hachi patch) is one of the small pictures beside a part (MessageMetadata.Pictures).
+	DirectMediaTypeMetaPicture DirectMediaType = 7
 )
 
 func (t DirectMediaType) isSupported() bool {
@@ -26,7 +28,7 @@ func (t DirectMediaType) isSupported() bool {
 	case
 		DirectMediaTypeMetaV1, DirectMediaTypeWhatsAppV1,
 		DirectMediaTypeMetaV2, DirectMediaTypeWhatsAppV2,
-		DirectMediaTypeMetaXMA:
+		DirectMediaTypeMetaXMA, DirectMediaTypeMetaPicture:
 		return true
 	}
 	return false
@@ -45,6 +47,12 @@ type MediaInfo struct {
 	UserID    networkid.UserLoginID
 	MessageID networkid.MessageID
 	PartID    networkid.PartID
+	Picture   int // of DirectMediaTypeMetaPicture
+}
+
+// MakePictureID is the address of a part's small picture.
+func MakePictureID(userID networkid.UserLoginID, messageID networkid.MessageID, partID networkid.PartID, picture int) networkid.MediaID {
+	return append(MakeMediaID(DirectMediaTypeMetaPicture, userID, messageID, partID), byte(picture))
 }
 
 func MakeMediaID(mediaType DirectMediaType, userID networkid.UserLoginID, messageID networkid.MessageID, partID networkid.PartID) networkid.MediaID {
@@ -121,6 +129,13 @@ func ParseMediaID(mediaID networkid.MediaID) (*MediaInfo, error) {
 		}
 
 		info.PartID = networkid.PartID(b)
+	}
+	if info.Type == DirectMediaTypeMetaPicture {
+		c, err = readOne("picture number")
+		if err != nil {
+			return nil, err
+		}
+		info.Picture = int(c)
 	}
 
 	return &info, nil

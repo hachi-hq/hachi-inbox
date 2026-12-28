@@ -3,7 +3,7 @@
 Our replacement for Beeper Server in each user's cloud container. A Go program that embeds the
 open-source mautrix **bridgev2** network connectors (WhatsApp, via mautrix-whatsapp on whatsmeow;
 Telegram, via mautrix-telegram; Instagram and Messenger, via mautrix-meta; LinkedIn, via
-mautrix-linkedin; X, via mautrix-twitter) behind our own in-process stand-in for Matrix (`internal/localmatrix`: no homeserver,
+mautrix-linkedin; X, via mautrix-twitter), and on a Mac iMessage (our own connector), behind our own in-process stand-in for Matrix (`internal/localmatrix`: no homeserver,
 no Matrix on the network), keeps rooms, messages, reactions, inbox state and media in local SQLite
 (FTS5 for search), and serves the **same subset of the Beeper Desktop API** the Bun connector
 already calls. The connector only changes its base URL and token (engine `bridged`).
@@ -103,8 +103,7 @@ Shapes follow `vendor/beeper-client-api-spec.json`; `fake-beeper/` is the refere
   for a list's pins, however old they are), and `GET /v1/chats` takes search's `inbox` and `unreadOnly`
   too (ours, task #508: the main inbox, or its unread chats, alone with their previews, for the unread summary
   and the main inbox's lists),
-  `GET /v1/chats/{id}` (maxParticipantCount, -1 = all), `PATCH /v1/chats/{id}` `{draft}` (409 over
-  a non-empty draft). A chat carries our own `isMessageRequest: true` (not Beeper's; task #371) while it is a
+  `GET /v1/chats/{id}` (maxParticipantCount, -1 = all). A chat carries our own `isMessageRequest: true` (not Beeper's; task #371) while it is a
   message request on a network whose connector says so (X only: `bridges.Network.MessageRequests`), from
   bridgev2's bridge info (`com.beeper.message_request`); a reply accepts the request first, and its
   acceptance (by a reply or in the network's own app) is a `chat.upserted` without it
@@ -112,7 +111,12 @@ Shapes follow `vendor/beeper-client-api-spec.json`; `fake-beeper/` is the refere
   our own `limit` (1 to 100, 20 without one as Beeper answers: the connector's `read_chat` asks for the page it
   wants in one call, task #508); POST takes
   `{text, replyToMessageID, attachment:{uploadID, fileName, mimeType}}` and an `Idempotency-Key`
-  header, and answers `{chatID, pendingMessageID}` (which stays the message's ID). The owner's own
+  header, and answers when the network has: 200 `{chatID, pendingMessageID}` (which stays the message's ID) it took
+  the message, 403 `NOT_SENT` with its reason, 504 `UNKNOWN_OUTCOME` nobody knows yet (after 10 s), or the message
+  waits (its chat app is not connected, or another message of the chat goes first; after an hour it is refused).
+  Words on a file that the network would drop go after it as a message of their own. The same key again is the same
+  message (a refused one goes again, an unknown one never by itself); with other words it is 409 `CONFLICT`.
+  `POST .../messages/{mid}/retry` sends a failed one once more, with the same answers. The owner's own
   messages carry `seen` (Beeper's MessageSeen) once someone is known to have read them: in a
   one-to-one chat the ISO time they read up to it or later (`true` when the time is unknown), in a
   group `{participantID: time | true}` with only those who read it (participant IDs as in `senderID`
@@ -120,7 +124,7 @@ Shapes follow `vendor/beeper-client-api-spec.json`; `fake-beeper/` is the refere
   (table `receipts`, one row per person and chat, only moving forward by sortKey); a message is read
   when that receipt points at it or at a later one. Their time is the receipt's, so older messages
   show the newest read time. Not on failed sends or hidden messages
-- `POST|DELETE .../messages/{mid}/reactions[/{key}]`
+- `POST|DELETE .../messages/{mid}/reactions[/{key}]` (same answers; saved once the network took it)
 - `POST /v1/chats/{id}/read` (sent to the network), `/unread`, `/archive` and our own `/pin`
   `{pinned}` (local only; archive and pin answer with a `chat.upserted` at once)
 - `POST /v1/assets/upload` (multipart, 25 MiB), `GET /v1/assets/serve?url=mxc://hachi.local/...`
@@ -159,9 +163,10 @@ the same second as our send (WhatsApp has whole seconds) still comes after it. A
 activity, or a first sync would order the list by creation).
 
 Differences from Beeper worth knowing: mark-unread and archive never reach the network (no
-WhatsApp auto-archive quirk); archive state comes from the phone only when a chat is first created;
-a send interrupted by a restart is never resent and turns `FAIL_PERMANENT` with reason
-`UNKNOWN_OUTCOME`; `seen` (others' read receipts) is what the network sends through bridgev2:
+WhatsApp auto-archive quirk); archive, pin and mute follow the network when its word changes;
+a send is `FAIL_PERMANENT` when the network refused it and `FAIL_RETRIABLE` with reason `UNKNOWN_OUTCOME` when
+nobody knows (a restart in the middle, a lost answer): only a person sends that one again. One that never left
+waits as `PENDING`, up to an hour, and goes when its chat app is connected; `seen` (others' read receipts) is what the network sends through bridgev2:
 WhatsApp, Instagram, Messenger, X and LinkedIn in one-to-one chats and groups, Telegram in one-to-one
 chats only (its groups say that someone read, not who); Instagram and Telegram send no read time, so
 theirs is when the receipt reached us; history the network backfills (a first
@@ -220,6 +225,7 @@ internal/networks/whatsapp/  mautrix-whatsapp with our settings
 internal/networks/telegram/  mautrix-telegram with our settings and our own sign-in on its Telegram client (login.go)
 internal/networks/instagram/ mautrix-meta's Instagram connector with our settings and flow order
 internal/networks/twitter/   mautrix-twitter (X) with our settings and flow order
+internal/networks/imessage/  iMessage on the owner's Mac: reads Messages' own database, sends through Messages (ours, no upstream)
 internal/fakenet/       the scripted network
 internal/testcontrol/   /_test routes
 ```

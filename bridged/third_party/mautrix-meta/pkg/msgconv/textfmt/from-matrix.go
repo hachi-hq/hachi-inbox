@@ -38,7 +38,12 @@ type MatrixHTMLParser struct {
 	b *bridgev2.Bridge
 }
 
-func NewMatrixParser(b *bridgev2.Bridge) *MatrixHTMLParser {
+func NewMatrixParser(b *bridgev2.Bridge) *MatrixHTMLParser { return newMatrixParser(b, "*", "~") }
+
+// NewIGMatrixParser (Hachi patch) writes Instagram's signs.
+func NewIGMatrixParser(b *bridgev2.Bridge) *MatrixHTMLParser { return newMatrixParser(b, "**", "~~") }
+
+func newMatrixParser(b *bridgev2.Bridge, bold, strike string) *MatrixHTMLParser {
 	mhp := &MatrixHTMLParser{b: b}
 	mhp.f = &format.HTMLParser{
 		TabsToSpaces:   4,
@@ -46,13 +51,13 @@ func NewMatrixParser(b *bridgev2.Bridge) *MatrixHTMLParser {
 		HorizontalLine: "\n---\n",
 		PillConverter:  mhp.convertPill,
 		BoldConverter: func(text string, ctx format.Context) string {
-			return "*" + text + "*"
+			return bold + text + bold
 		},
 		ItalicConverter: func(text string, ctx format.Context) string {
 			return "_" + text + "_"
 		},
 		StrikethroughConverter: func(text string, ctx format.Context) string {
-			return "~" + text + "~"
+			return strike + text + strike
 		},
 		MonospaceConverter: func(text string, ctx format.Context) string {
 			return "`" + text + "`"

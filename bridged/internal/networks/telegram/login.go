@@ -12,7 +12,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.mau.fi/mautrix-telegram/pkg/connector"
+	"github.com/hachi-hq/hachi-inbox/bridged/third_party/mautrix-telegram/pkg/connector"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/telegram/auth"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/tg"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/tgerr"
@@ -100,6 +100,8 @@ var (
 	addLimit = 40 * time.Second
 	// stateLimit bounds the wait for a new account's first connection; one still connecting then counts as added.
 	stateLimit = 10 * time.Second
+	// takenEvery: how often a new account that is connected is looked at for Telegram's first answer (signedOut).
+	takenEvery = 50 * time.Millisecond
 	// scanGrace: how long after the phone's yes Telegram has to ask for the password (or finish) before finishing is
 	// shown, so an account with a password does not see "signing in" first.
 	scanGrace = 1500 * time.Millisecond

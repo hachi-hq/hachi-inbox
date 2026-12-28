@@ -7,8 +7,8 @@ export const MAX_FRAME_BYTES = 1_000_000;
 /** Raw bytes carried by one media chunk (before base64). */
 export const MAX_CHUNK_BYTES = 256 * 1024;
 export const MAX_CHUNK_BASE64_LENGTH = Math.ceil(MAX_CHUNK_BYTES / 3) * 4;
-/** Largest media file relayed by get_media. Bigger files fail with TOO_LARGE. */
-export const MAX_MEDIA_BYTES = 25 * 1024 * 1024;
+/** Largest media file relayed to be looked at (get_media). Bigger files fail with TOO_LARGE. What is sent: MAX_UPLOAD_BYTES. */
+export const MAX_MEDIA_BYTES = 100 * 1024 * 1024;
 export const MAX_CHUNKS = Math.ceil(MAX_MEDIA_BYTES / MAX_CHUNK_BYTES);
 
 /** Cloud waits this long for a `res` before answering TIMEOUT. */
@@ -24,12 +24,11 @@ export const MEDIA_MAX_TOTAL_MS = 15 * 60_000;
 /** Chunks the connector may send beyond the last `ack` (flow control). 8 x 256 KiB = 2 MiB per stream. */
 export const MEDIA_WINDOW_CHUNKS = 8;
 /**
- * Streams (get_media, upload_store_read) in the room's file lane at once. Also all streams together, whatever
- * their lane, to a connector without "media-lanes.v1": it refuses a fifth itself.
+ * Streams (get_media, upload_store_read) in the room's file lane at once.
  */
 export const MAX_CONCURRENT_MEDIA_STREAMS = 4;
 /**
- * Download lanes ("media-lanes.v1", media-lanes.ts): streams at once in each lane, and how long one waits
+ * Download lanes (media-lanes.ts): streams at once in each lane, and how long one waits
  * in its lane's line for a free stream before RATE_LIMITED. email: get_email_html; avatar: get_media the
  * owner's page marks as a picture of a person or chat; file: the rest (images, files, upload_store_read, agents').
  */
@@ -40,12 +39,12 @@ export const MEDIA_LANES = {
 } as const;
 /** Downloads waiting in one lane's line at most; more are answered RATE_LIMITED at once. */
 export const MEDIA_LANE_QUEUE_MAX = 64;
-/** All lanes' streams together (their sum): what a connector with "media-lanes.v1" streams at once; more it refuses. */
+/** All lanes' streams together (their sum): what a connector streams at once; more it refuses. */
 export const MAX_MEDIA_STREAMS_TOTAL = MEDIA_LANES.email.streams + MEDIA_LANES.file.streams + MEDIA_LANES.avatar.streams;
 export const HEARTBEAT_INTERVAL_MS = 25_000;
 /** No frame at all for this long means the peer is gone. */
 export const HEARTBEAT_TIMEOUT_MS = 60_000;
-/** Requests in flight per connector; more are answered RATE_LIMITED. Streams are not counted ("media-lanes.v1": they have MAX_MEDIA_STREAMS_TOTAL). */
+/** Requests in flight per connector; more are answered RATE_LIMITED. Streams are not counted (they have MAX_MEDIA_STREAMS_TOTAL). */
 export const MAX_INFLIGHT_REQUESTS = 32;
 export const RECONNECT_MIN_MS = 1_000;
 export const RECONNECT_MAX_MS = 60_000;
@@ -59,10 +58,31 @@ export const MAX_URL_LENGTH = 2048;
 export const MAX_QUERY_LENGTH = 200;
 /** Outgoing message / draft text. */
 export const MAX_SEND_TEXT_LENGTH = 10_000;
-/** Message text inside results is truncated to this many UTF-16 units (textTruncated: true). */
+/** People in a chat started from here (start_chat): what Messages takes in a group. */
+export const MAX_START_CHAT_PEOPLE = 31;
+/** Apple's own limits after an iMessage is sent: it can be edited, and taken back, for this long. */
+export const MAC_EDIT_MS = 15 * 60_000;
+export const MAC_UNSEND_MS = 2 * 60_000;
+/** A message's text (chat or email) is cut to this many UTF-16 units (textTruncated: true). */
+export const MAX_MESSAGE_TEXT_LENGTH = 20_000;
+/** An agent gets this much of a chat message's text (agent-read.ts agentMessage). */
 export const MAX_RESULT_TEXT_LENGTH = 4_000;
-/** Email bodies (and a reply's quoted history) are longer than chat messages: their own cap. */
-export const MAX_EMAIL_TEXT_LENGTH = 20_000;
+/** An email's body, and a reply's quoted history. */
+export const MAX_EMAIL_TEXT_LENGTH = MAX_MESSAGE_TEXT_LENGTH;
+/** MessageItem.content (message-content.ts): marks on one text, the length of all their addresses together (href and src), the words of what it is about. */
+export const MESSAGE_MARKS_MAX = 500;
+export const MESSAGE_HREFS_MAX = 40_000;
+export const MESSAGE_ABOUT_TEXT_MAX = 300;
+/** Its small pictures, the length of its group's name, and the reactions counted under a post, at most. */
+export const MESSAGE_PICTURES_MAX = 6;
+export const MESSAGE_GROUP_MAX = 64;
+export const MESSAGE_POST_REACTIONS_MAX = 20;
+/** What a chat takes (model.ts chatSummaryFacts): the reactions it lists and the file types of one kind, at most. */
+export const CHAT_REACTIONS_MAX = 300;
+export const CHAT_FILE_TYPES_MAX = 100;
+/** A person's unsent words that their other devices show (chat-drafts.ts): chats at most, and how long the cloud keeps one nobody changes: 30 days, in milliseconds. */
+export const MAX_CHAT_DRAFTS = 100;
+export const CHAT_DRAFT_KEEP_MS = 2_592_000_000;
 export const MAX_TITLE_LENGTH = 500;
 export const MAX_NAME_LENGTH = 200;
 export const MAX_REACTION_KEY_LENGTH = 256;
@@ -202,8 +222,8 @@ export const SKILL_SENTENCE_MAX = 1024;
 /** Task #130 (plan §3.1): the most of the owner's sent text (mark_draft_sent `final`) Hachi's own agent keeps. (drafts.ts) */
 export const MAX_DRAFT_FINAL_LENGTH = 1000;
 
-/** Largest file J-Inbox sends (the same cap as files it relays, get_media). (uploads.ts) */
-export const MAX_UPLOAD_BYTES = MAX_MEDIA_BYTES;
+/** Largest file J-Inbox sends, and an email's files all together. (uploads.ts) */
+export const MAX_UPLOAD_BYTES = 25 * 1024 * 1024;
 /**
  * upload_file (an agent's small file in one call). 512 KiB raw is about 700,000 base64 characters:
  * it stays well under macOS's 1 MiB limit for a command line (`raft integration invoke --data-json`). (uploads.ts)
@@ -215,12 +235,6 @@ export const AGENT_UPLOAD_FILE_MAX_BYTES = 512 * 1024;
  */
 export const UPLOAD_TTL_MS = 3_600_000;
 
-/**
- * The agent Worker's own words for the owner's answer to a sign-in question (what happened, never anything the owner
- * typed): one short line. The Worker cuts its words to this, and the cloud takes no longer one.
- */
-export const SIGN_IN_ANSWER_MAX = 300;
-
 // The owner's turn in Hachi's browser (web-apps.ts, the hand-off card, task #368).
 /** The agent's one sentence for the owner, as the card shows it. */
 export const HACHI_HANDOFF_MESSAGE_MAX = 200;
@@ -229,11 +243,6 @@ export const HACHI_HANDOFF_MESSAGE_MAX = 200;
  * would find it closing. The agent Worker's handoff_browser reads it, and the cloud's for a turn on the company's machine.
  */
 export const HANDOFF_MIN_MS = 120_000;
-/**
- * How old the lock of a turn of the owner's chat with Hachi may be (25 minutes, in milliseconds): after that the next
- * turn takes the session over. The runner reads it for the lock; the agent Worker reads it so a hand-off ends before then.
- */
-export const HACHI_CHAT_TURN_LOCK_MS = 1_500_000;
 /** The preview's picture at most (its JPEG's bytes): a bigger one is left out (image null), never cut. */
 export const HACHI_HANDOFF_PREVIEW_MAX_BYTES = 200_000;
 
@@ -248,9 +257,10 @@ export const LINK_PREVIEW_SITE_MAX = 80;
 export const LINK_PREVIEW_TITLE_MAX = 200;
 /** The page's description, at most. */
 export const LINK_PREVIEW_DESCRIPTION_MAX = 300;
-/** An X post: its writer's name at most, and its words. */
+/** An X post: its writer's name at most, its words, and its pictures (X's own limit). */
 export const X_POST_NAME_MAX = 80;
 export const X_POST_TEXT_MAX = 1000;
+export const X_POST_PHOTOS_MAX = 4;
 
 /**
  * The most an agent may send as a delegation's reason or note (delegations.ts delegationReason). It is cleaned and cut to
@@ -338,6 +348,16 @@ export const CARD_QUESTION_ID_MIN = 12;
 
 /** Task:#542: the spaces (workspaces) /api/me lists for a person, at most (web.ts meResponse.spaces). */
 export const ME_SPACES_MAX = 20;
+
+// ---------- Muse's check (task #561: mcp-check.ts) ----------
+/** How often Muse's hook runs its script (its poll_interval_secs), and how long one run may take (script_timeout_secs). */
+export const MUSE_CHECK_EVERY_SECS = 60;
+export const MUSE_CHECK_SCRIPT_SECS = 30;
+/** curl's own time limit inside the script, and the most of Hachi's answer it reads (an answer is one short line of JSON). */
+export const MUSE_CHECK_FETCH_SECS = 20;
+export const MUSE_CHECK_ANSWER_BYTES = 1024;
+/** Checks one key may make in a minute (its hook asks once; a dry run or a run by hand are a few more). */
+export const MUSE_CHECKS_PER_MINUTE = 12;
 
 // ---------- A chat app's sign-in, screen by screen (login-track.ts, task #570) ----------
 /** Records of one attempt at most. The page keeps the last two for "too-many" (the rest was cut) and how it ended. */

@@ -5,6 +5,7 @@
 // 19 KB of JSON for 545 characters of text, a measurement); an agent drafting a reply needs who, when and what.
 // The lines are made in the cloud from the answer of the agent's own read_chat (the same checks, the same audit): they
 // are never kept anywhere.
+import { messageAboutWord } from "./message-content.ts";
 import { array, string } from "./schema.ts";
 import type { MessageItem } from "./model.ts";
 
@@ -26,6 +27,9 @@ export const conversationLines = array(string({ min: 1, max: MAX_CONVERSATION_LI
 const ATTACHMENT_WORDS: Record<string, string> = { img: "picture", video: "video", audio: "audio", unknown: "file" };
 /** A message with no attachment listed, by its type. */
 const TYPE_WORDS: Partial<Record<string, string>> = { IMAGE: "picture", VIDEO: "video", VOICE: "voice message", AUDIO: "audio", FILE: "file", STICKER: "sticker", LOCATION: "location" };
+
+/** What Hachi sent and the network has not taken is no answer yet: the line says so. */
+const NOT_SENT: Partial<Record<string, string>> = { PENDING: "[still being sent]", FAIL_PERMANENT: "[not sent]", FAIL_RETRIABLE: "[may not have been sent]" };
 
 /** "2026-11-18 08:01Z": minutes are enough to follow a conversation. */
 function when(iso: string): string {
@@ -57,7 +61,11 @@ function wordsOf(m: MessageItem): string {
 export function conversationLine(m: MessageItem, o: { max?: number; replied?: MessageItem | null } = {}): string {
   const max = o.max ?? CONVERSATION_TEXT_MAX;
   const parts: string[] = [];
+  const { about, kind, at, marks = [] } = m.content ?? {};
   if (m.isDeleted) parts.push("[deleted]");
+  if (NOT_SENT[m.sendStatus ?? ""]) parts.push(NOT_SENT[m.sendStatus!]!);
+  if (kind) parts.push(`[${kind.replaceAll("_", " ")}${at ? ` at ${when(at)}` : ""}]`);
+  if (about && !o.replied) parts.push(`[${flat([messageAboutWord(about), about.of !== "forward" && about.name, about.text].filter(Boolean).join(": "))}]`);
   if (m.email?.subject) parts.push(`[subject: ${flat(m.email.subject)}]`);
   let body = wordsOf(m);
   if (body.length > max || m.textTruncated) body = `${body.slice(0, max).trimEnd()}… [cut: read_chat has the rest]`;
@@ -70,6 +78,7 @@ export function conversationLine(m: MessageItem, o: { max?: number; replied?: Me
     parts.push(a.url ? `[${word}${name}: ${a.url}]` : `[${word}${name}]`);
   }
   if (!atts.length && TYPE_WORDS[m.type] && m.type !== "TEXT") parts.push(`[${TYPE_WORDS[m.type]}]`);
+  for (const href of new Set(marks.flatMap((k) => (k.href && !body.includes(k.href) ? [k.href] : [])))) parts.push(`[link: ${href}]`);
   if (m.linkPreview?.title) parts.push(`[link: ${flat(m.linkPreview.title)}]`);
   let who = senderOf(m);
   if (o.replied) {
@@ -112,7 +121,7 @@ export function conversationAdvice(items: readonly MessageItem[]): string {
   for (const m of theirs) {
     for (const a of m.attachments ?? []) add(a.isSticker ? "sticker" : a.isVoiceNote ? "voice message" : (ATTACHMENT_WORDS[a.type] ?? "file"));
     if (!m.attachments?.length && TYPE_WORDS[m.type] && m.type !== "TEXT" && m.type !== "LOCATION") add(TYPE_WORDS[m.type]!);
-    if (m.linkPreview || LINK_RE.test(m.text ?? "") || m.sharedPost) add("link");
+    if (m.linkPreview || m.content?.marks?.some((k) => k.href) || LINK_RE.test(m.text ?? "") || m.sharedPost) add("link");
   }
   const media = kinds.filter((k) => k !== "link");
   const named = kinds.map((k) => (k === "audio" ? "an audio file" : `a ${k}`));

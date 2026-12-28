@@ -6,9 +6,11 @@ import {
   assetUrl,
   boolean,
   enumOf,
+  facts,
   id,
   integer,
   isoDateTime,
+  known,
   literal,
   nullable,
   number,
@@ -19,6 +21,8 @@ import {
   type Infer,
 } from "./schema.ts";
 import {
+  CHAT_FILE_TYPES_MAX,
+  CHAT_REACTIONS_MAX,
   MAX_ACCOUNTS,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_ID_LENGTH,
@@ -28,10 +32,11 @@ import {
   MAX_SEEN_BY,
   MAX_REACTION_KEY_LENGTH,
   MAX_EMAIL_TEXT_LENGTH,
-  MAX_RESULT_TEXT_LENGTH,
-  MAX_SEND_TEXT_LENGTH,
+  MAX_MESSAGE_TEXT_LENGTH,
   MAX_TITLE_LENGTH,
 } from "./limits.ts";
+import { messageContent } from "./message-content.ts";
+import { MIME_RE } from "./shapes.ts";
 import { MAIL_CATEGORIES, MAIL_LABELS, MAX_UNSUBSCRIBE_URL_LENGTH } from "./mail.ts";
 
 /** IDs J-Inbox mints itself (devices, approvals, requests) use this safe alphabet. */
@@ -42,7 +47,7 @@ export const accountID = id(MAX_ID_LENGTH);
 export const userID = id(MAX_ID_LENGTH);
 /** Display network name from Beeper, e.g. "WhatsApp", "Twitter/X", "iMessage". */
 export const networkName = string({ min: 1, max: 64 });
-export const MIME_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/i;
+export { MIME_RE };
 export const mimeType = string({ min: 3, max: 255, pattern: MIME_RE, format: "mime" });
 export const versionString = string({ min: 1, max: 64 });
 
@@ -190,8 +195,8 @@ export const messageItem = object({
   /** Beeper sortKey: order messages by it (numeric-string compare), not by timestamp. */
   sortKey: string({ min: 1, max: 128 }),
   type: enumOf(MESSAGE_TYPES),
-  /** Truncated to MAX_RESULT_TEXT_LENGTH (chat) or MAX_EMAIL_TEXT_LENGTH (email); textTruncated is then true. */
-  text: optional(text({ max: MAX_EMAIL_TEXT_LENGTH })),
+  /** The network's own words, plain. Truncated to MAX_MESSAGE_TEXT_LENGTH; textTruncated is then true. */
+  text: optional(text({ max: MAX_MESSAGE_TEXT_LENGTH })),
   textTruncated: optional(literal(true)),
   isSender: boolean(),
   isUnread: optional(boolean()),
@@ -201,6 +206,11 @@ export const messageItem = object({
   replyToMessageID: optional(messageID),
   attachments: optional(array(attachment, { max: MAX_ATTACHMENTS_PER_MESSAGE })),
   reactions: optional(array(reaction, { max: MAX_REACTIONS_PER_MESSAGE })),
+  /**
+   * The owner's own message sent from Hachi only (never one typed in the network's app). From a computer with
+   * "send-outcome.v1": PENDING: waiting or on its way; SUCCESS: the network took it; FAIL_PERMANENT: the network refused it;
+   * FAIL_RETRIABLE: nobody knows whether it arrived, and only the owner sends it again (send_message retryMessageID).
+   */
   sendStatus: optional(enumOf(SEND_STATUSES)),
   /**
    * The owner's own message only: who has read it (the network's read receipts, Beeper's Message.seen). One entry in a
@@ -211,6 +221,8 @@ export const messageItem = object({
   sharedPost: optional(sharedPost),
   /** The network's preview of the link in it (messageLinkPreview; added 2026-11-12: an older page or app refuses the key). */
   linkPreview: optional(messageLinkPreview),
+  /** What it is beyond its words (message-content.ts; a later key, LATER_MESSAGE_KEYS). A chat message only. */
+  content: optional(messageContent),
   /** Email headers (Gmail chats only). `text` is the plain-text body. */
   email: optional(emailHeaders),
   /** Outlook reply audience, when different from From. */
@@ -238,6 +250,7 @@ export const messageItem = object({
 export type MessageItem = Infer<typeof messageItem>;
 
 export const CHAT_TYPES = ["single", "group"] as const;
+export const CHAT_KINDS = ["channel", "self"] as const;
 const count = integer({ min: 0, max: 1_000_000_000 });
 
 /**
@@ -254,6 +267,33 @@ export type ChatNoise = Infer<typeof chatNoise>;
 /** The most people's pictures a group with none of its own carries (memberAvatarURLs). */
 export const MAX_MEMBER_AVATARS = 3;
 
+/** Files of one kind that a chat takes: their MIME types (`image/*` and `*\/*` too) and the most bytes of one. */
+const chatFiles = object({
+  types: array(string({ min: 3, max: 255, pattern: /^(?:\*|[a-z0-9][a-z0-9!#$&^_.+-]*)\/(?:\*|[a-z0-9][a-z0-9!#$&^_.+-]*)$/i, format: "mime-range" }), { max: CHAT_FILE_TYPES_MAX }),
+  max: optional(integer({ min: 1, max: Number.MAX_SAFE_INTEGER })),
+});
+
+/**
+ * What a network says of a chat and what it takes there (ChatSummary.facts). Lenient; an absent fact: not known, so the page
+ * goes by its own tables.
+ */
+export const chatSummaryFacts = facts({
+  /** The chat's own page on its network. */
+  appURL: optional(string({ min: 9, max: 2048, pattern: /^https:\/\/[^\s<>"'`]+$/, format: "https-url" })),
+  /** Why nobody can write (with isReadOnly): the other person's account is gone, or only admins write. */
+  readOnlyWhy: optional(known(["deleted", "admins"], undefined)),
+  /** The community a group belongs to. */
+  community: optional(facts({ id: string({ min: 1, max: MAX_ID_LENGTH }), name: string({ min: 1, max: MAX_TITLE_LENGTH }) })),
+  // The three below: only when one chat is read (read_chat), never in a list.
+  /** The longest text its network takes in one message, in characters. */
+  textMax: optional(integer({ min: 1, max: 1_000_000 })),
+  /** The only reactions it takes; none: []. */
+  reactions: optional(array(string({ min: 1, max: MAX_REACTION_KEY_LENGTH }), { max: CHAT_REACTIONS_MAX })),
+  /** The files it takes: a kind that is not here is refused. So this one is strict: a part that does not read leaves out the whole. */
+  files: optional(object({ picture: optional(chatFiles), video: optional(chatFiles), audio: optional(chatFiles), file: optional(chatFiles) })),
+});
+export type ChatSummaryFacts = Infer<typeof chatSummaryFacts>;
+
 export const chatSummary = object({
   id: chatID,
   accountID,
@@ -261,6 +301,10 @@ export const chatSummary = object({
   /** Single line, at most MAX_TITLE_LENGTH. */
   title: string({ min: 0, max: MAX_TITLE_LENGTH }),
   type: enumOf(CHAT_TYPES),
+  /** A later key (LATER_CHAT_KEYS): "channel": one speaks, many read (participantCount: its subscribers, when the network says); "self": the owner's chat with themselves. */
+  kind: optional(known(CHAT_KINDS, undefined)),
+  /** A later key (LATER_CHAT_KEYS). */
+  facts: optional(chatSummaryFacts),
   unreadCount: count,
   unreadMentionsCount: optional(count),
   isPinned: boolean(),

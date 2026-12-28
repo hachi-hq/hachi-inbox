@@ -76,12 +76,27 @@ struct StatusView: View {
         Text(L.t("link.expires", Self.time(expires))).font(.caption).foregroundColor(.secondary)
         Text(L.t("link.warning")).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
       }
+    case .linked where model.messages == .needsAccess:
+      MessagesGuide(model: model, step: .read, byHand: MessagesAccess.addsByHand(ProcessInfo.processInfo.operatingSystemVersion))
+    case .linked where model.messages == .needsControl:
+      MessagesGuide(model: model, step: .control, byHand: MessagesAccess.addsByHand(ProcessInfo.processInfo.operatingSystemVersion))
     case .linked:
       VStack(alignment: .leading, spacing: 10) {
         Text(L.t("linked.title")).font(.title3).bold()
         Text(L.t("linked.body")).fixedSize(horizontal: false, vertical: true)
         Text(L.t("linked.keepRunning")).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-        Button(L.t("linked.open")) { model.openHachi() }.buttonStyle(PillButton()).keyboardShortcut(.defaultAction).padding(.top, 4)
+        HStack {
+          if model.messages == .off { Button(L.t("messages.connect")) { model.connectMessages() }.buttonStyle(PillButton(primary: false)).accessibilityIdentifier("connect-imessage") }
+          Button(L.t("linked.open")) { model.openHachi() }.buttonStyle(PillButton()).keyboardShortcut(.defaultAction)
+        }
+        .padding(.top, 4)
+        if model.messages == .on {
+          Label(L.t("messages.on"), systemImage: "checkmark.circle.fill").font(.subheadline).foregroundColor(.secondary)
+          if !model.canControl { Button(L.t("messages.more")) { model.openControlSettings() }.buttonStyle(.link) }
+        } else if model.messages == .cannotSend {
+          Text(L.t("messages.cannotSend", L.appName)).font(.subheadline).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+          Button(L.t("messages.openSettings")) { model.openAutomationSettings() }.buttonStyle(.link)
+        }
       }
     case let .failed(message):
       VStack(alignment: .leading, spacing: 10) {
@@ -133,6 +148,42 @@ struct StatusView: View {
     f.dateStyle = .none
     f.timeStyle = .short
     return f.string(from: date)
+  }
+}
+
+/// The one thing macOS wants before Hachi can read Messages, or work its window. It goes away by itself once that is done.
+struct MessagesGuide: View {
+  enum Step { case read, control }
+  @ObservedObject var model: InboxModel
+  let step: Step
+  /// macOS 27.3 and later: the owner adds the app to the list.
+  let byHand: Bool
+
+  private var lines: [String] {
+    switch step {
+    case .read: return byHand ? ["messages.hand1", "messages.hand2", "messages.hand3"] : ["messages.step1", "messages.step2"]
+    case .control: return byHand ? ["messages.control.hand1", "messages.control.hand2", "messages.control.hand3"] : ["messages.control.step1"]
+    }
+  }
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 10) {
+      Text(L.t(step == .read ? "messages.title" : "messages.control.title")).font(.title3).bold()
+      ForEach(lines, id: \.self) { key in
+        Text(L.t(key, L.appName)).fixedSize(horizontal: false, vertical: true)
+      }
+      HStack {
+        Button(L.t("messages.notNow")) { step == .read ? model.cancelMessages() : model.skipControl() }.buttonStyle(PillButton(primary: false))
+        Button(L.t("messages.openSettings")) { step == .read ? model.openMessagesSettings() : model.openControlSettings() }.buttonStyle(PillButton()).keyboardShortcut(.defaultAction)
+      }
+      .padding(.top, 4)
+      HStack(spacing: 10) {
+        Ring()
+        Text(L.t("messages.waiting")).font(.caption).foregroundColor(.secondary)
+        Button(L.t("messages.reopen", L.appName)) { model.reopen?() }.buttonStyle(.link).font(.caption)
+      }
+      Text(L.t(step == .read ? "messages.privacy" : "messages.control.why")).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+    }
   }
 }
 

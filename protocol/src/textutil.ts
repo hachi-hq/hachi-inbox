@@ -26,119 +26,18 @@ export function sanitizeLine(s: string, max: number): string {
   return truncateText(line, max).text.trimEnd();
 }
 
-// Bodies that are HTML: they start with a block or inline formatting tag and close one (or break a
-// line), or they carry a bridge's line break or link anywhere. Beeper's WhatsApp and X bridges send
-// multi-line messages as "text<br>more<br><a href=…>…</a>" (seen on real chats, 2026-10-28). Other
-// chat text that merely contains tags ("hi <b>x</b>", a code snippet) is shown as sent.
-const HTML_TAGS = "p|div|span|b|i|u|strong|em|a|ul|ol|li|blockquote|h[1-6]";
-const HTML_HINT = new RegExp(
-  `^\\s*<(?:${HTML_TAGS}|br)(?:\\s[^<>]*)?\\/?>[\\s\\S]*(?:<\\/(?:${HTML_TAGS})>|<br\\s*\\/?>)|<br\\s*\\/?>|<a(?:\\s[^<>]*)?>[\\s\\S]*?<\\/a>`,
-  "i",
-);
-// The few character references bridges escape in otherwise plain text (X sends "&amp;", some SMS
-// senders "Msg&amp;Data"). Decoded on their own when the body is not HTML.
-const PLAIN_ENTITY = /&(?:amp|lt|gt|quot|#39|#x27);/i;
-const MATRIX_LINK = /^https:\/\/matrix\.to\/#\//i;
-const ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " ", "#39": "'" };
+/** A link to a video page: an Instagram reel, a Facebook reel or video. Its card has a play mark over its picture. */
+export const isVideoLink = (url: string): boolean =>
+  instagramMedia(url)?.kind === "reel" || /^https:\/\/(?:(?:[\w-]+\.)?facebook\.com\/(?:reel\/|watch\b|[^/?#]+\/videos\/|share\/[rv]\/)|fb\.watch\/)/i.test(url);
 
-/**
- * Some networks (LinkedIn InMail, some email-like bridges) hand Beeper message bodies as HTML.
- * Turns those into plain text with line breaks; text without HTML block/inline tags is returned
- * unchanged. Never produces markup: the result is plain text for a text node.
- */
-export function htmlToPlainText(s: string): string {
-  if (!HTML_HINT.test(s)) return PLAIN_ENTITY.test(s) ? decodeEntities(s) : s;
-  const text = s
-    .replace(/\r\n?/g, "\n")
-    // Links keep their address so the page can still link them: "text (url)", or just the url.
-    .replace(/<a\s[^<>]*?href\s*=\s*"([^"]*)"[^<>]*>([\s\S]*?)<\/a>/gi, (_m, href: string, inner: string) => {
-      const label = inner.replace(/<[^<>]*>/g, "").trim();
-      // A mention ("@name" linking to a matrix.to user page) reads as the name only.
-      if (MATRIX_LINK.test(decodeEntities(href))) return label || href;
-      return !label || label === href || href.includes(label.replace(/…$/, "")) ? href : `${label} (${href})`;
-    })
-    .replace(/<br\s*\/?>/gi, "\n")
-    .replace(/<li(?:\s[^<>]*)?>/gi, "• ")
-    // A block starts on a new line: marked here, merged with a line break the previous block already ended with.
-    .replace(/<(?:p|div|ul|ol|blockquote|h[1-6])(?:\s[^<>]*)?>/gi, "\u0001")
-    .replace(/<\/(?:p|div|li|ul|ol|blockquote|h[1-6])>/gi, "\n")
-    .replace(/\n\u0001/g, "\n")
-    .replace(/\u0001/g, "\n")
-    .replace(/<\/?[a-z][a-z0-9]*(?:\s[^<>]*)?\/?>/gi, "")
-    .replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]+[0-9]*);/gi, decodeEntity)
-    .replace(/[ \t]+\n/g, "\n")
-    .replace(/\n{3,}/g, "\n\n");
-  return text.trim();
+/** A card's line without its site's name at the end (Facebook's previews say it there): the card says the site under it. */
+export function withoutSite(line: string, host: string): string {
+  const at = line.lastIndexOf(" ") + 1;
+  return line.slice(at).toLowerCase().replace(/^www\./, "") === host ? line.slice(0, at).trim() : line;
 }
 
-function decodeEntity(m: string, e: string): string {
-  const k = e.toLowerCase();
-  if (k in ENTITIES) return ENTITIES[k]!;
-  const code = k.startsWith("#x") ? parseInt(k.slice(2), 16) : k.startsWith("#") ? parseInt(k.slice(1), 10) : NaN;
-  return Number.isInteger(code) && code > 0 && code <= 0x10ffff && !(code >= 0xd800 && code <= 0xdfff) ? String.fromCodePoint(code) : m;
-}
-
-function decodeEntities(s: string): string {
-  return s.replace(/&(#x[0-9a-f]{1,6}|#[0-9]{1,7}|[a-z]+[0-9]*);/gi, decodeEntity);
-}
-
-const POST_NETWORKS: [RegExp, string][] = [
-  [/(^|\.)instagram\.com$/i, "Instagram"],
-  [/(^|\.)facebook\.com$|(^|\.)fb\.watch$/i, "Facebook"],
-  [/(^|\.)tiktok\.com$/i, "TikTok"],
-  [/(^|\.)(x|twitter)\.com$/i, "X"],
-  [/(^|\.)threads\.(net|com)$/i, "Threads"],
-  [/(^|\.)youtube\.com$|(^|\.)youtu\.be$/i, "YouTube"],
-];
-
-/**
- * A shared post in a message body, as Beeper's Instagram bridge sends it:
- * `<strong>{author} {caption…}</strong><p><a href="https://www.instagram.com/p/…">…</a></p>`, or as
- * Beeper's chat list gives the same message, in Markdown: `**{author} {caption…}**\n[…](https://www.instagram.com/p/…)`.
- * Returns null for anything else. All parts are plain text; the url is https only.
- */
-export function parseSharedPost(body: string): { network: string; url: string; author?: string; caption?: string } | null {
-  if (typeof body !== "string" || body.length > 20_000) return null;
-  const html = /^\s*<strong>([\s\S]*?)<\/strong>\s*(?:<p>\s*)?<a\s[^<>]*?href\s*=\s*"(https:\/\/[^"\s<>]+)"[^<>]*>[\s\S]*?<\/a>\s*(?:<\/p>)?\s*$/i.exec(body);
-  const md = html ? null : /^\s*\*\*([\s\S]*?)\*\*\s*\[[^\[\]]*\]\((https:\/\/[^\s()<>]+)\)\s*$/.exec(body);
-  const m = html ?? md;
-  if (!m) return linkAlonePost(body);
-  const url = html ? m[2]!.replace(/&amp;/g, "&") : m[2]!;
-  let host: string;
-  try {
-    host = new URL(url).hostname;
-  } catch {
-    return null;
-  }
-  const network = POST_NETWORKS.find(([re]) => re.test(host))?.[1];
-  if (!network) return null;
-  const head = html ? htmlToPlainText(`<p>${m[1]}</p>`).trim() : m[1]!.trim();
-  const out: { network: string; url: string; author?: string; caption?: string } = { network, url };
-  // Instagram puts the poster's username first.
-  const first = /^([A-Za-z0-9._]{1,30})(?:\s+|$)([\s\S]*)$/.exec(head);
-  if (network === "Instagram" && first) {
-    out.author = first[1]!;
-    if (first[2]!.trim()) out.caption = first[2]!.trim();
-  } else if (head) out.caption = head;
-  return out;
-}
-
-/**
- * A shared Instagram post or reel as hachi-bridged (mautrix-meta) sends it: no poster or caption line, only its link, in
- * Markdown `[…](https://www.instagram.com/reel/…)` or HTML `<p><a href="…">…</a></p>` (the poster picture is the message's
- * attachment). Only a link to a post or reel: any other link alone stays a link.
- */
-function linkAlonePost(body: string): { network: string; url: string } | null {
-  const html = /^\s*(?:<p>\s*)?<a\s[^<>]*?href\s*=\s*"(https:\/\/[^"\s<>]+)"[^<>]*>[^<>]*<\/a>\s*(?:<\/p>)?\s*$/i.exec(body);
-  const md = html ? null : /^\s*\[[^\[\]]*\]\((https:\/\/[^\s()<>]+)\)\s*$/.exec(body);
-  const raw = (html ?? md)?.[1];
-  if (!raw) return null;
-  const url = html ? raw.replace(/&amp;/g, "&") : raw;
-  return instagramMedia(url) ? { network: "Instagram", url } : null;
-}
-
-/** A post or reel on Instagram: its kind and its shortcode. */
-export type InstagramMedia = { kind: "post" | "reel"; code: string };
+/** A post or reel on Instagram: its kind, its shortcode, and which of a post's pictures the link opens (not said: the first). */
+export type InstagramMedia = { kind: "post" | "reel"; code: string; at?: number };
 
 /** The post or reel an Instagram link is (instagram.com/p/…, /reel/…, /reels/…, /tv/…, also under a username), or null. */
 export function instagramMedia(url: string | undefined): InstagramMedia | null {
@@ -151,8 +50,12 @@ export function instagramMedia(url: string | undefined): InstagramMedia | null {
   }
   if (u.protocol !== "https:" || !/^(?:www\.|m\.)?instagram\.com$/i.test(u.hostname)) return null;
   const m = /^\/(?:[A-Za-z0-9._]{1,30}\/)?(p|reels?|tv)\/([A-Za-z0-9_-]{5,40})\/?$/.exec(u.pathname);
-  return m ? { kind: m[1] === "p" ? "post" : "reel", code: m[2]! } : null;
+  const at = /^[1-9]\d?$/.exec(u.searchParams.get("img_index") ?? "");
+  return m ? { kind: m[1] === "p" ? "post" : "reel", code: m[2]!, ...(at ? { at: Number(at[0]) } : {}) } : null;
 }
+
+/** A place someone sent, as its card's link (bridged localmatrix readPlace): a point on a map. */
+export const isPlaceLink = (url: string): boolean => /^https:\/\/maps\.google\.com\/\?q=-?\d/.test(url);
 
 /** An X post's link (x.com, twitter.com, mobile., any query): its ID; null for anything else. */
 export function xPostID(url: string | undefined): string | null {
@@ -232,7 +135,7 @@ export function instagramEmbedURL(m: InstagramMedia): string {
 
 /** Instagram's page of it, without the share's tracking parameters. */
 export function instagramPageURL(m: InstagramMedia): string {
-  return `https://www.instagram.com/${m.kind === "reel" ? "reel" : "p"}/${m.code}/`;
+  return `https://www.instagram.com/${m.kind === "reel" ? "reel" : "p"}/${m.code}/${m.at ? `?img_index=${m.at}` : ""}`;
 }
 
 /**

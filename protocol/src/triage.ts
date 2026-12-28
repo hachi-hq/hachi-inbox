@@ -65,11 +65,11 @@
 //
 // New people (HAC-118 phase 2, chalk 2026-12-03; task #26, 2026-12-16): no gate for Hachi and pups any more. A message
 // from someone the owner never wrote to goes to Hachi or a pup like any other, as a restricted hand-off (restricted-tier.ts);
-// suspicious still wins. An external agent (a Raft or MCP agent: kind agent) cannot be tiered, so a stranger's message whose
-// helper is one is never handed over automatically (reason "stranger", it stays with the owner; Send to… still hands it over).
+// suspicious still wins. An external agent (a Raft or MCP agent: kind agent) gets a stranger's message too, with its own
+// tools (:#322, 2026-12-23; before, it stayed with the owner, reason "stranger").
 // triageRouting.newPeople ("Let new people through") is gone: still accepted from an older app, ignored, never answered.
-// A chat whose newest route says "stranger" (a stranger's message for an external agent, or Outlook mail on dev; never handed
-// over automatically) got an older app's "Auto-delegate?"
+// A chat whose newest route says "stranger" (Outlook mail, never handed over automatically, or a row from before
+// 2026-12-23) got an older app's "Auto-delegate?"
 // ✓ / ✕: approve_triage_person (the person counts as known from now on, not an Override, and this chat goes to the helper
 // Auto-sort picked through Send to…'s path: sendToCheck, SEND_TO_DELAY_MS, delete_triage_approval its Undo) or
 // save_triage_override {chatID, to: you, now: true, keep: true} (Keep with me: the chat's own hand-off, if any, is left alone;
@@ -91,8 +91,7 @@ export const triageLabel = enumOf(TRIAGE_LABELS);
 
 /**
  * Why a chat was (or was not) handed to an agent:
- * stranger (not a known sender, and its helper an external agent: Hachi and pups get a stranger's message as a restricted
- * hand-off, task #26; or Outlook mail on dev), suspicious (the message tries to instruct an agent), no_agent (no
+ * stranger (Outlook mail; until 2026-12-23 also a sender who is not known whose helper is an external agent::#322), suspicious (the message tries to instruct an agent), no_agent (no
  * agent for work, or it is no longer allowed), off (dynamic delegation is off), error (the
  * classifier or the delegation failed), delegated (sent to the work agent, or it already has a
  * request), too_long (more text than the classifier reads, so it could not all be checked for
@@ -350,8 +349,6 @@ export const MAX_TRIAGE_DRAFT_PREVIEW = 5;
 export const TRIAGE_CATEGORY_TIMEOUT_MS = 60_000;
 /** A Work message is in a category from this answer on (the highest such; the first of a tie). */
 export const TRIAGE_CATEGORY_THRESHOLD = 0.7;
-/** The only parent a category has (for now): Work. */
-export const TRIAGE_CATEGORY_PARENTS = ["task_work"] as const;
 
 /** One message, by id (the owner's pick: a chat and one of its messages). */
 export const triageMessageRef = object({ chatID, messageID });
@@ -531,8 +528,7 @@ export const triageRouting = object({
   noise: triageSensitivity,
   /**
    * Gone (task #26, 2026-12-16): was "Let new people through". Kept optional only so an older app's set_triage_routing that
-   * sends it still parses; the cloud ignores it and never answers it (a stranger's message goes to Hachi or a pup restricted,
-   * and never to an external agent).
+   * sends it still parses; the cloud ignores it and never answers it (a stranger's message goes to its helper).
    */
   newPeople: optional(boolean()),
 });

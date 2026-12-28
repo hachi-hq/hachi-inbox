@@ -8,6 +8,7 @@
 // (VOICE_CACHE_MS) and never stored. Gmail is not read for them (its rate limits), so an email gets the how alone.
 import { array, object, string } from "./schema.ts";
 import type { ChatSummary, MessageItem } from "./model.ts";
+import { isMailNetwork } from "./mail.ts";
 
 /** Examples a request carries at most. */
 export const VOICE_EXAMPLES = 6;
@@ -51,7 +52,6 @@ function cut(s: string, max: number): string {
   return s.length <= max ? s : `${s.slice(0, max - 1).trimEnd()}…`;
 }
 
-const isEmail = (network: string | null | undefined) => (network ?? "").toLowerCase() === "gmail";
 /** Apps where people write for work: a reply there takes examples from the same app only, never the owner's texts elsewhere (2026-11-27: not every message should read like a text). */
 const WORK_APPS = new Set(["linkedin", "slack", "teams", "microsoft teams"]);
 const isWork = (network: string | null | undefined) => WORK_APPS.has((network ?? "").toLowerCase());
@@ -72,12 +72,12 @@ function ownText(m: MessageItem | null | undefined): string | null {
  * (its lines are in conversation).
  */
 export function voiceExamples(chats: readonly ChatSummary[], o: { chatID: string; network: string | null }): string[] {
-  const email = isEmail(o.network);
+  const email = isMailNetwork(o.network);
   const same: string[] = [];
   const other: string[] = [];
   const seen = new Set<string>();
   for (const c of chats) {
-    if (c.id === o.chatID || isEmail(c.network) !== email) continue;
+    if (c.id === o.chatID || isMailNetwork(c.network) !== email) continue;
     const t = ownText(c.preview);
     if (!t || seen.has(t.toLowerCase())) continue;
     seen.add(t.toLowerCase());

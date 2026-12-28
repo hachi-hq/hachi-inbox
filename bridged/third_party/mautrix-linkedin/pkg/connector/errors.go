@@ -62,6 +62,11 @@ func wrapLinkedInError(err error) error {
 	statusCode := responseStatusCode(err)
 	var urlErr *url.Error
 	switch {
+	case errors.Is(err, linkedingo.ErrMaybeSent): // Hachi patch: whatever the last try says
+		return bridgev2.WrapErrorInStatus(err).
+			WithMessage("LinkedIn may have got the message").
+			WithIsCertain(false).
+			WithSendNotice(true)
 	case errors.Is(err, linkedingo.ErrClientIsNil), errors.Is(err, linkedingo.ErrTokenInvalidated),
 		statusCode == http.StatusUnauthorized:
 		return bridgev2.WrapErrorInStatus(err).

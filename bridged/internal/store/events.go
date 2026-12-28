@@ -28,6 +28,8 @@ type Event struct {
 	Hidden     bool
 	IsSender   bool
 	MentionsMe bool
+	// ByDate: one that came now with an old date goes where its date belongs, not to the new end (not kept: insertEventTx).
+	ByDate bool
 
 	// Only for messages sent through the API: PENDING, SUCCESS, FAIL_RETRIABLE, FAIL_PERMANENT.
 	SendStatus  string
@@ -35,6 +37,13 @@ type Event struct {
 	SendMessage string
 	SendMS      int64
 }
+
+// lateMS is how much older than the chat's newest a ByDate message is to count as late. Less, and the order they came in
+// stands: the owner's own are stamped by a clock of theirs, which may be some minutes off.
+const lateMS = 10 * 60_000
+
+// Notice is the Type of a line of the chat itself (a call, a timer turned on): nobody's message.
+const Notice = "NOTICE"
 
 var eventColNames = []string{"rowid", "event_id", "room_id", "sender", "sort_key", "ts_ms", "type", "text", "content", "reply_to", "net_msg_id", "net_part_id",
 	"edited_ms", "deleted", "hidden", "is_sender", "mentions_me", "send_status", "send_reason", "send_message", "send_ms"}
@@ -74,6 +83,10 @@ type execQuerier interface {
 // skew, so a reply in the same second as our own send must still sort after it, and so count as
 // unread past the read marker our send moved.
 //
+// A live message always moves the chat's last activity forward, by a millisecond at least: that alone is what makes it
+// newer than any read mark, whatever the clocks of the network, its sender and the page say. A line of the chat itself
+// (NOTICE) moves it only in a chat with nothing else, and is never unread.
+//
 // A backfill batch reports only the chat change, not every message: a first WhatsApp sync writes
 // hundreds of thousands of old messages, and a client re-reads a chat whose lastActivity or unread
 // count moved anyway.
@@ -97,7 +110,7 @@ func (s *Store) InsertEvents(ctx context.Context, evts []*Event, markReadUpTo, b
 		}
 		if ok {
 			inserted = append(inserted, e.ID)
-			if (markReadUpTo || e.IsSender) && e.SortKey > maxSort[e.RoomID] {
+			if (markReadUpTo || e.IsSender && e.Type != Notice) && e.SortKey > maxSort[e.RoomID] {
 				maxSort[e.RoomID] = e.SortKey
 			}
 		}
@@ -123,11 +136,65 @@ func (s *Store) InsertEvents(ctx context.Context, evts []*Event, markReadUpTo, b
 	}
 	for _, room := range order {
 		if !backfill {
-			s.emit(Change{Kind: MessageUpserted, ChatID: room, MessageIDs: byRoom[room]})
+			s.emit(Change{Kind: MessageUpserted, ChatID: room, MessageIDs: s.withParts(ctx, room, evts, byRoom[room])})
 		}
 		s.emit(Change{Kind: ChatUpserted, ChatID: room})
 	}
 	return inserted, nil
+}
+
+// withParts adds the parts that came before to the new ones of the same network message: they are a group now (Groups).
+func (s *Store) withParts(ctx context.Context, roomID string, evts []*Event, ids []string) []string {
+	for _, e := range evts {
+		if e.RoomID != roomID || e.NetMsgID == "" {
+			continue
+		}
+		rows, err := s.db.QueryContext(ctx, `SELECT event_id FROM events WHERE room_id = ? AND net_msg_id = ? AND hidden = 0`, roomID, e.NetMsgID)
+		if err != nil {
+			continue
+		}
+		for rows.Next() {
+			var id string
+			if rows.Scan(&id) == nil && !contains(ids, id) {
+				ids = append(ids, id)
+			}
+		}
+		_ = rows.Close()
+	}
+	return ids
+}
+
+// Groups says which network messages of evts, all of one room, have more than one part to show.
+func (s *Store) Groups(ctx context.Context, roomID string, evts []*Event) (map[string]bool, error) {
+	args := []any{roomID}
+	for _, e := range evts {
+		if e.NetMsgID != "" {
+			args = append(args, e.NetMsgID)
+		}
+	}
+	return s.which(ctx, `SELECT net_msg_id FROM events WHERE room_id = ? AND hidden = 0 AND deleted = 0
+		AND net_msg_id IN (`+placeholders(len(args)-1)+`) GROUP BY net_msg_id HAVING COUNT(*) > 1`, args, len(args) > 1)
+}
+
+// which is a query's one column as a set; nothing is asked when ask is false.
+func (s *Store) which(ctx context.Context, query string, args []any, ask bool) (map[string]bool, error) {
+	if !ask {
+		return nil, nil
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := map[string]bool{}
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
 }
 
 // InsertEvent adds one live event (see InsertEvents). Reports whether it was new.
@@ -149,9 +216,18 @@ func (s *Store) insertEventTx(ctx context.Context, tx execQuerier, e *Event, bac
 	} else if exists == 0 {
 		return false, nil
 	}
+	if !backfill {
+		e.TSMS = min(e.TSMS, s.nowMS()) // a message that came now is not from later, whatever its sender's clock says
+	}
 	base := ids.SortKey(e.TSMS, 0)
 	var top sql.NullInt64
 	var err error
+	if e.ByDate && !backfill {
+		if err = tx.QueryRowContext(ctx, `SELECT MAX(sort_key) FROM events WHERE room_id = ?`, e.RoomID).Scan(&top); err != nil {
+			return false, err
+		}
+		backfill = top.Valid && ids.SortKeyTS(top.Int64)-e.TSMS > lateMS
+	}
 	if backfill {
 		err = tx.QueryRowContext(ctx, `SELECT MAX(sort_key) FROM events WHERE room_id = ? AND sort_key >= ? AND sort_key < ?`,
 			e.RoomID, base, base+(1<<ids.CounterBits)).Scan(&top)
@@ -183,7 +259,13 @@ func (s *Store) insertEventTx(ctx context.Context, tx execQuerier, e *Event, bac
 		}
 	}
 	if !e.Hidden {
-		if _, err = tx.ExecContext(ctx, `UPDATE rooms SET last_activity_ms = max(last_activity_ms, ?) WHERE room_id = ?`, e.TSMS, e.RoomID); err != nil {
+		activity := `UPDATE rooms SET last_activity_ms = max(last_activity_ms + 1, ?) WHERE room_id = ?`
+		if e.Type == Notice {
+			activity = `UPDATE rooms SET last_activity_ms = ? WHERE room_id = ? AND last_activity_ms = 0`
+		} else if backfill {
+			activity = `UPDATE rooms SET last_activity_ms = max(last_activity_ms, ?) WHERE room_id = ?`
+		}
+		if _, err = tx.ExecContext(ctx, activity, e.TSMS, e.RoomID); err != nil {
 			return false, err
 		}
 	}
@@ -219,6 +301,19 @@ func (s *Store) EventByNetID(ctx context.Context, roomID, netMsgID string) (*Eve
 func (s *Store) SetNetID(ctx context.Context, eventID, netMsgID, netPartID string) error {
 	_, err := s.db.ExecContext(ctx, `UPDATE events SET net_msg_id = ?, net_part_id = ? WHERE event_id = ?`, netMsgID, netPartID, eventID)
 	return err
+}
+
+// DropReply takes the quote off a message that went without it.
+func (s *Store) DropReply(ctx context.Context, eventID string) error {
+	e, err := s.GetEvent(ctx, eventID)
+	if err != nil {
+		return err
+	}
+	if _, err = s.db.ExecContext(ctx, `UPDATE events SET reply_to = '', content = json_remove(content, '$."m.relates_to"') WHERE event_id = ?`, eventID); err != nil {
+		return err
+	}
+	s.emit(Change{Kind: MessageUpserted, ChatID: e.RoomID, MessageIDs: []string{eventID}})
+	return nil
 }
 
 // EditEvent replaces an event's text and content (a network edit, at editedMS; 0 keeps the edited

@@ -62,6 +62,26 @@ func (m *MetaClient) handlePendingPoll(msg *table.WrappedMessage) bool {
 	return true
 }
 
+// refusedTask is what the answer to a task says when Facebook refused it. (Hachi patch: reactions ask it too.)
+func refusedTask(resp *table.LSTable) error {
+	switch {
+	case resp == nil, len(resp.LSReplaceOptimisticReaction) > 0: // the second: the reaction is there
+		return nil
+	case len(resp.LSHandleFailedTask) > 0:
+		return fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSHandleFailedTask[0].Message)
+	case len(resp.LSMarkOptimisticMessageFailed) > 0:
+		return fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSMarkOptimisticMessageFailed[0].Message)
+	case len(resp.LSIssueNewError) > 0:
+		return fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSIssueNewError[0].ErrorMessage)
+	}
+	for _, completion := range resp.LSMailboxTaskCompletionApiOnTaskCompletion {
+		if !completion.Success {
+			return ErrServerRejectedMessage
+		}
+	}
+	return nil
+}
+
 func (m *MetaClient) sendPollTask(ctx context.Context, pending *pendingPollSend, task socket.Task) (*table.WrappedMessage, error) {
 	if err := m.Client.WaitUntilCanSendMessages(ctx, 15*time.Second); err != nil {
 		return nil, wrapMetaError(err)
@@ -77,22 +97,8 @@ func (m *MetaClient) sendPollTask(ctx context.Context, pending *pendingPollSend,
 		return result, nil
 	default:
 	}
-	if err == nil && resp != nil {
-		switch {
-		case len(resp.LSHandleFailedTask) > 0:
-			err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSHandleFailedTask[0].Message)
-		case len(resp.LSMarkOptimisticMessageFailed) > 0:
-			err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSMarkOptimisticMessageFailed[0].Message)
-		case len(resp.LSIssueNewError) > 0:
-			err = fmt.Errorf("%w: %s", ErrServerRejectedMessage, resp.LSIssueNewError[0].ErrorMessage)
-		default:
-			for _, completion := range resp.LSMailboxTaskCompletionApiOnTaskCompletion {
-				if !completion.Success {
-					err = ErrServerRejectedMessage
-					break
-				}
-			}
-		}
+	if err == nil {
+		err = refusedTask(resp)
 	}
 	if err == nil {
 		select {

@@ -17,11 +17,9 @@
 package igconv
 
 import (
-	"cmp"
 	"context"
 	"encoding/json"
 	"fmt"
-	"html"
 	"net/url"
 	"path"
 	"regexp"
@@ -29,14 +27,12 @@ import (
 	"strings"
 
 	"github.com/rs/zerolog"
-	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
-	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
-	"maunium.net/go/mautrix/format"
 
+	"github.com/hachi-hq/hachi-inbox/bridged/msgpart"
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/responses"
@@ -44,128 +40,6 @@ import (
 	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 )
-
-func (mc *MessageConverter) wrapXMAPreviewImage(ctx context.Context, xma *slidetypes.XMAContent) *bridgev2.ConvertedMessagePart {
-	part := cmp.Or(xma.PreviewImage, xma.XMAPreviewImage)
-	if part == nil || part.URL == "" {
-		return nil
-	}
-	return mc.wrapMedia(ctx, "xma preview image", 0, mediadl.ReuploadParams{
-		AttachmentType: table.AttachmentTypeImage,
-		URL:            part.URL,
-		PreviewWidth:   part.Width,
-		PreviewHeight:  part.Height,
-	})
-}
-
-func (mc *MessageConverter) wrapXMACaption(ctx context.Context, xma *slidetypes.XMAContent) *event.MessageEventContent {
-	var captionHTML string
-	if xma.EyebrowText != "" {
-		captionHTML += fmt.Sprintf("<blockquote>%s</blockquote>", html.EscapeString(xma.EyebrowText))
-	}
-	if xma.TitleText != "" {
-		title := xma.TitleText
-		if titleRunes := []rune(title); len(titleRunes) > 110 {
-			title = string(titleRunes[:100]) + "…"
-		}
-		captionHTML += fmt.Sprintf("<strong>%s</strong>", html.EscapeString(title))
-	}
-	if xma.SubtitleText != "" {
-		captionHTML += fmt.Sprintf("<br>%s", html.EscapeString(xma.SubtitleText))
-	}
-	if xma.CaptionBodyText != "" {
-		captionHTML += fmt.Sprintf("<p>%s</p>", event.TextToHTML(xma.CaptionBodyText))
-	}
-
-	targetURL, err := url.Parse(xma.TargetURL)
-	if err == nil {
-		targetURL = unwrapLinkShim(targetURL)
-	}
-	if err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Str("url", xma.TargetURL).Msg("Failed to parse XMA target URL")
-	} else if targetURL.String() != "" {
-		fullTargetURL := targetURL.String()
-		targetURL.RawQuery = ""
-		captionHTML += fmt.Sprintf(`<p><a href="%s">%s</a></p>`, html.EscapeString(fullTargetURL), html.EscapeString(targetURL.String()))
-	}
-	if captionHTML == "" {
-		return nil
-	}
-	captionHTML += xmaCTAButtonsHTML(xma.CTAButtons)
-	return ptr.Ptr(format.HTMLToContent(captionHTML))
-}
-
-func unwrapLinkShim(u *url.URL) *url.URL {
-	if u.Host == "l.facebook.com" {
-		if realURL, err := url.Parse(u.Query().Get("u")); err == nil && realURL.String() != "" {
-			return realURL
-		}
-	}
-	return u
-}
-
-func xmaCTAButtonsHTML(ctas []*slidetypes.CTAButton) string {
-	var links, buttons []string
-	for _, cta := range ctas {
-		if cta == nil || cta.Title == "" {
-			continue
-		}
-		actionURL, err := url.Parse(cta.ActionURL)
-		if err == nil {
-			actionURL = unwrapLinkShim(actionURL)
-		}
-		if err == nil && (actionURL.Scheme == "https" || actionURL.Scheme == "http") {
-			links = append(links, fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(actionURL.String()), html.EscapeString(cta.Title)))
-		} else {
-			buttons = append(buttons, html.EscapeString(cta.Title))
-		}
-	}
-	var out string
-	if len(links) > 0 {
-		out += fmt.Sprintf("<p>%s</p>", strings.Join(links, " - "))
-	}
-	if len(buttons) > 0 {
-		out += fmt.Sprintf("<p>%s<br>Use the Instagram app to click buttons</p>", strings.Join(buttons, " - "))
-	}
-	return out
-}
-
-func xmaLooksLikeWhatsAppButton(xma *slidetypes.XMAContent) bool {
-	return xma != nil && len(xma.CTAButtons) == 1 && strings.HasPrefix(xma.CTAButtons[0].ActionURL, "https://api.whatsapp.com/send")
-}
-
-func (mc *MessageConverter) wrapXMA(ctx context.Context, xma *slidetypes.XMAContent) *bridgev2.ConvertedMessagePart {
-	if xma == nil {
-		return nil
-	}
-	previewPart := mc.wrapXMAPreviewImage(ctx, xma)
-	captionPart := mc.wrapXMACaption(ctx, xma)
-	if previewPart != nil && captionPart == nil {
-		if buttonsHTML := xmaCTAButtonsHTML(xma.CTAButtons); buttonsHTML != "" {
-			captionPart = ptr.Ptr(format.HTMLToContent(buttonsHTML))
-		}
-	}
-	if previewPart == nil {
-		if captionPart == nil {
-			return nil
-		}
-		part := &bridgev2.ConvertedMessagePart{
-			Type:    event.EventMessage,
-			Content: captionPart,
-		}
-		if xma.TitleText != "" {
-			part.Extra = map[string]any{"com.beeper.meta.full_post_title": xma.TitleText}
-		}
-		return part
-	} else if captionPart != nil {
-		previewPart.Content.EnsureHasHTML()
-		previewPart.Content.Body = captionPart.Body
-		previewPart.Content.Format = captionPart.Format
-		previewPart.Content.FormattedBody = captionPart.FormattedBody
-	}
-	ctx = context.WithValue(ctx, mediadl.ContextKeyPartID, networkid.PartID(""))
-	return mc.fetchXMA(ctx, xma, previewPart)
-}
 
 func isNumeric(str string) bool {
 	for i := 0; i < len(str); i++ {
@@ -180,6 +54,7 @@ type UnresolvedMediaContent struct {
 	Kind      string                     `json:"kind"`
 	Base      *event.MessageEventContent `json:"fi.mau.instagram.base_part,omitempty"`
 	FullTitle string                     `json:"fi.mau.instagram.full_title,omitempty"`
+	Said      msgpart.Content            `json:"im.hachi.content,omitzero"`
 }
 
 func filterUnresolvedMediaContent(content *event.MessageEventContent) *event.MessageEventContent {
@@ -193,7 +68,26 @@ func filterUnresolvedMediaContent(content *event.MessageEventContent) *event.Mes
 		URL:           content.URL,
 		Info:          content.Info,
 		File:          content.File,
+
+		BeeperLinkPreviews: content.BeeperLinkPreviews,
+		// Hachi patch: without its file's name the words look like one.
+		FileName: content.FileName,
+		Mentions: content.Mentions,
 	}
+}
+
+// Hachi patch: what Instagram answers when a story is not there any more. A failed request says nothing about it.
+const (
+	storyEmpty   = "empty response"
+	storyMissing = "item not found in response"
+)
+
+// storyGone is what the picture of a story says after this answer. An answer or a reaction to a story stays what it is.
+func storyGone(status string, said msgpart.Content) msgpart.Content {
+	if (status == storyEmpty || status == storyMissing) && (said.Kind == msgpart.Story || said.Kind == msgpart.StoryMention) {
+		said.Kind = msgpart.StoryExpired
+	}
+	return said
 }
 
 func (mc *MessageConverter) fetchXMA(ctx context.Context, xma *slidetypes.XMAContent, basePart *bridgev2.ConvertedMessagePart) *bridgev2.ConvertedMessagePart {
@@ -225,6 +119,7 @@ func (mc *MessageConverter) fetchXMA(ctx context.Context, xma *slidetypes.XMACon
 			Kind:      "permanent",
 			Base:      filterUnresolvedMediaContent(basePart.Content),
 			FullTitle: xma.TitleText,
+			Said:      msgpart.From(basePart.Extra),
 		}
 		basePart.DBMetadata.(*metaid.MessageMetadata).XMAFetchMeta = &metaid.XMAFetchMeta{
 			TargetURL: xma.TargetURL,
@@ -248,11 +143,15 @@ func (mc *MessageConverter) fetchXMA(ctx context.Context, xma *slidetypes.XMACon
 			Int64("target_id", targetID).
 			Msg("Failed to fetch XMA item")
 		basePart.Extra["fi.mau.instagram.xma_fetch_status"] = fetchStatus
+		if isStory {
+			msgpart.Say(basePart, storyGone(fetchStatus, msgpart.From(basePart.Extra)))
+		}
 		return basePart
 	}
 	if xma.TitleText != "" {
 		resultPart.Extra["com.beeper.meta.full_post_title"] = xma.TitleText
 	}
+	msgpart.Say(resultPart, msgpart.From(basePart.Extra))
 	return resultPart
 }
 
@@ -292,7 +191,13 @@ func (mc *MessageConverter) FetchUnresolvedXMA(
 	baseDMM := msgMeta.DirectMediaMeta
 	var resultPart *bridgev2.ConvertedMessagePart
 	if msgMeta.XMAFetchMeta.IsStory {
-		resultPart, _, err = mc.fetchXMAStory(ctx, targetURL, baseContent, baseDMM)
+		var status string
+		resultPart, status, err = mc.fetchXMAStory(ctx, targetURL, baseContent, baseDMM)
+		if gone := storyGone(status, unresolvedMediaContent.Said); err != nil && gone.Kind == msgpart.StoryExpired {
+			// Hachi patch: its picture stays, and it is not asked for again.
+			resultPart, err = &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: baseContent, Extra: map[string]any{"external_url": msgMeta.XMAFetchMeta.TargetURL}}, nil
+			unresolvedMediaContent.Said, msgMeta.XMAFetched = gone, true
+		}
 	} else {
 		resultPart, _, err = mc.fetchXMAMedia(ctx, targetURL, msgMeta.XMAFetchMeta.TargetID, baseContent, baseDMM)
 	}
@@ -303,6 +208,7 @@ func (mc *MessageConverter) FetchUnresolvedXMA(
 	if unresolvedMediaContent.FullTitle != "" {
 		resultPart.Extra["com.beeper.meta.full_post_title"] = unresolvedMediaContent.FullTitle
 	}
+	msgpart.Say(resultPart, unresolvedMediaContent.Said)
 	editPart := resultPart.ToEditPart(msg)
 	if editPart.TopLevelExtra == nil {
 		editPart.TopLevelExtra = make(map[string]any)
@@ -320,13 +226,16 @@ func (mc *MessageConverter) fetchXMAStory(
 	cli := ctx.Value(mediadl.ContextKeyIGClient).(*instameow.Client)
 	mediaID := path.Base(targetURL.Path)
 	reelID := targetURL.Query().Get("reel_id")
+	if reelID == "" { // Hachi patch: a question about no story is answered with none, and the story would read as gone
+		return nil, "no reel id", fmt.Errorf("story address without a reel id")
+	}
 	resp, err := cli.FetchReel(ctx, []string{reelID}, mediaID)
 	if err != nil {
 		return nil, "fetch fail", err
 	}
 	reel, ok := resp.Reels[reelID]
 	if !ok {
-		return nil, "empty response", fmt.Errorf("got empty XMA story response")
+		return nil, storyEmpty, fmt.Errorf("got empty XMA story response")
 	}
 	var targetItem *responses.ReelItem
 	for _, item := range reel.Items {
@@ -336,7 +245,7 @@ func (mc *MessageConverter) fetchXMAStory(
 		}
 	}
 	if targetItem == nil {
-		return nil, "item not found in response", fmt.Errorf("no matching reel item found in XMA response")
+		return nil, storyMissing, fmt.Errorf("no matching reel item found in XMA response")
 	}
 	return mc.wrapXMAItem(ctx, &targetItem.Items, targetURL.String(), baseContent, baseDirectMediaMeta, &mediadl.MediaRefreshMeta{
 		StoryMediaID: mediaID,
@@ -425,6 +334,8 @@ func (mc *MessageConverter) wrapXMAItem(
 	part.Extra["external_url"] = externalURL
 	part.Content.Body = baseContent.Body
 	part.Content.FormattedBody = baseContent.FormattedBody
+	part.Content.BeeperLinkPreviews = baseContent.BeeperLinkPreviews
+	part.Content.Mentions = baseContent.Mentions
 	if part.Content.FormattedBody != "" {
 		part.Content.Format = event.FormatHTML
 	}

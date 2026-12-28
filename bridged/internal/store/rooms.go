@@ -28,13 +28,18 @@ type Room struct {
 	// MessageRequest: someone else started the chat and the owner has not accepted it on the network yet (a network
 	// that says so: localmatrix.Matrix.MessageRequests). Replying accepts it.
 	MessageRequest bool
+	// Kind: "channel" (one writes, the others read), "self" (the owner's chat with themselves, where only the network
+	// can tell), "" any other. MemberCount is the network's own count; 0: it says none.
+	Kind        string
+	MemberCount int
+	// ParentID is the portal of the space it is in (a WhatsApp community): Space.
+	ParentID string
 
 	Archived     bool
 	MarkedUnread bool
 	LowPriority  bool
 	Pinned       bool
 	MutedUntilMS int64
-	Draft        string
 	LastReadSort int64
 
 	// Filled by ListRooms and GetRoom.
@@ -42,15 +47,15 @@ type Room struct {
 	UnreadMentions int
 }
 
-// unreadEvents: a room's messages that are unread, as `events e` after the room's read marker. The last three terms are
+// unreadEvents: a room's messages that are unread, as `events e` after the room's read marker. The last four terms are
 // the WHERE of the index events_unread (store.go), term for term: that is what lets SQLite count them from the index
 // alone. With unreadMentions added they are that of events_unread_mentions. Change them together.
-const unreadEvents = `e.room_id = r.room_id AND e.sort_key > i.last_read_sort AND e.is_sender = 0 AND e.hidden = 0 AND e.deleted = 0`
+const unreadEvents = `e.room_id = r.room_id AND e.sort_key > i.last_read_sort AND e.is_sender = 0 AND e.hidden = 0 AND e.deleted = 0 AND e.type <> '` + Notice + `'`
 const unreadMentions = ` AND e.mentions_me = 1`
 
 const roomCols = `r.room_id, r.bridge_id, r.portal_id, r.receiver, r.name, r.topic, r.avatar, r.is_dm, r.other_user,
-	r.is_space, r.read_only, r.power_levels, r.created_ms, r.last_activity_ms, r.message_request,
-	i.archived, i.marked_unread, i.low_priority, i.pinned, i.muted_until_ms, i.draft, i.last_read_sort,
+	r.is_space, r.read_only, r.power_levels, r.created_ms, r.last_activity_ms, r.message_request, r.kind, r.member_count, r.parent_id,
+	i.archived, i.marked_unread, i.low_priority, i.pinned, i.muted_until_ms, i.last_read_sort,
 	(SELECT COUNT(*) FROM events e WHERE ` + unreadEvents + `),
 	(SELECT COUNT(*) FROM events e WHERE ` + unreadEvents + unreadMentions + `)`
 
@@ -64,8 +69,8 @@ type scanner interface{ Scan(dest ...any) error }
 func scanRoom(sc scanner) (*Room, error) {
 	var r Room
 	err := sc.Scan(&r.ID, &r.BridgeID, &r.PortalID, &r.Receiver, &r.Name, &r.Topic, &r.Avatar, &r.IsDM, &r.OtherUser,
-		&r.IsSpace, &r.ReadOnly, &r.PowerLevels, &r.CreatedMS, &r.LastActivityMS, &r.MessageRequest,
-		&r.Archived, &r.MarkedUnread, &r.LowPriority, &r.Pinned, &r.MutedUntilMS, &r.Draft, &r.LastReadSort,
+		&r.IsSpace, &r.ReadOnly, &r.PowerLevels, &r.CreatedMS, &r.LastActivityMS, &r.MessageRequest, &r.Kind, &r.MemberCount, &r.ParentID,
+		&r.Archived, &r.MarkedUnread, &r.LowPriority, &r.Pinned, &r.MutedUntilMS, &r.LastReadSort,
 		&r.Unread, &r.UnreadMentions)
 	if err != nil {
 		return nil, err
@@ -100,7 +105,7 @@ func (s *Store) CreateRoom(ctx context.Context, r Room) (bool, error) {
 		}
 		return false, err
 	}
-	if _, err = s.db.ExecContext(ctx, `INSERT INTO inbox_state (room_id) VALUES (?) ON CONFLICT DO NOTHING`, r.ID); err != nil {
+	if _, err = s.db.ExecContext(ctx, `INSERT INTO inbox_state (room_id, net_archived, net_pinned, net_muted_until_ms) VALUES (?, 0, 0, 0) ON CONFLICT DO NOTHING`, r.ID); err != nil {
 		return true, err
 	}
 	s.reindexRoomLocked(ctx, r.ID)
@@ -111,9 +116,10 @@ func (s *Store) CreateRoom(ctx context.Context, r Room) (bool, error) {
 }
 
 // roomFields are the columns SetRoomField may change.
-var roomFields = map[string]bool{"name": true, "topic": true, "avatar": true, "is_dm": true, "other_user": true, "is_space": true, "read_only": true, "power_levels": true, "portal_id": true, "receiver": true, "message_request": true}
+var roomFields = map[string]bool{"name": true, "topic": true, "avatar": true, "is_dm": true, "other_user": true, "is_space": true, "read_only": true, "power_levels": true, "portal_id": true, "receiver": true, "message_request": true, "kind": true, "member_count": true, "parent_id": true}
 
-// SetRoomField changes one room column. Unknown rooms are ignored (nil error).
+// SetRoomField changes one room column. Unknown rooms are ignored (nil error). A room that turns out to be a space is
+// no chat: clients that have it are told it is gone.
 func (s *Store) SetRoomField(ctx context.Context, roomID, field string, value any) error {
 	if !roomFields[field] {
 		return fmt.Errorf("unknown room field %q", field)
@@ -133,7 +139,9 @@ func (s *Store) SetRoomField(ctx context.Context, roomID, field string, value an
 	if field == "name" {
 		s.reindexRoomLocked(ctx, roomID)
 	}
-	if field != "power_levels" {
+	if field == "is_space" && value == 1 {
+		s.emit(Change{Kind: ChatDeleted, ChatID: roomID, Immediate: true})
+	} else if field != "power_levels" {
 		s.emit(Change{Kind: ChatUpserted, ChatID: roomID})
 	}
 	return nil
@@ -159,6 +167,15 @@ func (s *Store) GetRoom(ctx context.Context, roomID string) (*Room, error) {
 		return nil, ErrNotFound
 	}
 	return r, err
+}
+
+// Space is the ID and the name of the space that is a portal of one bridge login ("": it is not here).
+func (s *Store) Space(ctx context.Context, bridgeID, receiver, portalID string) (roomID, name string, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT room_id, name FROM rooms WHERE is_space = 1 AND bridge_id = ? AND receiver = ? AND portal_id = ?`, bridgeID, receiver, portalID).Scan(&roomID, &name)
+	if errors.Is(err, sql.ErrNoRows) {
+		err = nil
+	}
+	return roomID, name, err
 }
 
 // RoomsOf lists the room IDs of one bridge login.
@@ -385,30 +402,27 @@ func (s *Store) SetInbox(ctx context.Context, roomID, field string, value any, i
 	return nil
 }
 
-// ErrDraftExists is SetDraft refusing to overwrite a non-empty draft.
-var ErrDraftExists = errors.New("chat already has a draft")
-
-// SetDraft writes the chat's draft. A non-empty draft is refused while another non-empty one exists.
-func (s *Store) SetDraft(ctx context.Context, roomID, text string) error {
+// SetInboxFromNetwork is what the network says of archived, pinned or muted_until_ms. bridgev2 passes it on at every
+// sync, so only a word that differs from the network's last one (net_<field>) changes the chat: until then the owner's
+// own choice here stands. NULL: a room from before the last word was kept, whose first word is only noted.
+func (s *Store) SetInboxFromNetwork(ctx context.Context, roomID, field string, value any) error {
+	if field != "archived" && field != "pinned" && field != "muted_until_ms" {
+		return fmt.Errorf("unknown network field %q", field)
+	}
+	if b, ok := value.(bool); ok {
+		value = boolInt(b)
+	}
+	net := "net_" + field
 	s.writeMu.Lock()
-	defer s.writeMu.Unlock()
-	var cur string
-	if err := s.db.QueryRowContext(ctx, `SELECT draft FROM inbox_state WHERE room_id = ?`, roomID).Scan(&cur); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
-		}
+	res, err := s.db.ExecContext(ctx, "UPDATE inbox_state SET "+field+" = CASE WHEN "+net+" IS NULL THEN "+field+" ELSE ? END, "+net+" = ? WHERE room_id = ? AND "+net+" IS NOT ?",
+		value, value, roomID, value)
+	s.writeMu.Unlock()
+	if err != nil {
 		return err
 	}
-	if text != "" && cur != "" {
-		return ErrDraftExists
+	if n, _ := res.RowsAffected(); n > 0 {
+		s.emit(Change{Kind: ChatUpserted, ChatID: roomID})
 	}
-	if cur == text {
-		return nil
-	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE inbox_state SET draft = ? WHERE room_id = ?`, text, roomID); err != nil {
-		return err
-	}
-	s.emit(Change{Kind: ChatUpserted, ChatID: roomID})
 	return nil
 }
 
@@ -434,7 +448,7 @@ func (s *Store) KeepNewestUnread(ctx context.Context, roomID string, n int) erro
 		n = 0
 	}
 	var key int64
-	err := s.db.QueryRowContext(ctx, `SELECT sort_key FROM events WHERE room_id = ? AND is_sender = 0 AND hidden = 0 AND deleted = 0
+	err := s.db.QueryRowContext(ctx, `SELECT sort_key FROM events WHERE room_id = ? AND is_sender = 0 AND hidden = 0 AND deleted = 0 AND type <> '`+Notice+`'
 		ORDER BY sort_key DESC LIMIT 1 OFFSET ?`, roomID, n).Scan(&key)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil

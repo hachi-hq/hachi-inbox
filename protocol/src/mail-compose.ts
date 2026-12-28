@@ -89,6 +89,13 @@ export const mailDraftView = object({
 export type MailDraftView = Infer<typeof mailDraftView>;
 
 /**
+ * Task #356 review: what a send of a draft that is no longer in Gmail is refused with (NOT_FOUND). Task #615: the page knows
+ * that case by this very sentence, as NOT_FOUND is also what a file no longer on the computer gets, or an email that is not in
+ * the thread any more. Computers of before say it word for word, so it is never reworded.
+ */
+export const DRAFT_GONE_MESSAGE = "This draft is no longer in Gmail (it was sent or deleted there), so nothing was sent. Look in Sent before sending it again.";
+
+/**
  * Where an agent's mirrored draft stands in Gmail (draft_store_get with mail): still in Drafts (kept), gone with an email
  * the owner sent in that thread after it was made (sent: the owner sent it from Gmail), or gone without one (gone: the
  * owner deleted it in Gmail; the request stays in Hachi).

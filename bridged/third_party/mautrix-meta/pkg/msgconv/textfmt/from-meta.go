@@ -32,15 +32,19 @@ import (
 
 type GetBasicUserInfoFunc func(ctx context.Context, user networkid.UserID) (id.UserID, string, error)
 
-func MetaToMatrixText(
-	ctx context.Context,
-	text string,
-	mentions []socket.Mention,
-	getBasicUserInfo GetBasicUserInfoFunc,
-) (content *event.MessageEventContent) {
+func MetaToMatrixText(ctx context.Context, text string, mentions []socket.Mention, getBasicUserInfo GetBasicUserInfoFunc) *event.MessageEventContent {
+	return toMatrixText(ctx, text, mentions, getBasicUserInfo, metaFormatRules)
+}
+
+// IGToMatrixText (Hachi patch) is MetaToMatrixText with Instagram's signs.
+func IGToMatrixText(ctx context.Context, text string, mentions []socket.Mention, getBasicUserInfo GetBasicUserInfoFunc) *event.MessageEventContent {
+	return toMatrixText(ctx, text, mentions, getBasicUserInfo, igFormatRules)
+}
+
+func toMatrixText(ctx context.Context, text string, mentions []socket.Mention, getBasicUserInfo GetBasicUserInfoFunc, rules []formatRule) *event.MessageEventContent {
 	origText := text
 	text, wrappedMentions := parseMetaMentions(ctx, text, mentions)
-	html := metaFormatToHTML(text)
+	html := metaFormatToHTML(text, rules)
 	matrixMentions := &event.Mentions{}
 	for _, mention := range wrappedMentions {
 		mentionHTML := event.TextToHTML(mention.OrigText)

@@ -28,6 +28,33 @@
 "linked.open" = "Open Hachi";
 "linked.keepRunning" = "Keep this app running (it lives in the menu bar) so that Hachi can reach your chats. It updates itself, and with Start at login on (below) it starts when you log in.";
 
+/* iMessage. %@ is the app's name, as System Settings lists it. */
+"messages.connect" = "Connect iMessage";
+"messages.on" = "iMessage is connected";
+"messages.cannotSend" = "iMessage is connected, but Hachi cannot send. Turn on Messages under %@ in Automation.";
+"messages.title" = "Let Hachi read your messages";
+/* Up to macOS 27.2: the button opens the right page and the app is in its list. */
+"messages.step1" = "1. Turn on %@ in the list that just opened.";
+"messages.step2" = "2. If macOS asks to quit %@, choose Quit & Reopen.";
+/* macOS 27.3 and later: the button opens the right page, but the app is not in its list. */
+"messages.hand1" = "1. In the list that just opened, click + and choose %@ in Applications.";
+"messages.hand2" = "2. Click + again. Press ⇧⌘G, then ⌘V (the Messages folder is copied for you), Return, and Continue.";
+"messages.hand3" = "3. Click Allow and enter your password.";
+"messages.openSettings" = "Open System Settings";
+"messages.notNow" = "Not Now";
+"messages.waiting" = "Continues by itself.";
+"messages.reopen" = "Nothing happens? Reopen %@";
+"messages.privacy" = "Your messages are read on this Mac. Hachi never asks for your Apple Account password.";
+/* The second step: replies, reactions and the like need Messages' own window. */
+"messages.control.title" = "Let Hachi reply and react in Messages";
+"messages.control.step1" = "Turn on %@ in the list that opens.";
+"messages.control.hand1" = "1. In the list that opens, click + and choose %@.";
+"messages.control.hand2" = "2. Click Choose Apps, then +, and add Messages. macOS asks for your password.";
+"messages.control.hand3" = "3. Change Ask First to Always, enter your password again and click Done.";
+"messages.control.why" = "For replies to one message, reactions, edits and unsending. Without it your messages still come in and go out.";
+"messages.more" = "Turn on replies and reactions";
+"menu.connectMessages" = "Connect iMessage…";
+
 /* The window: no code yet (Hachi refused or could not be reached); %@ is what it said. */
 "waitingForCode.title" = "No code from Hachi yet";
 "waitingForCode.body" = "It asks again on its own in a moment. Hachi said: %@";

@@ -29,6 +29,8 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/demo"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/egress"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/imessage"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/instagram"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/linkedin"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/messenger"
@@ -42,6 +44,7 @@ var version = "dev"
 // networks are the --networks names this binary knows. testcontrol.go adds fakenet.
 var networks = map[string]func() bridges.Network{
 	"whatsapp":  whatsapp.Network,
+	"imessage":  func() bridges.Network { return imessage.Network("") }, // run gives it the data directory
 	"instagram": instagram.Network,
 	"linkedin":  linkedin.Network,
 	"messenger": messenger.Network,
@@ -103,6 +106,7 @@ func run() error {
 		}
 		return false
 	})
+	selected = withIMessage(*dataDir, selected, log)
 	selected = withDemo(*dataDir, selected, log)
 	token, err := readToken(*tokenFile)
 	if err != nil {
@@ -122,6 +126,10 @@ func run() error {
 	} else if used {
 		log.Info().Msg("Messenger, Instagram, LinkedIn and X go through the proxy in the data directory's meta-proxy file")
 	}
+	eg := startEgress(*dataDir, log)
+	if eg != nil {
+		defer eg.Close()
+	}
 
 	if *cacheDir == "" {
 		base, err := os.UserCacheDir()
@@ -131,7 +139,7 @@ func run() error {
 		*cacheDir = filepath.Join(base, "hachi-bridged", "media")
 	}
 	a, err := app.New(app.Options{DataDir: *dataDir, Listen: *listen, Token: token, Version: version, Networks: selected, Log: log, Extra: extraRoutes,
-		DirectMedia: *directMedia, CacheDir: *cacheDir, MediaCacheBytes: *cacheMB << 20, TrimOldMedia: *trimOld})
+		DirectMedia: *directMedia, CacheDir: *cacheDir, MediaCacheBytes: *cacheMB << 20, TrimOldMedia: *trimOld, Egress: eg})
 	if err != nil {
 		return err
 	}
@@ -142,6 +150,30 @@ func run() error {
 		return err
 	}
 	return a.Serve(ctx)
+}
+
+// startEgress puts the forwarder between the networks and the inbox's proxy when the host gave a backup address too:
+// MetaProxyEnv then names the forwarder. Without a backup, or with one that cannot be used, everything is as before
+// (nil): a backup must never be what stops an inbox.
+func startEgress(dataDir string, log zerolog.Logger) *egress.Forwarder {
+	backup, err := bridges.MetaProxyBackup()
+	if err != nil {
+		log.Error().Err(err).Msg("No backup proxy address")
+		return nil
+	}
+	primary, err := bridges.MetaProxy()
+	if err != nil || primary == "" || backup == "" || backup == primary {
+		return nil // a primary that cannot be read stops the networks that need it (their NewConnector)
+	}
+	f, err := egress.Start(egress.Options{Primary: primary, Backup: backup, DataDir: dataDir, Log: log.With().Str("component", "egress").Logger()})
+	if err == nil {
+		if err = os.Setenv(bridges.MetaProxyEnv, f.URL()); err == nil {
+			return f
+		}
+		f.Close()
+	}
+	log.Error().Err(err).Msg("No backup proxy address: could not start the forwarder")
+	return nil
 }
 
 func knownNetworks() []string {
@@ -161,6 +193,21 @@ func withDemo(dataDir string, selected []bridges.Network, log zerolog.Logger) []
 	}
 	log.Info().Msg("The Demo chat app is on (its marker file is in the data directory)")
 	return append(selected, demo.Network(log))
+}
+
+// withIMessage gives iMessage the data directory, where the Mac app says the owner turned it on. On a computer without
+// Messages it stays off and the other networks run.
+func withIMessage(dataDir string, selected []bridges.Network, log zerolog.Logger) []bridges.Network {
+	i := slices.IndexFunc(selected, func(n bridges.Network) bool { return n.Name == imessage.Name })
+	if i < 0 {
+		return selected
+	}
+	if !imessage.Supported() {
+		log.Warn().Msg("iMessage is off: only a Mac has Messages")
+		return slices.Delete(selected, i, i+1)
+	}
+	selected[i] = imessage.Network(dataDir)
+	return selected
 }
 
 func parseNetworks(list string) ([]bridges.Network, error) {

@@ -100,7 +100,7 @@ export function exitCodeFor(reason: ExitReason, signal: string | null): number {
 
 const MESSAGES: Partial<Record<ExitReason, string>> = {
   not_paired: "This computer is not paired. Run `j-inbox pair`.",
-  no_beeper_token: "No Beeper access token. Run `j-inbox setup`.",
+  no_beeper_token: "HACHI_BRIDGED_TOKEN (hachi-bridged's token) is not set; `j-inbox hosted run` sets it.",
   revoked: "This computer was removed in the J-Inbox web page. Run `j-inbox pair` to pair it again.",
   unauthenticated: "The cloud did not accept this computer's credential. Run `j-inbox pair`.",
   replaced: "Another computer was paired in this one's place. Run `j-inbox pair` to switch back.",
@@ -166,13 +166,12 @@ export async function startService(o: ServiceOptions): Promise<Service> {
   let google: { gmailURL: string; oauthURL: string; peopleURL: string };
   let pollMs: number | undefined;
   let signinExe = "";
-  // bridged: hachi-bridged in Beeper's place (bridged.ts): its own URL and bearer, no Beeper sign-in to wait for.
-  let bridged = false;
   try {
     config = loadConfig(o.paths);
-    // Hosted: always hachi-bridged (hostedEngine refuses an image that asks for anything else), whatever an earlier image wrote in the config.
-    bridged = o.hosted ? hostedEngine(o.env ?? {}) === "bridged" : config.engine === "bridged";
-    if (o.hosted) config.beeperURL = bridgedURL(o.env ?? {});
+    if (o.hosted) {
+      hostedEngine(o.env ?? {}); // refuses an image that asks for another engine
+      config.beeperURL = bridgedURL(o.env ?? {});
+    }
     google = googleEndpoints(o.env ?? {}, o.paths);
     pollMs = o.gmailPollIntervalMs ?? gmailPollOverride(o.env ?? {}, o.paths);
     if (!o.hosted) signinExe = signinHelperExecutable(o.env ?? {}, o.paths, signinExecutable);
@@ -183,8 +182,8 @@ export async function startService(o: ServiceOptions): Promise<Service> {
   }
   const deviceToken = await o.secrets.get("device-token");
   if (!deviceToken || !config.deviceID) return exitNow("not_paired", o.hosted ? "Not provisioned yet: no device token or device ID (`j-inbox hosted provision`)." : undefined);
-  const beeperToken = bridged ? bridgedToken(o.env ?? {}) : await o.secrets.get("beeper-token");
-  if (!beeperToken) return exitNow("no_beeper_token", bridged ? "HACHI_BRIDGED_TOKEN (hachi-bridged's token) is not set; `j-inbox hosted run` sets it." : undefined);
+  const beeperToken = bridgedToken(o.env ?? {});
+  if (!beeperToken) return exitNow("no_beeper_token");
 
   const audit = new AuditLog({ path: o.paths.auditFile });
   const startedAt = new Date().toISOString();
@@ -202,7 +201,7 @@ export async function startService(o: ServiceOptions): Promise<Service> {
   try {
     rmSync(o.paths.todoFile, { force: true });
   } catch {}
-  const actions = createActions(client, { connectorVersion: o.version, assets, idempotency, bridged, listsChanged });
+  const actions = createActions(client, { connectorVersion: o.version, assets, idempotency });
   // Gmail: tokens in the Keychain, access tokens refreshed through the cloud (the client secret
   // cannot ship in this source-available connector), Gmail itself reached directly from this Mac.
   const metaCache = new ThreadMetaCache({ path: o.paths.gmailCacheFile, key: await gmailCacheKey(o.secrets, o.paths, false) });
@@ -246,14 +245,14 @@ export async function startService(o: ServiceOptions): Promise<Service> {
     pollIntervalMs: pollMs,
     listsChanged,
     // People's photos came, went or changed: inbox.db reads again the kept threads they show in (photosChanged).
-    onPhotos: (email, addresses) => inbox && photosChanged(inbox, email, addresses),
+    onPhotos: (email, addresses) => photosChanged(inbox, email, addresses),
     activePollIntervalMs: o.gmailActivePollIntervalMs,
     log: (m) => log(m),
     onLifecycle: (e) => {
       audit.lifecycle(e);
       // The first Gmail account: from now on its list metadata is kept on disk too (sealed).
       if (e === "gmail.connected" && !metaCache.persistent) void gmailCacheKey(o.secrets, o.paths, true).then((k) => k && metaCache.persistTo(o.paths.gmailCacheFile, k));
-      if (e === "gmail.connected") inbox?.build.kick();
+      if (e === "gmail.connected") inbox.build.kick();
     },
   });
   const drafts = new DraftStore({ path: o.paths.draftsFile });
@@ -264,8 +263,8 @@ export async function startService(o: ServiceOptions): Promise<Service> {
   const windows = signinExe ? createSigninWindows({ executable: signinExe }) : null;
   const hostedWindow = !!o.hosted && !!windows;
   const chatLogin = createChatLogin({ client, windows, ...(hostedWindow ? { windowTitle: (name: string) => `Sign in to ${name}` } : {}) });
-  // The inbox kept for sync. inbox.db that cannot be opened: the service runs without sync (no "sync.v1" in the hello).
-  let inbox: Inbox | null = null;
+  // The inbox kept for sync (its file, or memory). Outlook may ask for it while it opens, before it is there.
+  let inbox: Inbox;
   const key = await inboxKey(o.secrets);
   // Only advertise Outlook if its grants and send journal can be kept across restarts.
   let outlook: OutlookService | null = null;
@@ -286,38 +285,34 @@ export async function startService(o: ServiceOptions): Promise<Service> {
     } catch { log("Outlook storage is unavailable."); }
   }
   if (!key) log("inbox: no key in the Keychain, so inbox.db is kept in memory only");
-  try {
-    // Avoid stale mail from the persistent replica if its cleanup journal is
-    // unavailable. Other sources can still use a fresh in-memory sync epoch.
-    inbox = openInbox({
-      path: key && outlook ? o.paths.inboxFile : ":memory:",
-      key,
-      // Late-bound: the dispatcher is made with the inbox's hooks.
-      read: async (chatID, ctx) => {
-        if (!isOutlookID(chatID)) return readThrough((a, p, c) => dispatcher.dispatch(a, p, c), SYNC_MESSAGES_PER_CHAT)(chatID, ctx);
-        // Graph sync already has the conversation summary. Bodies are read only on demand.
-        const id = parseOutlookChatID(chatID)?.accountID;
-        const chat = id && outlook?.has(id) ? outlook.source(id).summary(chatID) : null;
-        return chat ? { ok: true, data: { chat, items: [], hasMore: false, nextCursor: null } }
-          : { ok: false, error: makeError("NOT_FOUND", "This Outlook conversation is gone.") };
-      },
-      beeperPage: (cursor, ctx) => actions.internals.chatsPage(cursor, ctx),
-      gmail: sourcesNow,
-      // hachi-bridged: its logins' first sync (GET /v1/info ready), so the first build reads whole chats.
-      ...(bridged ? { beeperReady: () => waitUntilBridgedReady({ url: config.beeperURL, token: beeperToken, stopped: () => stopping !== null }) } : {}),
-      send: (f) => link.sendSync(f),
-      connected: () => connected(),
-      allow: (u) => assets.add(u),
-      busy: () => {
-        const s = link?.stats();
-        return !!s && s.running + s.queued > 0;
-      },
-      paceMs: o.inboxPaceMs,
-      log: (m) => log(m),
-    });
-  } catch (e) {
-    log(`inbox: inbox.db could not be opened, so sync is off (${(e as Error).name})`);
-  }
+  // Avoid stale mail from the persistent replica if its cleanup journal is
+  // unavailable. Other sources can still use a fresh in-memory sync epoch.
+  inbox = openInbox({
+    path: key && outlook ? o.paths.inboxFile : ":memory:",
+    key,
+    // Late-bound: the dispatcher is made with the inbox's hooks.
+    read: async (chatID, ctx) => {
+      if (!isOutlookID(chatID)) return readThrough((a, p, c) => dispatcher.dispatch(a, p, c), SYNC_MESSAGES_PER_CHAT)(chatID, ctx);
+      // Graph sync already has the conversation summary. Bodies are read only on demand.
+      const id = parseOutlookChatID(chatID)?.accountID;
+      const chat = id && outlook?.has(id) ? outlook.source(id).summary(chatID) : null;
+      return chat ? { ok: true, data: { chat, items: [], hasMore: false, nextCursor: null } }
+        : { ok: false, error: makeError("NOT_FOUND", "This Outlook conversation is gone.") };
+    },
+    beeperPage: (cursor, ctx) => actions.internals.chatsPage(cursor, ctx),
+    gmail: sourcesNow,
+    // hachi-bridged: its logins' first sync (GET /v1/info ready), so the first build reads whole chats.
+    beeperReady: () => waitUntilBridgedReady({ url: config.beeperURL, token: beeperToken, stopped: () => stopping !== null }),
+    send: (f) => link.sendSync(f),
+    connected: () => connected(),
+    allow: (u) => assets.add(u),
+    busy: () => {
+      const s = link?.stats();
+      return !!s && s.running + s.queued > 0;
+    },
+    paceMs: o.inboxPaceMs,
+    log: (m) => log(m),
+  });
   let link: CloudLink;
   // The owner's open pages (the cloud's `viewers`; none until it says, and again when the link drops).
   let viewers = 0;
@@ -328,10 +323,10 @@ export async function startService(o: ServiceOptions): Promise<Service> {
   const dispatcher = createDispatcher({ actions, client, assets, gmail, outlook, idempotency, drafts, uploads, chatLogin, inbox });
   // inbox.db hears of every change, whether the cloud link is up or not.
   // Task #508: every event sent (status, chats, messages, the Reconciler's) may say a list changed (agent-copy.ts).
-  const emit = (f: EventFrame) => (listsChanged(), inbox?.onEvent(f), link.sendEvent(f) || (!connected() && pending.add(f)));
+  const emit = (f: EventFrame) => (listsChanged(), inbox.onEvent(f), link.sendEvent(f) || (!connected() && pending.add(f)));
   const send = (f: EventFrame) => emit(f);
   // Gmail keeps its own place in history instead: true only when the event really went out (and see delivery below).
-  const sendNow = (f: EventFrame) => (listsChanged(), inbox?.onEvent(f), link.sendEvent(f));
+  const sendNow = (f: EventFrame) => (listsChanged(), inbox.onEvent(f), link.sendEvent(f));
   let lastBeeper = "";
   const health = new HealthMonitor({
     client,
@@ -371,9 +366,9 @@ export async function startService(o: ServiceOptions): Promise<Service> {
     onOpen: () => {
       void reconciler.run();
       // Beeper may have been down when the first build tried.
-      inbox?.build.kick();
+      inbox.build.kick();
       // Built already: what changed while nobody listened (a chat deleted or archived on the phone) is put right.
-      inbox?.build.recheck();
+      inbox.build.recheck();
     },
     log: (m) => log(m),
   });
@@ -401,8 +396,7 @@ export async function startService(o: ServiceOptions): Promise<Service> {
     connectorVersion: o.version,
     dispatcher: copy.serve(dispatcher),
     outlookReady: !!outlook,
-    syncReady: () => inbox?.ready() ?? false,
-    bridged,
+    syncReady: () => inbox.ready(),
     // Task #414: "chat-login-mac-window.v1" while the Mac app's window is there to open.
     ...(hostedWindow ? { macWindow: () => windows!.available() } : {}),
     socketFactory: o.socketFactory,
@@ -410,7 +404,6 @@ export async function startService(o: ServiceOptions): Promise<Service> {
     hello: async () => {
       const h = await health.check();
       const mailNetworks = [...(gmail.emails().length ? ["Gmail"] : []), ...(outlook?.statusAccounts().length ? ["Outlook"] : [])];
-      if (!h.reachable || h.tokenValid === false) return { beeperVersion: h.version, networks: mailNetworks };
       const st = await actions.status({});
       return { beeperVersion: h.version, networks: [...new Set([...(st.ok ? (st.data.networks ?? []) : []), ...mailNetworks])].sort() };
     },
@@ -459,7 +452,7 @@ export async function startService(o: ServiceOptions): Promise<Service> {
       await chatLogin.stop().catch(() => {});
       await link.stop(graceMs);
       outlook?.stop();
-      inbox?.stop();
+      inbox.stop();
       try {
         assets.flush();
       } catch {}
@@ -470,7 +463,7 @@ export async function startService(o: ServiceOptions): Promise<Service> {
   audit.lifecycle("service.started");
   log(`j-inbox ${o.version}: starting (device ${config.deviceID})`);
   // Before the link: the hello says "sync.v1" once the first build has started.
-  if (outlook && inbox) {
+  if (outlook) {
     // Also remove orphan rows written before durable cleanup intents were available.
     const missing = new Set<string>();
     inbox.db.chatIDsWhere((c) => {
@@ -479,13 +472,13 @@ export async function startService(o: ServiceOptions): Promise<Service> {
     });
     for (const id of missing) inbox.forgetOutlook?.(id);
   }
-  inbox?.build.start();
-  inbox?.sweep();
+  inbox.build.start();
+  inbox.sweep();
   outlook?.start();
   health.start();
   events.start();
   // Task #499: a socket takes frames for a while after the path to the cloud died: Gmail's place in history is kept only once the cloud answered a ping sent after its events.
-  gmail.startPolling(sendNow, connected, { delivery: { afterSent: (done) => link.afterSent(done) }, historyLost: (email) => inbox?.gmailHistoryLost(email) });
+  gmail.startPolling(sendNow, connected, { delivery: { afterSent: (done) => link.afterSent(done) }, historyLost: (email) => inbox.gmailHistoryLost(email) });
   link.start();
   writeState();
 

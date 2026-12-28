@@ -9,7 +9,8 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.mau.fi/mautrix-telegram/pkg/connector"
+	"github.com/hachi-hq/hachi-inbox/bridged/third_party/mautrix-telegram/pkg/connector"
+	"github.com/hachi-hq/hachi-inbox/bridged/third_party/mautrix-telegram/pkg/connector/ids"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/bin"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/crypto"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/telegram"
@@ -230,7 +231,7 @@ func (c *Connector) add(ctx context.Context, user *bridgev2.User, session connec
 	defer c.adding.Store(nil)
 	step, err := p.(bridgev2.LoginProcessUserInput).SubmitUserInput(ctx, input)
 	if err == nil {
-		err = signedOut(ctx, now.states)
+		err = signedOut(ctx, now.states, now.taken)
 	}
 	if err != nil {
 		return nil, err
@@ -244,32 +245,81 @@ type adding struct {
 	session       connector.UserLoginSession
 	id            atomic.Pointer[networkid.UserLoginID] // once it is known
 	states        chan status.BridgeState               // what its connection reports
+	taken         func(context.Context) bool            // Telegram took its session (firstAnswer); nil: not known
 }
 
 // signedOut waits (stateLimit at most) for a new account's first connection, and is Telegram's refusal when it ended the
 // session right there: "connected" would be wrong. The account's row stays, asking to sign in again; trying again uses it.
-func signedOut(ctx context.Context, states <-chan status.BridgeState) error {
-	limit := time.After(stateLimit)
-	for connecting := false; ; {
+//
+// "Connected" alone does not settle it: the connector says so once Telegram told it who this is, while its first request
+// for updates is still out, and that one's refusal can come a moment later. So the account is added once it is connected
+// and that request was answered too (taken). Being cut meanwhile settles nothing: the connection comes back by itself.
+func signedOut(ctx context.Context, states <-chan status.BridgeState, taken func(context.Context) bool) error {
+	ctx, stop := context.WithTimeout(ctx, stateLimit)
+	defer stop()
+	look := time.NewTicker(takenEvery)
+	defer look.Stop()
+	// taken reads the database, on the side: a slow read holds up neither the limit nor a refusal.
+	answer := make(chan bool, 1)
+	connecting, connected := false, false
+	answered, asking, due := taken == nil, false, true
+	for {
 		select {
 		case <-ctx.Done():
 			return nil
-		case <-limit:
-			return nil
+		case <-look.C:
+			due = true
+		case answered = <-answer:
+			asking = false
 		case s := <-states:
-			switch {
-			case s.StateEvent == status.StateConnecting:
+			switch s.StateEvent {
+			case status.StateConnecting:
 				connecting = true
-			case !connecting: // still from the connection it had before (a reconnect)
-			case s.StateEvent != status.StateBadCredentials:
-				return nil
-			default:
+			case status.StateConnected:
+				connected = connecting // before that, it is still the connection it had (a reconnect)
+			case status.StateTransientDisconnect:
+			case status.StateBadCredentials:
+				if !connecting {
+					continue
+				}
 				if why, _ := s.Info["go_error"].(string); strings.Contains(why, "USER_DEACTIVATED") {
 					return tgerr.New(401, "USER_DEACTIVATED")
 				}
 				return tgerr.New(401, "AUTH_KEY_UNREGISTERED")
+			default:
+				if connecting {
+					return nil
+				}
 			}
 		}
+		if connected && answered && len(states) == 0 { // a refusal already heard comes first
+			return nil
+		}
+		if connected && !answered && !asking && due {
+			asking, due = true, false
+			go func() { answer <- taken(ctx) }()
+		}
+	}
+}
+
+// firstAnswer says whether Telegram answered the first request for updates of an account being added: the connector saves
+// where they stand only then. It makes that request where nothing is saved yet, or a place of zero. An account added again
+// with a place saved goes on from there without it: nil, its being connected is all there is to go by.
+func firstAnswer(ctx context.Context, login *bridgev2.UserLogin) func(context.Context) bool {
+	client, ok := login.Client.(*connector.TelegramClient)
+	id, err := ids.ParseUserLoginID(login.ID)
+	if !ok || err != nil || client.ScopedStore == nil {
+		return nil
+	}
+	ctx, stop := context.WithTimeout(ctx, stateLimit)
+	defer stop()
+	before, found, err := client.ScopedStore.GetState(ctx, id)
+	if err == nil && found && before.Pts != 0 {
+		return nil
+	}
+	return func(ctx context.Context) bool {
+		now, found, err := client.ScopedStore.GetState(ctx, id)
+		return err == nil && found && now != before // the answer has Telegram's date, so it differs from a zero place
 	}
 }
 
@@ -300,13 +350,18 @@ func (c *Connector) Init(bridge *bridgev2.Bridge) {
 // one that add makes gets how it signed in: the manual flow would have it down as "manual", with no number. Its session is
 // put in anew too: the manual flow's is still being written by the connection it was checked on, which nobody waits for.
 func (c *Connector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLogin) error {
+	var now *adding
 	if meta, ok := login.Metadata.(*connector.UserLoginMetadata); ok && meta.LoginMethod == connector.LoginFlowIDManual {
-		if now := c.adding.Load(); now != nil {
+		if now = c.adding.Load(); now != nil {
 			meta.LoginMethod, meta.LoginPhone, meta.Session = now.method, now.phone, now.session
 			now.id.Store(&login.ID)
 		}
 	}
-	return c.TelegramConnector.LoadUserLogin(ctx, login)
+	err := c.TelegramConnector.LoadUserLogin(ctx, login)
+	if err == nil && now != nil {
+		now.taken = firstAnswer(ctx, login) // the connection it had is closed by now, the new one not yet open
+	}
+	return err
 }
 
 func manualInput(session connector.UserLoginSession) (map[string]string, error) {

@@ -329,3 +329,8 @@ export const HACHI_MEMORY_OWN_MAIN = "main";
 export const PROXY_POOL_LOW_SLOTS = 2;
 /** Task #438 (2026-12-10): the share of places (percent) left free at or below which the pool, or a country of it, warns. (cloud fleet.ts) */
 export const PROXY_LOW_PERCENT = 20;
+
+// ---------- files (model.ts mimeType, message-content.ts) ----------
+
+/** A MIME type without parameters. */
+export const MIME_RE = /^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}\/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$/i;

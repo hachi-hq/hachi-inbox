@@ -3,6 +3,7 @@ package app_test
 import (
 	"context"
 	"encoding/base64"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -102,11 +103,22 @@ func TestDirectMedia(t *testing.T) {
 	// it is fetched again.
 	second := media("image/png", "b.png", strings.Repeat("q", 1000))
 	eventually(t, "the second picture prefetched", func() bool { return h.fn.Downloads() == 3 })
-	// Its fetch has begun, but it is cached (and the budget trimmed) only once its file is written: shown, it
-	// waits for that (one fetch, not two), so the picture is gone before it is shown again.
 	if st, _, _ := h.asset(second); st != 200 || h.fn.Downloads() != 3 {
 		t.Fatalf("the second picture: %d, %d fetches", st, h.fn.Downloads())
 	}
+	// It can be shown a moment before the budget is trimmed. An evicted file's entry goes last, so once the
+	// entries are these two the picture is gone; none of them is asked for to find that out.
+	eventually(t, "the first picture evicted", func() bool {
+		cached, err := h.app.Store.CachedFiles(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		kept := map[string]bool{}
+		for _, c := range cached {
+			kept[c.MXC] = true
+		}
+		return len(kept) == 2 && kept[vid] && kept[second]
+	})
 	if st, _, _ := h.asset(vid); st != 200 || h.fn.Downloads() != 3 {
 		t.Fatalf("the video was evicted: %d fetches", h.fn.Downloads())
 	}
@@ -194,5 +206,35 @@ func TestDirectMediaAccountRemoved(t *testing.T) {
 	defer h.stop()
 	if st, _, _ := h.asset(uri); st == 200 {
 		t.Fatal("the removed account's picture is served after a restart")
+	}
+}
+
+// A HEIC picture is served as a JPEG at its second address, saved here or given by reference; the plain address stays the file.
+func TestHEICIsServedAsJPEG(t *testing.T) {
+	bin := t.TempDir()
+	if err := os.WriteFile(bin+"/heif-convert", []byte("#!/bin/sh\nprintf jpeg > \"$4\"\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+":"+os.Getenv("PATH"))
+	for _, direct := range []bool{true, false} {
+		h := startMedia(t, fakenet.New(), t.TempDir(), t.TempDir(), 1<<20, direct)
+		h.loginQR()
+		var chat, in, m obj
+		h.must("POST", "/_test/chats", obj{"title": "Alice", "type": "single", "participants": []obj{{"id": "alice", "name": "Alice A"}}}, &chat)
+		dm := chat["chatID"].(string)
+		h.must("POST", "/_test/messages", obj{"chatID": dm, "senderID": "alice", "text": "",
+			"attachment": obj{"mime": "image/heic", "name": "IMG.HEIC", "base64": base64.StdEncoding.EncodeToString([]byte("heic"))}}, &in)
+		h.must("GET", "/v1/chats/"+esc(dm)+"/messages/"+esc(in["messageID"].(string)), nil, &m)
+		shown := m["attachments"].([]any)[0].(obj)["srcURL"].(string)
+		sent := m["content"].(obj)["original"].(obj)["url"].(string)
+		if localmatrix.IsDirect(sent) != direct || shown != sent+"?jpeg" {
+			t.Fatalf("%s %s", shown, sent)
+		}
+		for uri, want := range map[string]string{shown: "200 jpeg image/jpeg", sent: "200 heic image/heic", sent + "x?jpeg": "404"} {
+			if st, body, ct := h.asset(uri); !strings.HasPrefix(fmt.Sprint(st, " ", body, " ", ct), want) {
+				t.Errorf("%s: %d %s %s", uri, st, body, ct)
+			}
+		}
+		h.stop()
 	}
 }

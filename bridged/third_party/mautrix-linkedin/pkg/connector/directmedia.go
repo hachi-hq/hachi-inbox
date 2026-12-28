@@ -176,6 +176,9 @@ func directMediaFromContent(content linkedingo.RenderContent) *DirectMediaMeta {
 			url = streams[0].StreamingLocations[0].URL
 		}
 	default:
+		if picture := readCard(content.OtherRaw).picture; picture != nil { // Hachi patch
+			return directMediaFromContent(linkedingo.RenderContent{VectorImage: picture})
+		}
 		return nil
 	}
 	return &DirectMediaMeta{URL: url, ExpiresAt: expiresAt}

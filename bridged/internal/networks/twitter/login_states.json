@@ -1159,14 +1159,6 @@
       "next": "chat-login-again"
     },
     {
-      "id": "plan-limit",
-      "group": "end",
-      "title": "Plan is full",
-      "how": "start-says",
-      "says": "Your plan is full",
-      "next": "chat-login-plans"
-    },
-    {
       "id": "not-offered",
       "group": "end",
       "title": "X not available here",

@@ -318,8 +318,10 @@ func (m *MetaClient) HandleMatrixReaction(ctx context.Context, msg *bridgev2.Mat
 		})
 		if err != nil {
 			return nil, wrapMetaError(err)
+		} else if err = refusedTask(resp); err != nil { // Hachi patch
+			return nil, err
 		}
-		// TODO fail if response doesn't contain LSReplaceOptimisticReaction?
+		// TODO fail if response doesn't contain LSReplaceOptimisticReaction? (Not until a real accepted answer was seen.)
 		zerolog.Ctx(ctx).Trace().Any("response", resp).Msg("Meta reaction response")
 		return &database.Reaction{}, nil
 	case metaid.ParsedWAMessageID:
@@ -368,6 +370,8 @@ func (m *MetaClient) HandleMatrixReactionRemove(ctx context.Context, msg *bridge
 		})
 		if err != nil {
 			return wrapMetaError(err)
+		} else if err = refusedTask(resp); err != nil { // Hachi patch
+			return err
 		}
 		zerolog.Ctx(ctx).Trace().Any("response", resp).Msg("Meta reaction remove response")
 		return nil

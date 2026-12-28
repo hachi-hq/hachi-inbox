@@ -66,8 +66,8 @@ export function decodePagerCursor(s: string, scope: string): PagerCursor | null 
 export type CollectOptions<T> = {
   cursor: PagerCursor | null;
   limit: number;
-  /** Fetch one Beeper page; items in walk order (newest first). */
-  fetchPage: (beeperCursor: string | null) => Promise<BeeperPage<T>>;
+  /** Fetch one Beeper page; items in walk order (newest first). `kept`: there are items already, which the answer has without this page too. */
+  fetchPage: (beeperCursor: string | null, kept: boolean) => Promise<BeeperPage<T>>;
   keep: (item: T) => boolean;
   keyOf: (item: T) => string;
   budgetMs?: number;
@@ -107,7 +107,7 @@ export type Collected<T> = {
   /** Where the next call should start when every collected item is returned. */
   resume: PagerCursor | null;
   /**
-   * Set when the scan stopped for time or pages (with `timeOf`): the time of the last item looked
+   * Set when the scan stopped for time or pages, or at a page that failed (with `timeOf`): the time of the last item looked
    * at. Items not scanned yet are on older pages, so (newest first) at or before it.
    */
   horizon?: number;
@@ -131,9 +131,17 @@ export async function collect<T>(o: CollectOptions<T>): Promise<Collected<T>> {
   const items: T[] = [];
   const after: PagerCursor[] = [];
   let lastTime: number | undefined;
+  const cut = (): Collected<T> => ({ items, after, hasMore: true, resume: { b, k: null }, ...(lastTime !== undefined ? { horizon: lastTime } : {}) });
   for (let pages = 1; ; pages++) {
     if (o.signal?.aborted) throw new RequestAborted();
-    const page = await o.fetchPage(b);
+    let page: BeeperPage<T>;
+    try {
+      page = await o.fetchPage(b, items.length > 0);
+    } catch (e) {
+      // A later page that fails does not take back the ones before it: the cursor goes on at it. Not for a request that is over.
+      if (!items.length || o.signal?.aborted) throw e;
+      return cut();
+    }
     const pageHasMore = page.hasMore && page.items.length > 0 && typeof page.oldestCursor === "string";
     let start = 0;
     if (skipTo !== null) {
@@ -163,10 +171,10 @@ export async function collect<T>(o: CollectOptions<T>): Promise<Collected<T>> {
         return { items, after, hasMore, resume: !hasMore ? null : moreInPage ? here : { b: page.oldestCursor, k: null } };
       }
     }
-    // An empty page ends the walk even if Beeper said hasMore (real iMessage history does this).
+    // An empty page ends the walk even if it says hasMore.
     if (!pageHasMore) return { items, after, hasMore: false, resume: null };
     b = page.oldestCursor;
-    if (pages >= maxPages || outOfTime() || enough()) return { items, after, hasMore: true, resume: { b, k: null }, ...(lastTime !== undefined ? { horizon: lastTime } : {}) };
+    if (pages >= maxPages || outOfTime() || enough()) return cut();
   }
 }
 

@@ -2,7 +2,7 @@ import { emailMarkdownToHtml, plainTextAsEmailMarkdown } from "@j-inbox/protocol
 // Outlook draft IDs name a specific saved version. A stale editor cannot overwrite or submit
 // a revision it has not seen. Drafts and send receipts stay in the encrypted mailbox partition.
 import {
-  MAX_EMAIL_FILES, MAX_EMAIL_RECIPIENTS, MAX_EMAIL_SUBJECT_LENGTH, MAX_MEDIA_BYTES, MAX_SEND_TEXT_LENGTH, cleanMimeType, emailRecipient,
+  MAX_EMAIL_FILES, MAX_EMAIL_RECIPIENTS, MAX_EMAIL_SUBJECT_LENGTH, MAX_UPLOAD_BYTES, MAX_SEND_TEXT_LENGTH, cleanMimeType, emailRecipient,
   is, outlookDraftMessageID, sanitizeFileName, sanitizeLine, sanitizeText,
   type ActionParams, type ActionResult, type MailDraftFile, type MailDraftView,
 } from "@j-inbox/protocol";
@@ -360,7 +360,7 @@ export class OutlookDrafts {
     const keptSize = (f: GraphAttachment) => lengthOf(prior?.known ?? [], f) ?? f.size ?? 0;
     // A draft read back lists the files a resumed save added. A draft not yet created (retried) is counted from the page.
     const counted = prior ? adding : uploaded;
-    if (kept.length + counted.length > MAX_EMAIL_FILES || kept.reduce((s, f) => s + keptSize(f), 0) + counted.reduce((s, [, f]) => s + f.bytes.length, 0) > MAX_MEDIA_BYTES) fail("TOO_LARGE");
+    if (kept.length + counted.length > MAX_EMAIL_FILES || kept.reduce((s, f) => s + keptSize(f), 0) + counted.reduce((s, [, f]) => s + f.bytes.length, 0) > MAX_UPLOAD_BYTES) fail("TOO_LARGE");
     if (prior && !resumed && !adding.length && !drops.size && prior.saved && prior.view.text === text && prior.view.subject === subject &&
         same([prior.view.to, prior.view.cc, prior.view.bcc], [to, cc, bcc].map((list) => list.map((a) => a.toLowerCase())))) return prior;
 

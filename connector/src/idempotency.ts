@@ -1,5 +1,6 @@
-// Write deduplication: `action:chat:idempotencyKey -> result`, so a retried send_message / react
-// replays the first result instead of reaching Beeper twice (protocol README "No double sends").
+// Write deduplication for email: `action:chat:idempotencyKey -> result`, so a retried send
+// replays the first result instead of going out twice (protocol README "No double sends"). A chat message's key goes to
+// hachi-bridged, which keeps it with the message; what an image from before kept of chats here is only read (`known`).
 // A key reused with different parameters is a conflict, never a replay. With a journal, keys
 // survive a connector restart: a write that was in flight when the process died answers
 // `interrupted()` (UNKNOWN_OUTCOME) and is never dispatched again.
@@ -76,7 +77,7 @@ export type IdempotencyOptions<R> = {
   ttlMs?: number;
   max?: number;
   now?: () => number;
-  /** Return false for results that prove nothing happened (e.g. CHAT_SERVICE_DOWN), so a retry runs again. */
+  /** Return false for results that prove nothing happened (e.g. REAUTH_REQUIRED), so a retry runs again. */
   remember?: (result: R) => boolean;
   /** Result for a key reused with a different fingerprint. Default: throws IdempotencyConflict. */
   conflict?: () => R;
@@ -169,6 +170,14 @@ export class IdempotencyCache<R> {
       }
     })();
     return entry.promise;
+  }
+
+  /** The result kept for a key, or null: nothing runs and nothing is written. */
+  known(key: string, fingerprint: string): Promise<R> | null {
+    const hit = this.entries.get(this.opts.journal ? hashKey(key) : key);
+    if (!hit || (hit.settled && this.now() - hit.at >= this.ttl)) return null;
+    if (hit.fp === fingerprint) return hit.promise;
+    return this.opts.conflict ? Promise.resolve(this.opts.conflict()) : Promise.reject(new IdempotencyConflict());
   }
 
   private snapshot(): JournalEntry[] {

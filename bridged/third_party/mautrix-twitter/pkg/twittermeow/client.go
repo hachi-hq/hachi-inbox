@@ -70,6 +70,7 @@ type Client struct {
 	onConversationDataRefresh ConversationDataCallback
 	onXChatConnect            XChatConnectHandler
 	xchatConnectHandlerMu     sync.RWMutex
+	onXChatLink               func(lost bool) // Hachi (task #602); guarded by xchatConnectHandlerMu
 
 	currentUserID  string
 	jot            *JotClient
@@ -395,6 +396,23 @@ func (c *Client) SetXChatConnectHandler(handler XChatConnectHandler) {
 	c.xchatConnectHandlerMu.Lock()
 	c.onXChatConnect = handler
 	c.xchatConnectHandlerMu.Unlock()
+}
+
+// SetXChatLinkHandler (Hachi, task #602) sets who is told that the network took the websocket away, and that it is back
+// and caught up. X closing it, or asking for fewer requests, is neither.
+func (c *Client) SetXChatLinkHandler(handler func(lost bool)) {
+	c.xchatConnectHandlerMu.Lock()
+	c.onXChatLink = handler
+	c.xchatConnectHandlerMu.Unlock()
+}
+
+func (c *Client) tellXChatLink(lost bool) {
+	c.xchatConnectHandlerMu.RLock()
+	handler := c.onXChatLink
+	c.xchatConnectHandlerMu.RUnlock()
+	if handler != nil {
+		handler(lost)
+	}
 }
 
 func (c *Client) getXChatConnectHandler() XChatConnectHandler {

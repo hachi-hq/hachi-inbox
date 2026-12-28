@@ -54,8 +54,7 @@ func TestEveryStateIsListed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pkg := filepath.Join(strings.TrimSpace(string(dir)), "pkg")
-	files, err := filepath.Glob(filepath.Join(pkg, "connector", "login*.go"))
+	files, err := filepath.Glob("../../../third_party/mautrix-telegram/pkg/connector/login*.go")
 	if err != nil || len(files) < 4 {
 		t.Fatal("the connector's login*.go are elsewhere now, so this test reads nothing", files, err)
 	}
@@ -67,7 +66,7 @@ func TestEveryStateIsListed(t *testing.T) {
 		}
 		src.Write(b)
 	}
-	client, err := os.ReadFile(filepath.Join(pkg, "gotd", "tg", "tl_auth_sent_code_type_gen.go"))
+	client, err := os.ReadFile(filepath.Join(strings.TrimSpace(string(dir)), "pkg", "gotd", "tg", "tl_auth_sent_code_type_gen.go"))
 	if err != nil {
 		t.Fatal(err)
 	}

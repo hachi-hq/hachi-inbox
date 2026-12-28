@@ -9,6 +9,10 @@ import (
 	"testing"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/mautrix-meta/pkg/connector"
+	"go.mau.fi/mautrix-meta/pkg/messagix/table"
+	"go.mau.fi/mautrix-meta/pkg/metaid"
+	"maunium.net/go/mautrix/bridgev2/database"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
@@ -51,8 +55,16 @@ func TestMessengerStartsAndOffersFlows(t *testing.T) {
 		t.Fatal(err)
 	}
 	mc := c.(*messenger.Connector)
-	if mc.Config.Proxy != "" || !mc.Config.E2EEBackfill || mc.Config.ThreadBackfill.BatchCount != 5 {
+	if mc.Config.Proxy != "" || !mc.Config.E2EEBackfill || mc.Config.ThreadBackfill.BatchCount != 5 || !mc.Config.DisableViewOnce {
 		t.Fatalf("settings not applied: %+v", mc.Config)
+	}
+	if name := mc.Config.FormatDisplayname(connector.DisplaynameParams{ID: 1}); name != " " { // blank, and not empty: see newConnector
+		t.Fatalf("somebody without a name is called %q", name)
+	}
+	for threadType, want := range map[table.ThreadType]string{table.COMMUNITY_BROADCAST_JOINED_THREAD: "channel", table.DISCOVERABLE_PUBLIC_BROADCAST_CHAT: "channel", table.GROUP_THREAD: "", table.ONE_TO_ONE: ""} {
+		if kind, members := n.ChatKind(&database.Portal{Metadata: &metaid.PortalMetadata{ThreadType: threadType, MemberCount: 9}}); kind != want || (members == 9) != (want == "channel") {
+			t.Fatalf("a chat of type %d is %q with %d", threadType, kind, members)
+		}
 	}
 	t.Setenv(bridges.MetaProxyEnv, "socks5://u:p@proxy.example:1080")
 	pc, err := n.NewConnector()

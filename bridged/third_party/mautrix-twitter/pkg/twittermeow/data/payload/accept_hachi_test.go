@@ -6,6 +6,8 @@ package payload
 import (
 	"encoding/json"
 	"testing"
+
+	"go.mau.fi/util/ptr"
 )
 
 func TestHachiAcceptMessageRequestMutationShape(t *testing.T) {
@@ -13,7 +15,7 @@ func TestHachiAcceptMessageRequestMutationShape(t *testing.T) {
 	body, err := json.Marshal(NewAcceptMessageRequestMutationPayload("2009540015605600256", &SendMessageMutationVariables{
 		ConversationID:               "1560347335166726144:2009540015605600256",
 		MessageID:                    "m",
-		ConversationToken:            "token",
+		ConversationToken:            ptr.Ptr("token"),
 		EncodedMessageCreateEvent:    "mce",
 		EncodedMessageEventSignature: &sig,
 	}))

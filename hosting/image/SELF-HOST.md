@@ -155,7 +155,8 @@ Run the same command again to update (the data stays). Remove it with
 
 The data directory is the container's `/data`, with the same files (back it up the same way, the inbox stopped).
 ffmpeg is not installed for you: the installer says when it is missing and prints the command for your distribution
-(the bridges convert voice notes, GIFs and videos with it; everything else works without it). One inbox per machine.
+(the bridges convert voice notes, GIFs and videos with it; everything else works without it). It does the same for
+`heif-convert`, which makes iPhone photos (HEIC) JPEGs for Instagram. One inbox per machine.
 
 ### On a Mac
 

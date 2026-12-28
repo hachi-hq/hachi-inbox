@@ -168,8 +168,6 @@ export const googleTokenResponse = object({ accessToken: oauthToken, expiresIn: 
 export type GoogleTokenRequest = Infer<typeof googleTokenRequest>;
 export type GoogleTokenResponse = Infer<typeof googleTokenResponse>;
 
-/** Where the connector's Settings link sends the owner after a Gmail account was added (or not). */
-export const GMAIL_ADDED_QUERY = "added=gmail";
 /**
  * `?gmail_error=<code>` on /settings/email: why adding a Gmail account failed (a code, never
  * content). offline: the computer is not connected; update: its connector is too old for Gmail;
@@ -182,7 +180,7 @@ export const GMAIL_ADDED_QUERY = "added=gmail";
  */
 /** `plan` (task #105): the account's plan connects no more chat apps (email included; no plan has a limit since 2026-12-01). */
 /** `other_space` (task #542): the account is connected in another of the person's spaces already (one space each). */
-export const GMAIL_CONNECT_ERRORS = ["offline", "update", "refused", "denied", "scope", "state", "google", "rate_limited", "unavailable", "unconfirmed", "plan", "unreachable", "other_space"] as const;
+export const GMAIL_CONNECT_ERRORS = ["offline", "update", "refused", "denied", "scope", "state", "google", "rate_limited", "unavailable", "unconfirmed", "unreachable", "other_space"] as const;
 export type GmailConnectError = (typeof GMAIL_CONNECT_ERRORS)[number];
 
 /** The connector polls Gmail history this often per account. */

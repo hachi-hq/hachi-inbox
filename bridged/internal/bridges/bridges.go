@@ -49,9 +49,14 @@ type Network struct {
 	// readiness back FirstSyncMax after it was first seen (accounts.LoginReady).
 	FirstSyncQuiet time.Duration
 	FirstSyncMax   time.Duration
+	// MetaProxy: the network goes out through the inbox's proxy (MetaProxyEnv). When that moves to its backup
+	// address, a login that does not come back by itself is connected again (app.afterMoves).
+	MetaProxy bool
 	// HistoryUnread (optional) is the network's own unread count of a chat's history (see
 	// localmatrix.Hooks.HistoryUnread).
 	HistoryUnread func(ctx context.Context, conn bridgev2.NetworkConnector, portal networkid.PortalKey) (count int, markedUnread, ok bool)
+	// ChatKind (optional) is what a chat is and how many people it has (see localmatrix.Hooks.ChatKind).
+	ChatKind func(p *database.Portal) (kind string, members int)
 	// RetrySubmit (optional) says a step's submit error is one the network answers on a second, same
 	// submit (Instagram's first sign-in from a new device): the login sends the same fields once more.
 	RetrySubmit func(stepID string, err error) bool
@@ -86,11 +91,45 @@ type Network struct {
 	// (UNKNOWN_OUTCOME), and a success when the echo does, even after that timeout or a restart: that success may
 	// mark an UNKNOWN_OUTCOME send sent. X only (task #544).
 	ConfirmsUnknownSends bool
+	// AllHistory: every message of every chat comes, not the newest 1,000 or so: the network's history is on this computer
+	// already (iMessage).
+	AllHistory bool
+	// NoReactions, NoReplies: the network has no way to react to a message, or to answer one message, from here
+	// (iMessage without its helper program, hachi-messages). The API refuses them before anything is shown as done.
+	NoReactions bool
+	NoReplies   bool
 	// ReelStream (optional) is the playable video link of a message sharing a reel (or a video post), looked
 	// up on the network with the login's own session, nothing downloaded: Instagram's CDN, signed and
 	// expiring. `content` is the message's stored Matrix content. ErrNotAReel when it shares no video.
 	ReelStream func(ctx context.Context, login *bridgev2.UserLogin, msg *database.Message, content json.RawMessage) (*Stream, error)
 }
+
+// Actor is a connector of a network where what the owner does to a message is done, and checked, before it is shown (iMessage:
+// Messages' window does it). The network's own echo then shows it. An error is a *Refused, an *Unsure or a fault.
+type Actor interface {
+	// React puts the owner's reaction on a message, or takes it off.
+	React(ctx context.Context, login *bridgev2.UserLogin, m *database.Message, emoji string, on bool) error
+	Edit(ctx context.Context, login *bridgev2.UserLogin, m *database.Message, text string) error
+	Unsend(ctx context.Context, login *bridgev2.UserLogin, m *database.Message) error
+	// Delete takes a message away for the owner only.
+	Delete(ctx context.Context, login *bridgev2.UserLogin, m *database.Message) error
+	// NewChat sends a first message to people by phone number or email, and gives the chat's ID.
+	NewChat(ctx context.Context, login *bridgev2.UserLogin, people []string, text string) (networkid.PortalID, error)
+	// MarkUnread marks a chat unread on the network too, in the background.
+	MarkUnread(ctx context.Context, login *bridgev2.UserLogin, chat networkid.PortalID)
+	// FetchFile gets a message's file that the network keeps elsewhere, so that it can be shown (iCloud's). Done already: nil.
+	FetchFile(ctx context.Context, login *bridgev2.UserLogin, m *database.Message) error
+}
+
+// Refused: it was not done, and why, in words for the owner.
+type Refused struct{ Message string }
+
+func (e *Refused) Error() string { return e.Message }
+
+// Unsure: it may or may not have been done.
+type Unsure struct{ Message string }
+
+func (e *Unsure) Error() string { return e.Message }
 
 // Stream is a video's playable link on the network's CDN, for the owner's phone or page to play straight from
 // there (ReelStream). ExpiresAt is when the link stops working (zero: not known).
@@ -120,8 +159,7 @@ func DefaultConfig(c bridgev2.NetworkConnector) error {
 
 // BridgeConfig is the same for every network: one local user who may do everything, split
 // portals (every chat belongs to exactly one login, so to one account), no spaces, tags and mutes
-// taken from the network only when a chat is first created (archive and unread are HACHI's
-// own after that), and chats removed when an account is removed by the owner.
+// taken from the network whenever its word changes (store.SetInboxFromNetwork), and chats removed when an account is removed by the owner.
 func BridgeConfig() *bridgeconfig.BridgeConfig {
 	del := bridgeconfig.CleanupOnLogout{Private: bridgeconfig.CleanupActionDelete, Relayed: bridgeconfig.CleanupActionDelete,
 		SharedNoUsers: bridgeconfig.CleanupActionDelete, SharedHasUsers: bridgeconfig.CleanupActionDelete}
@@ -134,9 +172,7 @@ func BridgeConfig() *bridgeconfig.BridgeConfig {
 		SplitPortals:                  true,
 		BridgeStatusNotices:           "none",
 		UnknownErrorMaxAutoReconnects: 10,
-		TagOnlyOnCreate:               true,
 		OnlyBridgeTags:                []event.RoomTag{event.RoomTagFavourite, event.RoomTagLowPriority},
-		MuteOnlyOnCreate:              true,
 		DeduplicateMatrixMessages:     true,
 		// 0: portal events are handled in the caller's goroutine, in order. QueueMatrixEvent then
 		// returns after the network answered, which the send path relies on.
@@ -209,6 +245,7 @@ func Open(net Network, dataDir string, st *store.Store, log zerolog.Logger, hook
 			}
 		},
 		Activity: func(receiver string) { b.activity.Store(receiver, time.Now()) },
+		ChatKind: net.ChatKind,
 	})
 	b.Matrix.MessageRequests = net.MessageRequests
 	if net.HistoryUnread != nil {
@@ -216,7 +253,11 @@ func Open(net Network, dataDir string, st *store.Store, log zerolog.Logger, hook
 			return net.HistoryUnread(ctx, conn, portal)
 		}
 	}
-	b.BR = bridgev2.NewBridge(networkid.BridgeID(net.BridgeID), db, log, BridgeConfig(), b.Matrix, conn,
+	cfg := BridgeConfig()
+	if net.AllHistory {
+		cfg.Backfill.Queue.BatchSize, cfg.Backfill.Queue.BatchDelay, cfg.Backfill.Queue.MaxBatches = 2000, 1, -1
+	}
+	b.BR = bridgev2.NewBridge(networkid.BridgeID(net.BridgeID), db, log, cfg, b.Matrix, conn,
 		func(br *bridgev2.Bridge) bridgev2.CommandProcessor { return commands.NewProcessor(br) })
 	return b, nil
 }

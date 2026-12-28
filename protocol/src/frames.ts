@@ -53,14 +53,10 @@ const JSON_LIMITS = { maxDepth: 32, maxKeys: 50_000 };
 // ---- connector -> cloud ----
 
 /**
- * Values for hello.capabilities. "media.v1": get_media streams chunks under ack flow control
- * (ChunkWindow). "gmail.v1": the connector runs Gmail accounts (gmail_connect, compose_email, Gmail chats).
- * "drafts.v1": the connector keeps draft requests' texts (draft_store_put / _get / _set_text / _delete).
- * "delegations.v1": its request store also takes delegation requests (dlg_ ids) in draft_store_put / _get / _delete.
+ * Values for hello.capabilities: what one computer may do and another not.
+ * "gmail.v1": the connector runs Gmail accounts (gmail_connect, compose_email, Gmail chats).
  * "attachments.v1": it keeps uploads (upload_store_*, discard_upload), sends them (send_message /
  * compose_email attachmentId) and keeps one with a draft (draft_store_set_text attachmentId).
- * "viewers.v1" (added 2026-10-31): it takes the cloud's `viewers` frame (how many browser /live
- * sockets are open) and polls Gmail faster while one is.
  * "list-source.v1" (added 2026-10-31): list_chats takes `source` (beeper or gmail, first page only).
  * "email-html.v1" (added 2026-11-04): it answers get_email_html, so the owner's page can show an email's HTML.
  * "chat-login.v1" (added 2026-11-05): it lists J-Inbox's chat apps and connects, reconnects them through Beeper's own sign-in
@@ -80,15 +76,8 @@ const JSON_LIMITS = { maxDepth: 32, maxKeys: 50_000 };
  * owner's page or app to stream). Only a connector on hachi-bridged says it.
  * "pin.v1" (added 2026-11-12): it answers pin_chat (the owner pins a chat to the top of their lists, or unpins it: a flag
  * kept on the owner's computer, the network not told). Only a connector on hachi-bridged says it.
- * "media-lanes.v1" (added 2026-11-11): it streams MAX_MEDIA_STREAMS_TOTAL downloads at once (not only
- * MAX_CONCURRENT_MEDIA_STREAMS), and they do not count toward its MAX_INFLIGHT_REQUESTS: the room gives each lane its own streams (media-lanes.ts).
- * "upload-hold.v1" (added 2026-11-18, task #47): it answers upload_store_hold (an agent's own upload kept with its
- * compose_email approval until the owner decides, at most 7 days), so an agent may attach a file to a new email.
- * "draft-recipient-preview.v1" (task #132): it answers draft_recipient_preview for the room's owner notification.
  * "email-forward.v1" (task #181): it answers forward_email and send_message's replyAll false (Gmail). The web shows
  * Forward and Reply (to the sender only) only for such a computer.
- * "typing.v1" (task #239): it takes the cloud's `typing_ok` frame, and sends `typing` events only once that came on the
- * socket (a cloud that never says it, an older one, would close the socket on the unknown kind).
  * "gmail-folders.v1" (task #356): Gmail threads carry mailCategory and mailLabels (mail.ts), list_chats takes mailFolder and
  * mailInbox (a Gmail folder of one address or all of them; Hachi's Inbox per the owner's Show in Inbox), and it answers
  * email_label (star, trash, spam and their way back). The web shows the folders and those actions only for such a computer.
@@ -104,7 +93,7 @@ const JSON_LIMITS = { maxDepth: 32, maxKeys: 50_000 };
  * "read-up-to.v1" (task #508): list_chats and unread_summary take skipReadUpTo (actions.ts, a cloudParam: the owner's list
  * marks, read-marks.ts), and it leaves out the chats a Mark all read in HACHI already made read (Gmail is asked with after:,
  * so the older threads are never listed). The cloud sends skipReadUpTo only to a computer that says it: an older one refuses
- * the unknown param (BAD_PARAMS). A connector leaves it out of a hello to a cloud that takes only HELLO_CAPABILITIES_BEFORE.
+ * the unknown param (BAD_PARAMS).
  * "read-up-to.v2" (task #508, HAC-231): all "read-up-to.v1" says, and list_chats takes pageLimit
  * (actions.ts, a cloudParam: a page of up to MAX_WALK_PAGE_LIMIT chats the cloud asks for itself). It takes v1's place in the
  * hello, so the hello says no more than before; the cloud still takes v1 (READ_UP_TO_V1) from an older computer, and asks it
@@ -112,8 +101,7 @@ const JSON_LIMITS = { maxDepth: 32, maxKeys: 50_000 };
  * "read-up-to.v3" (task #508, cloud-1; CAPABILITIES.readUpTo now): all "read-up-to.v2" says, and list_chats takes skipReadChats
  * (actions.ts, a cloudParam: the owner's own read marks of chats, read-marks.ts chatReadUpTo), and leaves out the chats they
  * read while it builds the page (Gmail and the chat apps; an Outlook mailbox lists as before), so the cloud need not ask for
- * more pages to fill an agent's unread list. It takes v2's place in the hello (a new name beside it would be a 33rd for a
- * hosted inbox, which a cloud from before refuses: HELLO_CAPABILITIES_BEFORE); the cloud still takes v2 (READ_UP_TO_V2) and v1
+ * more pages to fill an agent's unread list. It takes v2's place in the hello; the cloud still takes v2 (READ_UP_TO_V2) and v1
  * from an older computer, and asks it as before.
  * "outlook.v1" (HAC-152) enables direct primary mailboxes. "outlook-inventory.v1" answers the Worker's complete
  * directory check. "outlook-draft-key.v1" accepts the editor's creation key. "upload-release.v1" checks a single
@@ -127,10 +115,14 @@ const JSON_LIMITS = { maxDepth: 32, maxKeys: 50_000 };
  * folder) in the cloud's walk (its pages, with pageLimit) ends: it is the chats unread_summary counts, read from what the computer
  * has synced (no Microsoft Graph page), newest first, and says hasMore false at its end. Everyone else's (no pageLimit: the
  * owner's, triage's, an agent's own) pages Graph as before. The cloud lists unread first (room.ts relayInner walkFirst) on a computer with
- * an Outlook mailbox only when it says this (room-read-marks.ts unreadListEnds). Said with "outlook.v1"; a connector leaves
- * it out first of a hello to a cloud that takes only HELLO_CAPABILITIES_BEFORE, which never reads it.
+ * an Outlook mailbox only when it says this (room-read-marks.ts unreadListEnds). Said with "outlook.v1".
+ * "send-outcome.v1" (task #602): it keeps the key of every chat message it sends for good, and ok means the network took it
+ * (send_message, react; MessageItem.sendStatus says the rest); a key asked again answers what became of that message and never
+ * sends it twice; send_message takes retryMessageID. Only such a computer is asked again by itself after a lost answer.
+ * Gone (2026-12-23, task #584), what every computer does by then: "media.v1", "drafts.v1", "delegations.v1", "viewers.v1",
+ * "media-lanes.v1", "upload-hold.v1", "draft-recipient-preview.v1", "typing.v1". Older ones still say them; nothing reads them.
  */
-export const CAPABILITIES = { media: "media.v1", gmail: "gmail.v1", outlook: "outlook.v1", outlookInventory: "outlook-inventory.v1", outlookDraftKey: "outlook-draft-key.v1", drafts: "drafts.v1", delegations: "delegations.v1", attachments: "attachments.v1", viewers: "viewers.v1", listSource: "list-source.v1", uploadRead: "upload-read.v1", emailHtml: "email-html.v1", chatLogin: "chat-login.v1", chatLoginWebsite: "chat-login-website.v1", chatLoginRequest: "chat-login-request.v1", sync: "sync.v1", mediaLanes: "media-lanes.v1", mediaResolve: "media-resolve.v1", reelStream: "reel-stream.v1", pin: "pin.v1", uploadHold: "upload-hold.v1", uploadRelease: "upload-release.v1", draftRecipientPreview: "draft-recipient-preview.v1", emailForward: "email-forward.v1", typing: "typing.v1", gmailFolders: "gmail-folders.v1", gmailUnsubscribe: "gmail-unsubscribe.v1", gmailDrafts: "gmail-drafts.v1", gmailCompose: "gmail-compose.v1", mailSignature: "mail-signature.v1", readUpTo: "read-up-to.v3", chatLoginMacWindow: "chat-login-mac-window.v1", outlookUnreadList: "outlook-unread-list.v1" } as const;
+export const CAPABILITIES = { gmail: "gmail.v1", outlook: "outlook.v1", outlookInventory: "outlook-inventory.v1", outlookDraftKey: "outlook-draft-key.v1", attachments: "attachments.v1", listSource: "list-source.v1", uploadRead: "upload-read.v1", emailHtml: "email-html.v1", chatLogin: "chat-login.v1", chatLoginWebsite: "chat-login-website.v1", chatLoginRequest: "chat-login-request.v1", sync: "sync.v1", mediaResolve: "media-resolve.v1", reelStream: "reel-stream.v1", pin: "pin.v1", uploadRelease: "upload-release.v1", emailForward: "email-forward.v1", gmailFolders: "gmail-folders.v1", gmailUnsubscribe: "gmail-unsubscribe.v1", gmailDrafts: "gmail-drafts.v1", gmailCompose: "gmail-compose.v1", mailSignature: "mail-signature.v1", readUpTo: "read-up-to.v3", chatLoginMacWindow: "chat-login-mac-window.v1", outlookUnreadList: "outlook-unread-list.v1", sendOutcome: "send-outcome.v1" } as const;
 
 /**
  * Task #508 (HAC-231): what a computer from before "read-up-to.v2" says: it takes skipReadUpTo, not pageLimit. The cloud
@@ -143,17 +135,8 @@ export const READ_UP_TO_V1 = "read-up-to.v1";
  */
 export const READ_UP_TO_V2 = "read-up-to.v2";
 
-/** hello.capabilities' most (task #508: was 32, which every capability and BRIDGED_CAPABILITY together had reached). */
+/** hello.capabilities' most (task #508: was 32). */
 export const MAX_HELLO_CAPABILITIES = 64;
-/**
- * Task #508: what a cloud from before takes in hello.capabilities at most; it refuses a hello with more as an invalid frame
- * (closes with CLOSE_CODES.BAD_FRAME, "Invalid frame.", before any welcome; a connector takes a 4400 there with no reason, which
- * something on the way dropped, as that too). A connector says everything (up to
- * MAX_HELLO_CAPABILITIES), and to a cloud that refused that, at most this many, leaving out first what the cloud does without
- * as before (connector cloud-link.ts HELLO_LEAVE_OUT: "outlook-unread-list.v1", then "read-up-to.v3"), until a connection
- * welcomed with it ends: then everything again.
- */
-export const HELLO_CAPABILITIES_BEFORE = 32;
 
 /**
  * In hello.capabilities beside CAPABILITIES (added 2026-11-11), not one of them: the connector's chats go
@@ -172,7 +155,7 @@ export const helloFrame = object({
   platform: object({ os: string({ min: 1, max: 32 }), arch: string({ min: 1, max: 32 }) }),
   /** Connected network display names, e.g. ["WhatsApp","iMessage"]. */
   networks: array(networkName, { max: 50 }),
-  /** Optional feature flags for additive evolution, e.g. "media.v1". At most MAX_HELLO_CAPABILITIES (a cloud from before: 32). */
+  /** Optional feature flags for additive evolution, e.g. "gmail.v1". At most MAX_HELLO_CAPABILITIES. */
   capabilities: optional(array(string({ min: 1, max: 64, pattern: /^[a-z0-9._-]+$/ }), { max: MAX_HELLO_CAPABILITIES })),
 });
 
@@ -243,7 +226,7 @@ export const statusEvent = object({
  * Beeper Desktop says nothing). `who`: each one's participant id as a message's senderID has it, and name as its
  * senderName; empty: nobody any more. `until`: when the latest of them runs out (at most TYPING_MAX_MS after `ts`, the
  * same computer's clock) unless another event comes; there while someone types. Live only: the cloud relays it to the
- * owner's pages and keeps nothing; the connector never holds one back for later. Sent only by a "typing.v1" connector,
+ * owner's pages and keeps nothing; the connector never holds one back for later. Sent
  * only on a socket where the cloud said `typing_ok`.
  */
 export const typingEvent = refine(
@@ -311,7 +294,7 @@ export const cancelFrame = object({ type: literal("cancel"), id: requestId });
 export const ackFrame = object({ type: literal("ack"), id: requestId, seq: integer({ min: 0, max: MAX_CHUNKS }) });
 
 /**
- * Added 2026-10-31 ("viewers.v1" connectors only): how many of the owner's browser /live sockets
+ * Added 2026-10-31: how many of the owner's browser /live sockets
  * are open, sent after welcome and whenever it changes between none and some. A count, nothing
  * else (no session, no tab). The connector polls Gmail every GMAIL_POLL_ACTIVE_INTERVAL_MS while
  * count > 0, else every GMAIL_POLL_INTERVAL_MS; a connector that never got one assumes none.
@@ -319,7 +302,7 @@ export const ackFrame = object({ type: literal("ack"), id: requestId, seq: integ
 export const viewersFrame = object({ type: literal("viewers"), count: integer({ min: 0, max: 1000 }) });
 
 /**
- * Added 2026-11-29 (task #239, "typing.v1" connectors only): this cloud takes `typing` events. Sent once, right after
+ * Added 2026-11-29 (task #239): this cloud takes `typing` events. Sent once, right after
  * welcome; the connector sends none on a socket that did not get it (an older cloud closes the socket on the unknown
  * kind), so the two may be deployed in either order.
  */

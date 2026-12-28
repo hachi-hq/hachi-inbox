@@ -62,6 +62,8 @@ export const TENANT_PROXY_HOSTD_VERSION = "0.2.1";
  * them in its welcome (`proxyChecks`) only to a hostd this new or newer; hostd sends them only after that welcome.
  */
 export const PROXY_CHECKS_HOSTD_VERSION = "0.2.2";
+/** Task #590: the first hostd that takes manifestTenant.proxyBackup (an older one refuses the whole manifest: strict schema). */
+export const PROXY_BACKUP_HOSTD_VERSION = "0.2.6";
 /** A proxy URL without its user and password: what a page or a log may show. */
 export function proxyHost(url: string): string {
   const m = /^([a-z0-9]+):\/\/(?:[^@/]*@)?([^/]+)\/?$/.exec(url);
@@ -181,6 +183,12 @@ export const manifestTenant = object({
    * hostd of TENANT_PROXY_HOSTD_VERSION or newer, which reports back the rev its running container started with.
    */
   proxyRev: optional(proxyRev),
+  /**
+   * Task #590: the address its inbox moves to by itself when `proxy` dies, written like it (CONTAINER.proxyBackupFile). A new,
+   * changed or removed one has no rev and restarts nothing: the container reads it at its next start. Only to a hostd of
+   * PROXY_BACKUP_HOSTD_VERSION or newer.
+   */
+  proxyBackup: optional(proxyURL),
 });
 export type ManifestTenant = Infer<typeof manifestTenant>;
 
@@ -332,6 +340,8 @@ export const CONTAINER = {
   ownDataKeyFile: "/data/data-key",
   /** Task #161: the tenant's proxy (manifestTenant.proxy), when it has one. */
   proxyFile: "/run/hachi/proxy",
+  /** Task #590: the address that takes over when that one dies, written the same way, when it has one. */
+  proxyBackupFile: "/run/hachi/proxy-backup",
   /** hachi-bridged (bridged/): our own bridges, serving the Beeper API's subset the connector calls, inside the container only. */
   bridgedURL: "http://127.0.0.1:23375",
   /** hachi-bridged's --data: its store.db, the networks' databases, media, cache, LOCK. */

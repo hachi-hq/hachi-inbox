@@ -15,14 +15,14 @@ import {
   CHAT_APP_KEYS,
   CAPABILITIES,
   CLOSE_CODES,
+  CONNECTOR_ACTION_NAMES,
   ChunkWindow,
   HEARTBEAT_TIMEOUT_MS,
-  HELLO_CAPABILITIES_BEFORE,
-  MAX_HELLO_CAPABILITIES,
   MAX_INFLIGHT_REQUESTS,
   MAX_MEDIA_STREAMS_TOTAL,
   MEDIA_TIMEOUT_MS,
   SEND_WITH_FILE_TIMEOUT_MS,
+  sendsFiles,
   PROTOCOL_VERSION,
   backoffDelay,
   encodeFrame,
@@ -30,6 +30,7 @@ import {
   isActionName,
   isOutlookID,
   isCloudAction,
+  isSendAction,
   makeError,
   networkName,
   parse,
@@ -37,6 +38,7 @@ import {
   requestId,
   shouldReconnect,
   versionString,
+  type ConnectorActionName,
   type ConnectorFrame,
   type ErrorBody,
   type ErrorCode,
@@ -53,41 +55,20 @@ export type LinkStatus = "idle" | "connecting" | "connected" | "disconnected" | 
 export type StopReason = "shutdown" | "revoked" | "unauthenticated" | "replaced" | "version";
 export type LinkState = { status: LinkStatus; since: number; closeCode?: number; reason?: StopReason };
 
-/** Actions this computer never runs for an agent, whoever relays them (remove_account, chat_apps, chat_login_*, sync_pull: the replica is the owner's page's; pin_chat: where a chat sits is the owner's; task #356 email_label and email_unsubscribe: the owner's mail is the owner's to file; the owner's Gmail drafts and their correspondents are the owner's). */
-export const NEVER_FOR_AGENTS: ReadonlySet<string> = new Set(["outlook_inventory", "outlook_connect", "outlook_folders", "outlook_move", "remove_account", "set_account_paused", "chat_apps", "chat_login_start", "chat_login_poll", "chat_login_submit", "chat_login_website", "chat_login_request", "chat_login_cancel", "sync_pull", "resolve_media", "reel_stream", "pin_chat", "draft_recipient_preview", "email_label", "email_unsubscribe", "email_draft_save", "email_draft_get", "email_draft_delete", "mail_recipients", "mail_signature"]);
-
-/** Capabilities only hachi-bridged has the routes for (Beeper answers them 404): the hello says them only on it (`bridged`). */
-const BRIDGED_ONLY: ReadonlySet<string> = new Set([CAPABILITIES.mediaResolve, CAPABILITIES.reelStream, CAPABILITIES.pin, CAPABILITIES.chatLoginRequest]);
 /**
- * Task #508: the reason a cloud from before closes a hello it refuses for its length with (BAD_FRAME, origin/main room.ts
- * onConnectorMessage: parseConnectorFrame failed). Its other 4400s before a welcome say otherwise.
+ * The owner's own actions (humanOnly) not refused here when the caller is an agent. The cloud asks for them itself: an
+ * agent's draft and files, an email's page, an approved Outlook send, Gmail's sign-in. The last three are gone (HAC-63) and answer so to anyone.
  */
-export const HELLO_REFUSED = "Invalid frame.";
+const NOT_REFUSED_FOR_AGENTS: ReadonlySet<ConnectorActionName> = new Set<ConnectorActionName>([
+  "draft_store_put", "draft_store_get", "draft_store_set_text", "draft_store_delete",
+  "upload_store_begin", "upload_store_chunk", "upload_store_commit", "upload_store_delete", "upload_store_hold", "upload_store_read", "discard_upload",
+  "get_email_html", "outlook_prepare", "gmail_connect", "set_todo", "get_older_unread", "add_older_unread",
+]);
+/** Actions this computer never runs for an agent, whoever relays them: a new humanOnly action is on it unless listed above. */
+export const NEVER_FOR_AGENTS: ReadonlySet<string> = new Set(CONNECTOR_ACTION_NAMES.filter((n) => ACTIONS[n].humanOnly && !NOT_REFUSED_FOR_AGENTS.has(n)));
+
 /** Capabilities only a connector with Outlook (outlookReady) says. */
 const OUTLOOK_ONLY: ReadonlySet<string> = new Set([CAPABILITIES.outlook, CAPABILITIES.outlookInventory, CAPABILITIES.outlookDraftKey, CAPABILITIES.outlookUnreadList]);
-
-/**
- * Task #508: what a hello that must say fewer capabilities leaves out, first to last: what the cloud does without as before
- * ("outlook-unread-list.v1": a cloud from before never reads it; "read-up-to.v3": it lists unread chats as before, all of
- * them, for it to sort).
- */
-export const HELLO_LEAVE_OUT: readonly string[] = [CAPABILITIES.outlookUnreadList, CAPABILITIES.readUpTo];
-
-/**
- * Task #508: a hello's capabilities within `most`: MAX_HELLO_CAPABILITIES for a current cloud, HELLO_CAPABILITIES_BEFORE for one
- * from before (it refuses more as an invalid frame; CloudLink says that many once it has). Past it, HELLO_LEAVE_OUT's go first,
- * in its order; past it still (no capability of today's: a test holds it), the last ones, bridged.v1 kept (the page reads it).
- */
-export function helloCapabilities(caps: readonly string[], most: number): string[] {
-  let out = [...caps];
-  for (const c of HELLO_LEAVE_OUT) {
-    if (out.length <= most) return out;
-    out = out.filter((x) => x !== c);
-  }
-  if (out.length <= most) return out;
-  const bridged = out.includes(BRIDGED_CAPABILITY);
-  return [...out.filter((c) => c !== BRIDGED_CAPABILITY).slice(0, Math.max(0, most - (bridged ? 1 : 0))), ...(bridged ? [BRIDGED_CAPABILITY] : [])];
-}
 
 export type RequestLog = { action: string; ok: boolean; code?: ErrorCode; ms: number; caller?: { type: "human" | "agent"; name?: string }; app?: string };
 
@@ -128,8 +109,6 @@ export type CloudLinkOptions = {
   /** "sync.v1" goes in the hello only while this says so (inbox.db open, its first build started). Without it: never. */
   outlookReady?: boolean;
   syncReady?: () => boolean;
-  /** The chats go through hachi-bridged, not Beeper: the hello says BRIDGED_CAPABILITY too. */
-  bridged?: boolean;
   /**
    * Task #414: "chat-login-mac-window.v1" goes in the hello only while this says so (a hosted inbox with a sign-in window on its
    * Mac: the self-hosted Mac app's). Without it: never (a Mac's own connector has its window without saying it).
@@ -137,7 +116,7 @@ export type CloudLinkOptions = {
   macWindow?: () => boolean;
   /** After every welcome (first connect and reconnects): re-sync, Beeper events are at-most-once. */
   onWelcome?: () => void;
-  /** The cloud's `viewers` frame ("viewers.v1"): how many browser pages are open; 0 again when the link drops. */
+  /** The cloud's `viewers` frame: how many browser pages are open; 0 again when the link drops. */
   onViewers?: (count: number) => void;
   onState?: (s: LinkState) => void;
   onRequest?: (r: RequestLog) => void;
@@ -247,15 +226,6 @@ export class CloudLink {
   private readonly o: Required<Pick<CloudLinkOptions, "maxConcurrent" | "maxPending" | "welcomeTimeoutMs" | "connectTimeoutMs" | "unauthRetries" | "supersededDelayMs" | "stableMs" | "heartbeatTimeoutMs" | "maxBufferedEventBytes">> & CloudLinkOptions;
   /** Task #239: the cloud said `typing_ok` on the current socket (reset with each new one). */
   private typingOk = false;
-  /**
-   * Task #508: the next hellos say at most HELLO_CAPABILITIES_BEFORE: a cloud refused a longer one (cloudRefusedHello), as one
-   * from before does. Until a connection welcomed with it ends, however long it lived: the next hello says everything again (a
-   * cloud's deploy, a new version or a rollback, ends every connection, so a new cloud gets the whole list from its first one;
-   * one from before refuses at most one hello for each welcomed connection, and a short one still counts toward the backoff).
-   */
-  private shortHello = false;
-  /** Task #508: the current socket's hello said more than HELLO_CAPABILITIES_BEFORE (false until it is sent). */
-  private longHello = false;
   /** Answers produced after their request was already answered (by the watchdog); for tests. */
   answeredLate = 0;
   state: LinkState = { status: "idle", since: Date.now() };
@@ -306,7 +276,6 @@ export class CloudLink {
     this.ws = ws;
     this.welcome = null;
     this.typingOk = false;
-    this.longHello = false;
     // Covers the upgrade and the welcome: a request lost after sleep or a Wi-Fi change may never
     // produce onopen or onclose.
     clearTimeout(this.connectTimer);
@@ -348,13 +317,12 @@ export class CloudLink {
     if (gen !== this.gen) return;
     const beeperVersion = typeof info?.beeperVersion === "string" && parse(versionString, info.beeperVersion).ok ? info.beeperVersion : null;
     const networks = (Array.isArray(info?.networks) ? info.networks : []).filter((n) => parse(networkName, n).ok).slice(0, 50);
-    // sync.v1 only with an inbox to answer sync_pull from (the cloud and the pages rely on it); what only hachi-bridged does, only on it.
+    // sync.v1 only with an inbox to answer sync_pull from (the cloud and the pages rely on it).
     // None of the retired ones (To do, HAC-63): an older cloud then asks none of its actions, and an older page falls back to Unread.
     // Task #508: "read-up-to.v3" (list_chats and unread_summary take skipReadUpTo; HAC-231: list_chats takes pageLimit; cloud-1:
-    // and skipReadChats) on every computer, in place of v2 and v1. Everything, up to MAX_HELLO_CAPABILITIES, to a current cloud
-    // (a hosted inbox and the self-hosted Mac app alike); at most the 32 a cloud from before takes once one refused more (shortHello).
-    const capabilities = helloCapabilities([...Object.values(CAPABILITIES).filter((c) => (!OUTLOOK_ONLY.has(c) || this.o.outlookReady !== false) && (c !== CAPABILITIES.sync || this.syncReady()) && (c !== CAPABILITIES.chatLoginMacWindow || this.macWindow()) && (!BRIDGED_ONLY.has(c) || !!this.o.bridged)), ...(this.o.bridged ? [BRIDGED_CAPABILITY] : [])], this.shortHello ? HELLO_CAPABILITIES_BEFORE : MAX_HELLO_CAPABILITIES);
-    const sent = this.sendFrame({
+    // and skipReadChats) on every computer, in place of v2 and v1.
+    const capabilities = [...Object.values(CAPABILITIES).filter((c) => (!OUTLOOK_ONLY.has(c) || this.o.outlookReady !== false) && (c !== CAPABILITIES.sync || this.syncReady()) && (c !== CAPABILITIES.chatLoginMacWindow || this.macWindow())), BRIDGED_CAPABILITY];
+    this.sendFrame({
       type: "hello",
       v: PROTOCOL_VERSION,
       deviceID: this.o.deviceID,
@@ -364,23 +332,6 @@ export class CloudLink {
       networks,
       capabilities,
     });
-    this.longHello = sent && capabilities.length > HELLO_CAPABILITIES_BEFORE;
-  }
-
-  /**
-   * Task #508: whether the cloud refused this socket's hello for its length: it said more than HELLO_CAPABILITIES_BEFORE and the
-   * cloud closed the socket with BAD_FRAME (4400) and HELLO_REFUSED before any welcome, as a cloud from before does (its hello
-   * validator takes 32). Not after a welcome, never for a hello within 32, which no cloud refuses for its length, and not for
-   * the cloud's other 4400s before a welcome ("Too many frames.": the device's frames a minute, kept across its sockets;
-   * "hello does not match this device."): those are ordinary closes, the hello unchanged. A 4400 with no reason is taken as
-   * refused too: every 4400 a cloud sends has one (room.ts, room-hub.ts, fleet.ts, main and dev; this side never closes with
-   * 4400), so something on the way dropped it; said short once costs little (shortHello ends with the next welcomed
-   * connection), never said short there would never connect.
-   */
-  private cloudRefusedHello(welcomed: boolean, code: number, reason: string | undefined): boolean {
-    const long = this.longHello;
-    this.longHello = false;
-    return long && !welcomed && code === CLOSE_CODES.BAD_FRAME && (reason === HELLO_REFUSED || !reason);
   }
 
   private onFrame(data: unknown) {
@@ -501,19 +452,6 @@ export class CloudLink {
     // Nobody can be watching through a link that is gone; the next welcome brings a fresh count.
     if (wasWelcomed) this.viewers(0);
     if (this.stopping) return;
-    // Task #508: a connection that was welcomed ended (however long it lived): the next hello says everything again (shortHello).
-    if (wasWelcomed) this.shortHello = false;
-    // Task #508: a cloud from before refused a hello with more capabilities than it takes: say at most those from now on, and
-    // connect again at once (backoff's first step; no attempt counted, the next hello is one it takes). Never twice in a row:
-    // a hello within HELLO_CAPABILITIES_BEFORE is never refused for its length, so another refusal is an ordinary close.
-    if (this.cloudRefusedHello(wasWelcomed, code, reason)) {
-      this.shortHello = true;
-      const delay = (this.o.backoff ?? backoffDelay)(0);
-      this.setState({ status: "disconnected", closeCode: code });
-      this.log("cloud: hello refused, saying fewer capabilities (a cloud from before)", { code, retryMs: delay, capabilities: HELLO_CAPABILITIES_BEFORE });
-      this.reconnectTimer = setTimeout(() => this.connect(), delay);
-      return;
-    }
     // A 4401 can come from a cloud that closed a slow hello with it (older clouds) or a passing
     // fault: only the same answer several times in a row means the credential is really rejected.
     if (code === CLOSE_CODES.UNAUTHENTICATED && ++this.unauthStreak <= this.o.unauthRetries) {
@@ -572,13 +510,13 @@ export class CloudLink {
     // Agent draft cards stay in Hachi. The only agent mail sent through Graph
     // comes with the audience proof resolved before a human approved it.
     const unsanctioned = outlook && (f.action === "draft_reply" ||
-      (["send_message", "compose_email", "forward_email"].includes(f.action) && !f.outlookVersion));
+      (isSendAction(f.action) && !f.outlookVersion));
     if ((NEVER_FOR_AGENTS.has(f.action) || unsanctioned) && f.caller?.type === "agent") {
       this.sendRes(f.id, { kind: "res", ok: false, error: makeError("NOT_ALLOWED", "Only the owner can do this, from the J-Inbox web page.") });
       this.o.onRequest?.({ action: f.action, ok: false, code: "NOT_ALLOWED", ms: 0, caller: f.caller });
       return;
     }
-    // "media-lanes.v1": streamed downloads have their own limit (the room's lanes together), are not among the
+    // Streamed downloads have their own limit (the room's lanes together), are not among the
     // requests in flight, and start at once beside the others instead of waiting in their queue.
     const media = ACTIONS[f.action].streamed;
     if (!media && this.pending.size - this.mediaActive >= this.o.maxPending) return this.refuse(f, "Too many requests in flight on this computer.");
@@ -588,12 +526,7 @@ export class CloudLink {
     if (app) e.app = app;
     this.pending.set(f.id, e);
     if (media) this.mediaActive++;
-    // A send with a file uploads it to Beeper (or Gmail) first: the cloud gives it longer, so do we.
-    // A forward (task #181) fetches the email's own files from Gmail and sends them: as long as a send with a file.
-    // Task #356: so do a send of several files and a Gmail draft's save or send. The same test as the cloud's relayInner
-    // (room.ts `long`): the req carries no timeout, so each side decides, and they must decide alike.
-    const withFile = typeof f.params.attachmentId === "string" || Array.isArray(f.params.attachmentIds) || typeof f.params.mailDraftId === "string" || f.action === "forward_email" || f.action === "email_draft_save";
-    const timeoutMs = media ? MEDIA_TIMEOUT_MS : withFile ? SEND_WITH_FILE_TIMEOUT_MS : (this.welcome?.requestTimeoutMs ?? 15_000);
+    const timeoutMs = media ? MEDIA_TIMEOUT_MS : sendsFiles(f.action, f.params) ? SEND_WITH_FILE_TIMEOUT_MS : (this.welcome?.requestTimeoutMs ?? 15_000);
     const margin = this.o.marginMs ?? Math.min(1000, Math.floor(timeoutMs / 10));
     const ctx: RunContext = { requestID: f.id, ...(f.outlookVersion ? { outlookVersion: f.outlookVersion } : {}), ...requestContext({ timeoutMs, marginMs: margin, cancel: e.ctl.signal }), ...(f.opId ? { opId: f.opId } : {}), ...(f.caller ? { caller: f.caller.type } : {}) };
     // Watchdog: answer before the cloud gives up, whatever the action is doing.
@@ -730,7 +663,7 @@ export class CloudLink {
    */
   sendEvent(f: EventFrame): boolean {
     if (this.state.status !== "connected" || !this.ws) return false;
-    // A typing event only where the cloud said it takes them ("typing.v1"): an older cloud closes the socket on the kind.
+    // A typing event only where the cloud said it takes them: an older cloud closes the socket on the kind.
     if (f.kind === "typing" && !this.typingOk) return false;
     if (f.kind !== "status" && (this.ws.bufferedAmount ?? 0) > this.o.maxBufferedEventBytes) return false;
     return this.sendFrame(f);

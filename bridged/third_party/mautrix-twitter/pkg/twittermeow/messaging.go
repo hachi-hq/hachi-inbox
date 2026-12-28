@@ -391,7 +391,7 @@ func (c *Client) SendRawEncryptedMessage(ctx context.Context, conversationID, me
 	pl := payload.NewSendMessageMutationPayload(payload.SendMessageMutationVariables{
 		ConversationID:               conversationID,
 		MessageID:                    messageID,
-		ConversationToken:            conversationToken,
+		ConversationToken:            &conversationToken,
 		EncodedMessageCreateEvent:    encodedMCE,
 		EncodedMessageEventSignature: sigPtr,
 	})
@@ -429,6 +429,7 @@ type SendEncryptedMessageOpts struct {
 	Attachments    []*payload.MessageAttachment
 	ReplyTo        *payload.ReplyingToPreview
 	Entities       []*payload.RichTextEntity
+	QuickReply     *payload.QuickReply // Hachi (task #602)
 }
 
 func buildUnencryptedMessageMutationPayload(
@@ -466,6 +467,7 @@ func buildUnencryptedMessageMutationPayload(
 	if len(opts.Entities) > 0 {
 		builder.SetEntities(opts.Entities)
 	}
+	builder.SetQuickReply(opts.QuickReply)
 
 	encodedMCE, encodedSig, err := builder.BuildForSend(ctx)
 	if err != nil {
@@ -510,12 +512,15 @@ type SendEncryptedEditOpts struct {
 // message event in the answer confirms the send even if GraphQL errors come with it.
 func (c *Client) sendMessageMutation(ctx context.Context, pl *payload.SendMessageMutationPayload, messageSend bool) (*response.SendMessageMutationResponse, error) {
 	token, err := c.ensureConversationToken(ctx, pl.Variables.ConversationID)
-	if err != nil {
+	// A chat whose key was just made here has no token yet; X takes the send without one (upstream 1b0d360).
+	if err != nil && !errors.Is(err, crypto.ErrKeyNotFound) && !errors.Is(err, response.ErrConversationDataMissing) {
 		return nil, fmt.Errorf("get conversation token: %w", err)
 	}
 
 	requestPayload := *pl
-	requestPayload.Variables.ConversationToken = token
+	if token != "" {
+		requestPayload.Variables.ConversationToken = &token
+	}
 
 	jsonBody, err := json.Marshal(&requestPayload)
 	if err != nil {
@@ -699,6 +704,7 @@ func (c *Client) SendEncryptedMessage(ctx context.Context, opts SendEncryptedMes
 	if len(opts.Entities) > 0 {
 		builder.SetEntities(opts.Entities)
 	}
+	builder.SetQuickReply(opts.QuickReply)
 
 	return c.sendBuiltMessage(ctx, builder, opts.ConversationID, messageID, true)
 }
@@ -984,7 +990,7 @@ func (c *Client) AcceptMessageRequest(ctx context.Context, conversationID, targe
 	sendMCE := &payload.SendMessageMutationVariables{
 		ConversationID:            conversationID,
 		MessageID:                 messageID,
-		ConversationToken:         token,
+		ConversationToken:         &token,
 		EncodedMessageCreateEvent: encodedMCE,
 	}
 	if encodedSig != "" {

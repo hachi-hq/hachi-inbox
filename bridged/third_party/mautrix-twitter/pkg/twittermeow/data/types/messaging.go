@@ -1,6 +1,11 @@
 package types
 
-import "go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
+import (
+	"time"
+
+	"github.com/hachi-hq/hachi-inbox/bridged/msgpart"
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
+)
 
 type MessageData struct {
 	ID                     string      `json:"id,omitempty"`
@@ -24,6 +29,13 @@ type MessageData struct {
 	// OriginalAttachments holds the raw payload attachments for reply preview storage.
 	// Populated during XChat message conversion and used to store in DB metadata.
 	OriginalAttachments []*payload.MessageAttachment `json:"-"`
+
+	// Hachi (task #602): what it is besides words and files, its buttons, the answers it offers, and how long it stays (of a
+	// timer: how long the chat's messages stay from now on).
+	Kind    msgpart.Kind                      `json:"-"`
+	Buttons []*payload.CallToAction           `json:"-"`
+	Choices *payload.QuickReplyOptionsRequest `json:"-"`
+	TTL     time.Duration                     `json:"-"`
 }
 
 type Message struct {
@@ -47,6 +59,8 @@ type ReplyData struct {
 	RecipientID string `json:"recipient_id,omitempty"`
 	SenderID    string `json:"sender_id,omitempty"`
 	Text        string `json:"text,omitempty"`
+
+	SenderName string `json:"-"` // Hachi (task #602)
 }
 
 type MessageReaction struct {

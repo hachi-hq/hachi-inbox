@@ -9,7 +9,8 @@
 // sentence together from pieces. How to write them: design/i18n.md.
 //
 // The language is chosen once, before the page's modules run, and changing it loads the page again; so a catalog may be
-// read anywhere, at module scope too, and nothing re-renders for it. English is the catalog itself. "pseudo" (the address
+// read anywhere, at module scope too, and nothing re-renders for it. The iPhone app's native screens are the exception
+// (task #557, `__hachiLiveLang` below): they switch in place, so what they show reads its words as it renders. English is the catalog itself. "pseudo" (the address
 // has ?lang=pseudo) wraps every word in ⟦ ⟧: whatever shows unwrapped was not taken out (test/browser i18n scenarios).
 // Task #222 (2026-11-27): "zh" (the address has ?lang=zh) is Chinese: a catalog that has its Chinese (messages()'s third
 // argument) speaks it, key by key; every other word stays English until its catalog has it. Skills' words are the first.
@@ -49,10 +50,15 @@ function initialLang(): Lang {
 
 // The page's first file (app.js) reads the address; the files it loads later (agents.js, chats.js, vault.js: each has
 // its own copy of this module) take the same language from the page, as the address may have changed by then.
-const G = globalThis as { __hachiLang?: Lang };
+// Task #557 (HAC-261): `__hachiLiveLang`, set before any module loads (the iPhone app's index.ts, with the choice it
+// keeps), makes every catalog follow setLang(): the app's native screens switch in place, keeping where the owner is and
+// what they typed. Nowhere else: a page loads again for a new language, and a catalog keeps the one it was made in.
+const G = globalThis as { __hachiLang?: Lang; __hachiLiveLang?: boolean };
 let lang: Lang = (G.__hachiLang ??= initialLang());
+const live = G.__hachiLiveLang === true;
+const langListeners = new Set<() => void>();
 
-/** The language this page speaks (fixed for the page's life). */
+/** The language this page speaks (fixed for the page's life; the iPhone app's native screens: until setLang). */
 export function currentLang(): Lang {
   return lang;
 }
@@ -61,6 +67,24 @@ export function currentLang(): Lang {
 export function setLangForTests(l: Lang): void {
   lang = l;
   G.__hachiLang = l;
+}
+
+/**
+ * Task #557: the language the catalogs speak from now on, where they follow it (`__hachiLiveLang`, the iPhone app);
+ * told to onLang's listeners. False, and nothing changes, anywhere else or when it is the language already.
+ */
+export function setLang(l: Lang): boolean {
+  if (!live || l === lang) return false;
+  lang = l;
+  G.__hachiLang = l;
+  for (const f of [...langListeners]) f();
+  return true;
+}
+
+/** Task #557: told after each setLang that changes the language (the iPhone app renders its screens again). */
+export function onLang(f: () => void): () => void {
+  langListeners.add(f);
+  return () => void langListeners.delete(f);
 }
 
 export function pseudo(s: string): string {
@@ -78,11 +102,50 @@ export type Translation<T extends Catalog> = {
  */
 export function messages<T extends Catalog>(area: string, en: T, zh?: Translation<T>): T {
   void area;
-  if (lang === "en") return en;
-  if (lang === "zh") return zh ? ({ ...en, ...zh } as T) : en;
+  return live ? following(en, zh) : speaking(lang, en, zh);
+}
+
+/** A catalog in one language. */
+function speaking<T extends Catalog>(l: Lang, en: T, zh?: Translation<T>): T {
+  if (l === "en") return en;
+  if (l === "zh") return zh ? ({ ...en, ...zh } as T) : en;
   const out: Catalog = {};
   for (const [k, v] of Object.entries(en)) out[k] = typeof v === "function" ? (((...a: never[]) => pseudo((v as (...p: never[]) => string)(...a))) as Message) : pseudo(v);
   return out as T;
+}
+
+/**
+ * Task #557: a catalog that speaks the language of the moment each time a word is read (the iPhone app's). The same keys,
+ * each a getter; a language's catalog is made once, when it is first read.
+ */
+function following<T extends Catalog>(en: T, zh?: Translation<T>): T {
+  return followed((l) => speaking(l, en, zh), en);
+}
+
+/**
+ * Task #557: words worked out from catalogs and kept (a list's names by kind, an empty list's two lines). Where the
+ * catalogs follow the language (the iPhone app) each is read again in the language of the moment, as a catalog's words
+ * are; anywhere else this is `make()`, made once.
+ */
+export function wordsFrom<T extends object>(make: () => T): T {
+  if (!live) return make();
+  const first = make();
+  const firstLang = lang;
+  // make() reads the catalogs, which speak the language of the moment: `followed` calls it only in the language asked for.
+  return followed((l) => (l === firstLang ? first : make()), first);
+}
+
+/** The same keys as `shape` (an array's indexes too), each a getter reading `make(language)`, made once per language. */
+function followed<T extends object>(make: (l: Lang) => T, shape: T): T {
+  const made = new Map<Lang, T>();
+  const now = (): Record<string, unknown> => {
+    let w = made.get(lang);
+    if (!w) made.set(lang, (w = make(lang)));
+    return w as Record<string, unknown>;
+  };
+  const out = (Array.isArray(shape) ? new Array(shape.length) : {}) as T;
+  for (const k of Object.keys(shape)) Object.defineProperty(out, k, { enumerable: true, get: () => now()[k] });
+  return out;
 }
 
 /**

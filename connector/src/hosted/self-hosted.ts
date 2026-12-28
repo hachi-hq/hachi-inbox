@@ -27,7 +27,7 @@ import { closeSync, existsSync, mkdirSync, openSync, writeSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { dirname, isAbsolute } from "node:path";
 import { CLOUD_URL_ENV, SELF_HOSTED_DEVICE_NAME } from "@j-inbox/protocol";
-import { DEFAULT_CLOUD_URL, bridgedURL, hostedEngine, loadConfig, saveConfig, validateCloudURL, type Paths } from "../config.ts";
+import { DEFAULT_CLOUD_URL, bridgedURL, loadConfig, saveConfig, validateCloudURL, type Paths } from "../config.ts";
 import { pairDevice } from "../pairing-client.ts";
 import type { ExitReason } from "../service.ts";
 import { CONNECTOR_VERSION } from "../version.ts";
@@ -139,7 +139,6 @@ export function ensureOwnDataKey(p: Paths): boolean {
 export async function pairSelfHosted(ctx: Ctx, log: (line: string) => void): Promise<boolean> {
   const { deps } = ctx;
   const cloudURL = validateCloudURL(deps.env[CLOUD_URL_ENV] || DEFAULT_CLOUD_URL);
-  const engine = hostedEngine(deps.env);
   const deviceName = selfHostedDeviceName(deps.env);
   const ctl = new AbortController();
   const off = deps.onSignal(() => ctl.abort());
@@ -167,7 +166,7 @@ export async function pairSelfHosted(ctx: Ctx, log: (line: string) => void): Pro
       });
       if (r.ok) {
         await ctx.secrets.set("device-token", r.deviceToken);
-        saveConfig(ctx.paths, { ...loadConfig(ctx.paths), cloudURL, deviceID: r.deviceID, deviceName, beeperURL: bridgedURL(deps.env), engine });
+        saveConfig(ctx.paths, { ...loadConfig(ctx.paths), cloudURL, deviceID: r.deviceID, deviceName, beeperURL: bridgedURL(deps.env) });
         ctx.audit.lifecycle("paired");
         log(`j-inbox: this inbox is linked to your Hachi account at ${new URL(cloudURL).host}.`);
         return true;

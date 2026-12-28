@@ -43,6 +43,7 @@ import {
   MAX_SEARCH_LIMIT,
   MAX_TITLE_LENGTH,
   MAX_SEND_TEXT_LENGTH,
+  MAX_START_CHAT_PEOPLE,
 } from "./limits.ts";
 import {
   accountID,
@@ -59,10 +60,10 @@ import {
   versionString,
 } from "./model.ts";
 import { errorBody, type ErrorCode } from "./error-schema.ts";
-import { planKeepParams, planLimitsView } from "./plans.ts";
+import { planLimitsView } from "./plans.ts";
 import { HACHI_CHAT_AT_DOCS, HACHI_CHAT_FILES_MAX, HACHI_CHAT_WITH_WHO_DOC, HACHI_CHAT_WITH_DURING_DOC, HACHI_CHAT_WITH_LEAD_DOC, HACHI_CHAT_WITH_PARTS_DOC, HACHI_CHAT_WITH_WHY_DOC, HACHI_CHAT_FILE_MAX_BYTES, HACHI_CHAT_IMAGE_SIDE_MAX, HACHI_CHAT_WITH_BIG_FILES_DOC, HACHI_CHAT_WITH_DIMS_DOC, HACHI_CHAT_WITH_PEOPLE_DOC, HACHI_CHAT_WITH_FILES_DOC, HACHI_CHAT_WITH_LONG_DOC, HACHI_SESSIONS_ALL_DOC, HACHI_SESSIONS_WITH_FROM_DOC, HACHI_PUPS_ALL_DOC, MAX_HACHI_SESSIONS_PER_PUP, MAX_PUPS, hachiChatAt, hachiChatPerson, hachiChatFileDims, hachiChatTextOrNone, hachiChatView, hachiPupView, hachiSessionID, hachiSessionTitle, hachiSessionView, pupFile, pupFilePath, pupFileSaved, pupFilesList, pupID, sessionOwnerID, MAX_PUP_FILE_BYTES, PUP_FILE_CHUNK_BYTES, pupInstructions, pupName, avatarCode, avatarCodeOrNone } from "./hachi-chat.ts";
 import { microsoftGuid, outlookAccount, outlookDraftMessageID, outlookGrant, outlookKey, parseOutlookAccountID, parseOutlookChatID } from "./outlook.ts";
-import { oauthToken } from "./gmail.ts";
+import { oauthToken, parseGmailAccountID } from "./gmail.ts";
 import { MAIL_FOLDERS, MAIL_LABELS, MAIL_LABEL_OPS, mailInboxSettings, mailInboxShown } from "./mail.ts";
 import { MAIL_RECIPIENTS_DEFAULT, MAIL_RECIPIENTS_MAX, MAX_EMAIL_FILES, MAX_MAIL_SIGNATURE_TEXT, MAX_EMAIL_RECIPIENTS, MAX_MAIL_RECIPIENT_QUERY, mailDraftID, mailDraftText, mailDraftView, mailFileRef, mailRecipient, mailRecipients, mailSubject } from "./mail-compose.ts";
 import { MAX_SNOOZES, snoozeItem } from "./snooze.ts";
@@ -86,6 +87,8 @@ import { decideAskParams, decideAskProblem, decideAskResult, listAsksParams, lis
 import { MAX_RECENT_CHANNELS, MAX_SHOWN_DELEGATIONS, delegationInstruction, delegationRequestID, delegationView, raftChannel } from "./delegations.ts";
 import { MAX_TRIAGE_BACKFILL, MAX_TRIAGE_CATEGORIES, MAX_TRIAGE_ITEMS, MAX_TRIAGE_PINS, triageKeyState, triageOwnKey, triageBackfill, triageCategory, triageCategoryChoice, triageCategoryDraft, triageCategoryDraftParams, triageCategoryID, triageCategoryItem, triageCategorySave, triageLabel, triagePin, triagePinBefore, triagePinTarget, triageRules, triageSettings, triageUsage, triageView, triageRouting, triageRoutingView, triageAgentAboutSave, triageRouteView, triageOverride, triageOverrideSave, triageOverrideSaveProblem, triageOverrideSaved, triageApprove, triageApproved, triageApprovalDeleted } from "./triage.ts";
 import { MAX_LIST_READ_MARKS, MAX_READ_MARKS, MAX_READ_MARKS_PER_SET, MAX_SKIP_READ_CHATS, chatReadUpTo, listReadMark, readMark } from "./read-marks.ts";
+import { accountMutes, muteWaitingList } from "./account-mutes.ts";
+import { chatDraft, setChatDraftParams, setChatDraftResult } from "./chat-drafts.ts";
 import { PUP_LIBRARY_TEMPLATES_MAX, pupLibraryCard, pupTemplateFileView, pupTemplateID, pupTemplateLang } from "./pup-library.ts";
 import { MAX_VAULT_FILE_BYTES, MAX_VAULT_FOLDER_NAME, MAX_VAULT_INLINE_PULL_BYTES, MAX_VAULT_NOTE, MAX_VAULT_QUERY_WORDS, MAX_VAULT_TEXT_PUSH_BYTES, VAULT_FOLDER_KIND, vaultDeleteResult, vaultID, vaultItem, vaultPullResult, vaultPushParams, vaultPushResult, vaultPutParams, vaultPutResult, vaultSearchParams, vaultSearchResult } from "./vault.ts";
 import { ARTIFACT_BASE_DOCS, ARTIFACT_FORMS_GET_DOCS, ARTIFACT_FORM_DOCS, ARTIFACT_FORM_UPDATE_DOCS, ARTIFACT_PAGE_DOCS, MAX_ARTIFACT_FILE_BYTES, MAX_ARTIFACT_FORM_FIELDS, MAX_ARTIFACT_NOTE, artifactCreateParams, artifactFileIndex, artifactFilesCheck, artifactFormChange, artifactFormSaveCheck, artifactGetParams, artifactGetResult, artifactID, artifactListParams, artifactListResult, artifactRequestCheck, artifactUpdateParams, artifactVersionNumber, artifactWriteResult, deleteHachiArtifactResult, getHachiArtifactFormResult, hachiArtifactView, listHachiArtifactsResult, saveHachiArtifactFormResult } from "./artifacts.ts";
@@ -93,10 +96,10 @@ import { MAX_HACHI_CONTEXT, listHachiContextResult } from "./hachi-context.ts";
 import { aiConsentSet, aiConsentView } from "./ai-consent.ts";
 import { HUB_MEMORY_FILE_MAX, hachiMemoryFile, hubFileHash } from "./hachi-hub.ts";
 import { ASK_FILES_MAX, QUESTION_PARTS_MAX, answerPartText, answerText, docusignDraftView, questionChoice, questionID, requestStory, handoffQuestionID, isHandoffQuestion, storyRequestID } from "./stories.ts";
-import { chatLastAgent, taskReportID } from "./asks.ts";
+import { chatLastAgent } from "./asks.ts";
 import { MAX_STORED_UPLOADS, MAX_UPLOAD_BYTES, MAX_UPLOAD_CHUNKS, fileName, uploadApprovalID, uploadChunkData, uploadID, uploadInfo, uploadOwner } from "./uploads.ts";
 import { syncPullParams, syncPullResult } from "./sync.ts";
-import { hachiMemoryOwn, HACHI_SCREEN_OPS, hachiScreenLink, agentTest, hachiAgentState, hachiUsage, timeZoneName, isMcpAgentID, mcpAgentID, mcpAgentName, mcpAgentView, mcpAgentsResult, manusApiKey, webhookKey } from "./mcp-agents.ts";
+import { hachiMemoryOwn, HACHI_SCREEN_OPS, hachiScreenLink, agentTest, hachiAgentState, hachiUsage, timeZoneName, isMcpAgentID, mcpAgentID, mcpAgentName, mcpAgentView, mcpAgentsResult, manusApiKey, museEmail, webhookKey } from "./mcp-agents.ts";
 import { connectedByView } from "./connected-by.ts";
 import { hachiReminderID, hachiReminderLog, hachiReminderOwnerID, hachiReminders } from "./reminders.ts";
 import { CONFIRM_YES, isConfirmQuestion, toolID, toolsView } from "./tools.ts";
@@ -110,7 +113,7 @@ import { CHAT_APP_KEYS, CHAT_APP_NAMES, SIGNIN_RESPONSE_MAX_HEADERS, SIGNIN_RESP
 // Task #489: the limits its texts say. A description or a paramDoc that says a limit as a number reads the constant its
 // check reads, from the file that holds it (none of these files imports this one). A limit is never read from agent.ts
 // or errors.ts: they import this file, so that would be an import cycle.
-import { DOCUSIGN_READ_GAP_MS, MAX_MEDIA_BYTES, PUP_NAME_MAX, SKILL_FILE_MAX, SKILL_MAX, TRIAGE_CAUGHT_WEEK_MS, TRIAGE_DRAFTS_PER_DAY } from "./limits.ts";
+import { DOCUSIGN_READ_GAP_MS, MAC_EDIT_MS, MAC_UNSEND_MS, MAX_CHAT_DRAFTS, PUP_NAME_MAX, SKILL_FILE_MAX, SKILL_MAX, TRIAGE_CAUGHT_WEEK_MS, TRIAGE_DRAFTS_PER_DAY } from "./limits.ts";
 import { DRAFT_DEADLINE_MS, DRAFT_KEEP_MS, MAX_DRAFT_INSTRUCTION_LENGTH } from "./drafts.ts";
 import { DELEGATION_DEADLINE_MS, MAX_DELEGATION_INSTRUCTION_LENGTH } from "./delegations.ts";
 import { MAX_SNOOZE_MS, MIN_SNOOZE_MS } from "./snooze.ts";
@@ -121,7 +124,6 @@ import { PUP_TEMPLATE_TEXT_MAX } from "./pup-library.ts";
 import { AGENT_TEST_DEADLINE_MS, MAX_MCP_AGENT_NAME_LENGTH } from "./mcp-agents.ts";
 import { HACHI_SESSION_TITLE_MAX } from "./hachi-chat.ts";
 import { UPLOAD_CHUNK_BYTES } from "./uploads.ts";
-import { PLAN_USE_DAYS } from "./plans.ts";
 
 type Shape = Record<string, Schema<any>>;
 
@@ -164,10 +166,23 @@ export interface ActionDef<P extends Shape, R> {
   readonly result: Schema<R>;
   /** Changes state in Beeper or is visible to others. */
   readonly write: boolean;
+  /**
+   * The owner's action changes one chat at the source (its row, its messages): inbox.db reads that chat again after, with
+   * the opId. Others that change chats do it through their own events, with no opId (connector README "Which owner's actions
+   * put their opId"): gmail_connect. A page ends its copy of those on the answer. Every write the computer runs on a
+   * chatID says true or false (actions.test.ts): left out, the page would keep a stale copy and nobody would know.
+   */
+  readonly changesChat?: boolean;
   /** Agents must get the owner's approval before this runs. Humans in the web UI do not. */
   readonly needsApprovalForAgents: boolean;
   /** Only the owner in the web page may run it: never in the agent manifest, refused for agents. */
   readonly humanOnly?: boolean;
+  /**
+   * Task:#561 (2026-12-24): no agent may ask for it for now (react). It is in no list of an agent's (the
+   * manifest, the MCP tools) and a new request is refused (room.ts createApproval, AGENTS_OFF_MESSAGE). A request that
+   * waited before is still the owner's to allow or decline, so needsApprovalForAgents stays true beside it.
+   */
+  readonly agentsOff?: true;
   /**
    * Task #483: what a person needs to run it (permissions.ts: "send", "use", or "own" with `why`). Absent: every person of the
    * workspace runs it (open by default). A function reads the raw params (one use of the action may need it, another not).
@@ -197,8 +212,6 @@ export interface ActionDef<P extends Shape, R> {
    * action an agent can call: the room counts it for agents alone, so on a humanOnly or cloudOnly action it would do nothing.
    */
   readonly rateLimitPerMinute?: number;
-  /** The Beeper Client API endpoint(s) the connector calls. */
-  readonly beeper: string;
   /** A check across params (e.g. text or a file), run by parseActionParams: an error message or null. */
   readonly check?: (p: InferShape<P>) => string | null;
   /**
@@ -465,7 +478,6 @@ export const ACTIONS = {
     write: false,
     needsApprovalForAgents: false,
     streamed: false,
-    beeper: "GET /v1/info, GET /v1/accounts, GET /v1/chats (first page, for networks)",
   }),
 
   list_chats: define({
@@ -535,7 +547,6 @@ export const ACTIONS = {
     // hachi-bridged has its own pinnedOnly: the pins come whole from it, not from a scan.
     // Task #508: skipReadUpTo is never sent to Beeper or hachi-bridged (the connector leaves those chats out itself); Gmail
     // is asked with after: in its query, so the older threads are never listed.
-    beeper: "GET /v1/chats or GET /v1/chats/search (query/inbox/type/unreadOnly; pinnedOnly on hachi-bridged, and inbox=primary/unreadOnly on its /v1/chats), then connector-side filter on network/pinnedOnly (and skipReadUpTo) with a wrapped cursor",
   }),
 
   unread_summary: define({
@@ -559,7 +570,6 @@ export const ACTIONS = {
     streamed: false,
     // /v1/chats/search returns Chat without preview; /v1/chats returns ChatWithPreview.
     // Task #508: skipReadUpTo is never sent to Beeper or hachi-bridged; Gmail is asked with after: in its query.
-    beeper: "GET /v1/chats (ChatWithPreview, cursor+direction=before; inbox=primary&unreadOnly=true on hachi-bridged), connector keeps unreadCount>0 or isMarkedUnread, and drops archived and low-priority chats (like Beeper's inbox) and those skipReadUpTo leaves out",
   }),
 
   read_chat: define({
@@ -575,7 +585,6 @@ export const ACTIONS = {
     write: false,
     needsApprovalForAgents: false,
     streamed: false,
-    beeper: "GET /v1/chats/{chatID}, GET /v1/chats/{chatID}/messages?cursor&direction=before",
   }),
 
   // Task #508 ("of course we should be able to batch read"): an agent read the unread list in one call and then called
@@ -600,7 +609,6 @@ export const ACTIONS = {
     agentOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none itself: the cloud's room runs read_chat for each chat, a few at a time",
   }),
 
   search_messages: define({
@@ -642,7 +650,6 @@ export const ACTIONS = {
     write: false,
     needsApprovalForAgents: false,
     streamed: false,
-    beeper: "GET /v1/messages/search",
   }),
 
   draft_reply: define({
@@ -660,9 +667,9 @@ export const ACTIONS = {
     /** replaces: your own earlier draft or message for this chat that this one took the place of (it ends replaced, and is never sent). */
     result: object({ chatID, draftSet: literal(true), requestId: optional(draftRequestID), replaces: optional(askID) }),
     write: true,
+    changesChat: true,
     needsApprovalForAgents: false,
     streamed: false,
-    beeper: "GET /v1/chats/{chatID} (draft must be empty, else CONFLICT), PATCH /v1/chats/{chatID} {draft:{text}}; Beeper 409/422 -> CONFLICT",
   }),
 
   draft_recipient_preview: define({
@@ -676,7 +683,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "GET /v1/chats/{chatID}",
   }),
 
   send_message: define({
@@ -695,6 +701,7 @@ export const ACTIONS = {
       attachmentIds: optional(attachmentIdList),
       mailDraftId: optional(mailDraftID),
       dropFiles: optional(array(mailFileRef, { min: 1, max: MAX_EMAIL_FILES * 2 })),
+      retryMessageID: optional(messageID),
     }),
     paramDocs: {
       chatID: "Chat ID",
@@ -709,30 +716,78 @@ export const ACTIONS = {
       attachmentIds: ATTACHMENT_IDS_DOC,
       mailDraftId: MAIL_DRAFT_SEND_DOC,
       dropFiles: DROP_FILES_DOC,
+      retryMessageID: "Owner only: send again this message of the owner's, whose sendStatus is a FAIL one, as it was. Alone with chatID. Chat apps only, and only a computer that says send-outcome.v1",
     },
-    ownerParams: ["to", "cc", "bcc", "attachmentIds", "mailDraftId", "dropFiles"],
+    ownerParams: ["to", "cc", "bcc", "attachmentIds", "mailDraftId", "dropFiles", "retryMessageID"],
     defaults: {},
     result: object({ chatID, pendingMessageID: messageID }),
     write: true,
+    changesChat: true,
     needsApprovalForAgents: true,
     streamed: false,
     rateLimitPerMinute: 10,
-    beeper: "POST /v1/chats/{chatID}/messages; with attachmentId first POST /v1/assets/upload (multipart), then the message with attachment {uploadID, fileName, mimeType}",
-    check: textOrFile,
+    check: (p) =>
+      p.retryMessageID === undefined
+        ? textOrFile(p)
+        : Object.keys(p).some((k) => !["chatID", "retryMessageID", "idempotencyKey"].includes(k))
+          ? "retryMessageID goes alone with chatID"
+          : null,
   }),
 
   react: define({
     needs: "send",
-    description: "Add an emoji reaction to a message, or take back the owner's own with remove=true (not for Gmail: NOT_SUPPORTED). Agents need the owner's approval.",
+    description: "Add an emoji reaction to a message, or take back the owner's own with remove=true (not for Gmail: NOT_SUPPORTED). Not for agents for now.",
     params: object({ chatID, messageID, reactionKey: string({ min: 1, max: MAX_REACTION_KEY_LENGTH }), remove: optional(boolean()), idempotencyKey: optional(idempotencyKey) }),
     paramDocs: { chatID: "Chat ID", messageID: "Message ID", reactionKey: "Emoji, e.g. 👍", remove: "true to remove the owner's own reaction instead (default false)", idempotencyKey: IDEMPOTENCY_DOC },
     defaults: {},
     result: object({ chatID, messageID, reactionKey: string({ min: 1, max: MAX_REACTION_KEY_LENGTH }), removed: optional(literal(true)) }),
     write: true,
+    changesChat: true,
     needsApprovalForAgents: true,
+    agentsOff: true,
     streamed: false,
     rateLimitPerMinute: 30,
-    beeper: "POST /v1/chats/{chatID}/messages/{messageID}/reactions | DELETE .../reactions/{reactionKey}",
+  }),
+
+  edit_message: define({
+    needs: "send",
+    description: `Give one of the owner's own sent messages new words, where its network lets another program do so (iMessage through Messages on the owner's Mac: for ${MAC_EDIT_MS / 60_000} minutes; elsewhere NOT_SUPPORTED). Owner only.`,
+    params: object({ chatID, messageID, text: sendText }),
+    paramDocs: { chatID: "Chat ID", messageID: "The owner's message", text: "Its new words" },
+    defaults: {},
+    result: object({ chatID, messageID }),
+    write: true,
+    changesChat: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    streamed: false,
+  }),
+
+  unsend_message: define({
+    needs: "send",
+    description: `Take back one of the owner's own sent messages for everyone (iMessage: for ${MAC_UNSEND_MS / 60_000} minutes), or with forEveryone=false take any message away for the owner only. Where its network lets another program do so (iMessage through Messages on the owner's Mac; elsewhere NOT_SUPPORTED). Owner only.`,
+    params: object({ chatID, messageID, forEveryone: optional(boolean()) }),
+    paramDocs: { chatID: "Chat ID", messageID: "The message", forEveryone: "false to delete it for the owner only (default true)" },
+    defaults: { forEveryone: true },
+    result: object({ chatID, messageID }),
+    write: true,
+    changesChat: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    streamed: false,
+  }),
+
+  start_chat: define({
+    needs: "send",
+    description: "Write a first message to one person or several by phone number or email address, and get the chat it is in (iMessage through Messages on the owner's Mac; elsewhere NOT_SUPPORTED). Owner only.",
+    params: object({ accountID, participants: array(string({ min: 3, max: 254 }), { min: 1, max: MAX_START_CHAT_PEOPLE }), text: sendText, idempotencyKey: optional(idempotencyKey) }),
+    paramDocs: { accountID: "The account to write from", participants: "Phone numbers with country code (+1…) or email addresses", text: "The first message", idempotencyKey: IDEMPOTENCY_DOC },
+    defaults: {},
+    result: object({ chatID }),
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    streamed: false,
   }),
 
   mark_read: define({
@@ -742,10 +797,10 @@ export const ACTIONS = {
     defaults: { read: true },
     result: object({ chatID, read: boolean() }),
     write: true,
+    changesChat: true,
     needsApprovalForAgents: true,
     streamed: false,
     rateLimitPerMinute: 60,
-    beeper: "POST /v1/chats/{chatID}/read or /unread",
   }),
 
   archive: define({
@@ -756,10 +811,10 @@ export const ACTIONS = {
     defaults: { archived: true },
     result: object({ chatID, archived: boolean() }),
     write: true,
+    changesChat: true,
     needsApprovalForAgents: true,
     streamed: false,
     rateLimitPerMinute: 60,
-    beeper: "POST /v1/chats/{chatID}/archive",
   }),
 
   pin_chat: define({
@@ -770,10 +825,10 @@ export const ACTIONS = {
     defaults: {},
     result: object({ chatID, pinned: boolean() }),
     write: true,
+    changesChat: true,
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "POST /v1/chats/{chatID}/pin {pinned} (hachi-bridged's own)",
   }),
 
   email_label: define({
@@ -789,10 +844,10 @@ export const ACTIONS = {
     /** The thread's system labels after it, as Gmail has them (mail.ts MAIL_LABELS). */
     result: object({ chatID, op: enumOf(MAIL_LABEL_OPS), mailLabels: array(enumOf(MAIL_LABELS), { max: MAIL_LABELS.length }) }),
     write: true,
+    changesChat: true,
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (Gmail users.threads.modify, users.threads.trash / untrash)",
   }),
 
   email_unsubscribe: define({
@@ -808,10 +863,10 @@ export const ACTIONS = {
     defaults: {},
     result: object({ chatID, messageID, via: enumOf(["one-click", "mailto"] as const) }),
     write: true,
+    changesChat: false,
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (Gmail users.messages.get metadata; an https POST to the list's link, or users.messages.send)",
   }),
 
   email_draft_save: define({
@@ -852,10 +907,10 @@ export const ACTIONS = {
     defaults: {},
     result: mailDraftView,
     write: true,
+    changesChat: true,
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (Gmail users.drafts.create / users.drafts.update; users.drafts.get and attachments for the files it keeps)",
     check: (p) =>
       (p.accountID === undefined) === (p.chatID === undefined)
         ? "give accountID (a new email) or chatID (a reply), one of them"
@@ -883,7 +938,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (Gmail users.drafts.list / users.drafts.get)",
     check: (p) => (p.chatID !== undefined ? (p.accountID !== undefined || p.draftId !== undefined ? "give chatID alone, or accountID and draftId" : null) : p.accountID === undefined || p.draftId === undefined ? "give accountID and draftId, or chatID" : null),
   }),
 
@@ -897,7 +951,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (Gmail users.drafts.delete)",
   }),
 
   mail_recipients: define({
@@ -911,7 +964,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (the computer's own list of the owner's correspondents, from Gmail thread metadata and the People API)",
   }),
 
   mail_signature: define({
@@ -925,7 +977,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (Gmail users.settings.sendAs.list, as the connector keeps it)",
   }),
 
   remove_account: define({
@@ -941,7 +992,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "GET /v1/accounts/{accountID}, GET /v1/bridges/{bridgeID}/logins/{loginID}, POST /v1/bridges/{bridgeID}/logins/{loginID}/remove",
   }),
 
   compose_email: define({
@@ -980,14 +1030,13 @@ export const ACTIONS = {
     needsApprovalForAgents: true,
     streamed: false,
     rateLimitPerMinute: 10,
-    beeper: "none (Gmail users.messages.send; with attachmentId a multipart/mixed message)",
     check: textOrFile,
   }),
 
   forward_email: define({
     needs: "send",
     description:
-      `Forward one message from its original Gmail or Outlook account. The forward includes your note, the original message and its attachments, up to ${MAX_MEDIA_BYTES / (1024 * 1024)} MiB in total. Agents need human approval. One message per chat waits for the person; a new one replaces yours. Put everything in one message.`,
+      `Forward one message from its original Gmail or Outlook account. The forward includes your note, the original message and its attachments, up to ${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB in total. Agents need human approval. One message per chat waits for the person; a new one replaces yours. Put everything in one message.`,
     params: object({ chatID, messageID, to: mailRecipients(1), cc: optional(mailRecipients()), text: optional(sendText), idempotencyKey: optional(idempotencyKey), attachmentId: optional(uploadID), bcc: optional(mailRecipients()), attachmentIds: optional(attachmentIdList), mailDraftId: optional(mailDraftID) }),
     paramDocs: {
       mailDraftId: "The saved Outlook forward, including its files",
@@ -1006,10 +1055,10 @@ export const ACTIONS = {
     defaults: {},
     result: object({ accountID, chatID, pendingMessageID: messageID }),
     write: true,
+    changesChat: false,
     needsApprovalForAgents: true,
     streamed: false,
     rateLimitPerMinute: 10,
-    beeper: "none (Gmail users.messages.get full + attachments, then users.messages.send as a new thread, multipart/mixed)",
   }),
 
   set_account_paused: define({
@@ -1023,7 +1072,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "GET /v1/accounts/{accountID}, POST /v1/bridges/{bridgeID}/logins/{loginID}/pause|resume (hachi-bridged's own); Gmail: the connector's account store",
   }),
 
   gmail_connect: define({
@@ -1037,7 +1085,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (Gmail users.getProfile to verify, then the Keychain)",
   }),
 
   outlook_connect: define({
@@ -1051,7 +1098,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (Microsoft Graph /me and Inbox)",
   }),
 
   outlook_prepare: define({
@@ -1065,7 +1111,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (Microsoft Graph messages)",
   }),
 
   outlook_inventory: define({
@@ -1079,7 +1124,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (local Outlook directory)",
   }),
 
   outlook_folders: define({
@@ -1097,7 +1141,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (Microsoft Graph folders)",
   }),
 
   outlook_move: define({
@@ -1109,10 +1152,10 @@ export const ACTIONS = {
     defaults: {},
     result: object({ chatID, folder: outlookKey, mailLabels: optional(array(enumOf(MAIL_LABELS), { max: MAIL_LABELS.length })) }),
     write: true,
+    changesChat: true,
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (Microsoft Graph move)",
   }),
 
   snooze_chat: define({
@@ -1127,7 +1170,6 @@ export const ACTIONS = {
     cloud: true,
     streamed: false,
     rateLimitPerMinute: 60,
-    beeper: "none itself: the cloud keeps the snooze and runs read_chat (limit 1) and archive now, archive {archived:false} + mark_read {read:false} when it is due",
   }),
 
   unsnooze_chat: define({
@@ -1141,7 +1183,6 @@ export const ACTIONS = {
     cloud: true,
     streamed: false,
     rateLimitPerMinute: 60,
-    beeper: "none itself: the cloud runs archive {archived:false} and forgets the snooze",
   }),
 
   list_snoozed: define({
@@ -1157,7 +1198,6 @@ export const ACTIONS = {
     streamed: false,
     // Each call reads every snoozed chat at the connector: agents get a per-action cap.
     rateLimitPerMinute: 10,
-    beeper: "the cloud's snooze store (chat ids and times only), then (details, the default) list_chats {inbox: archive} and read_chat (limit 1) for chats that page missed, at most 6 at a time; nothing while the computer is offline or with details:false"
   }),
 
   // ---- drafts by agents (protocol drafts.ts): the owner asks, the cloud keeps the request's
@@ -1165,7 +1205,7 @@ export const ACTIONS = {
 
   request_draft: define({
     description:
-      `Ask one of the allowed Raft agents (Settings > Agents) to draft a reply in a chat. The agent gets a Raft event with the request id only and has ${DRAFT_DEADLINE_MS / 60_000} minutes. A new request for the same chat replaces the open one. Owner only.`,
+      `Ask one of the allowed Raft agents (Settings > External agents) to draft a reply in a chat. The agent gets a Raft event with the request id only and has ${DRAFT_DEADLINE_MS / 60_000} minutes. A new request for the same chat replaces the open one. Owner only.`,
     params: object({ chatID, agentID: raftAgentID, instruction: draftInstruction, pup: optional(pupID) }),
     paramDocs: { chatID: "Chat ID", agentID: "The agent's id (from list_raft_agents, allowed)", instruction: `What the agent should write, 1-${MAX_DRAFT_INSTRUCTION_LENGTH} characters (kept encrypted in the cloud until the request ends, a copy on the owner's computer)`, pup: ASK_PUP_DOC },
     defaults: {},
@@ -1176,13 +1216,12 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the cloud keeps the instruction sealed, runs read_chat (limit 1) and draft_store_put at the connector, then sends the Raft agent event",
   }),
 
   // Ask an agent (protocol asks.ts): the one request that may bring a draft, a task, or both.
   ask_agent: define({
     description:
-      `Ask one of the allowed agents (Settings > Agents) something about a chat and leave the how to it: it may draft a reply (the request becomes drafted, as request_draft's), take it on as a task (a delegation appears for the chat, its id the request's with dlg_; a Raft agent picks the channel), or both. The request is a draft request (drq_): it has ${DRAFT_DEADLINE_MS / 60_000} minutes for a first answer, and a new request for the same chat replaces the open one. An agent that cannot take tasks is asked for a draft only. Owner only.`,
+      `Ask one of the allowed agents (Settings > External agents) something about a chat and leave the how to it: it may draft a reply (the request becomes drafted, as request_draft's), take it on as a task (a delegation appears for the chat, its id the request's with dlg_; a Raft agent picks the channel), or both. The request is a draft request (drq_): it has ${DRAFT_DEADLINE_MS / 60_000} minutes for a first answer, and a new request for the same chat replaces the open one. An agent that cannot take tasks is asked for a draft only. Owner only.`,
     params: object({ chatID, agentID: raftAgentID, instruction: draftInstruction, files: optional(array(uploadID, { min: 1, max: ASK_FILES_MAX })), pup: optional(pupID) }),
     paramDocs: {
       chatID: "Chat ID",
@@ -1199,7 +1238,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the cloud runs read_chat (limit 1) and draft_store_put at the connector, then wakes the agent (a Raft agent event, or an MCP agent's own wake-up)",
   }),
 
   cancel_draft: define({
@@ -1213,7 +1251,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the cloud forgets the texts on the computer (draft_store_delete)",
   }),
 
   discard_draft: define({
@@ -1221,7 +1258,7 @@ export const ACTIONS = {
     /**
      * `about` (added 2026-12-08, HAC-148, task #417): the chat's who / channel / subject as the page knows them, only to word
      * the outcome event to the draft's agent (protocol draftOutcomeEventSummary; never the text, never kept in the clear).
-     * Absent (an older page or app): the event leaves them out. A cloud from before refuses it (strict): the page sends again without.
+     * Absent (an older page or app): the event leaves them out.
      */
     params: object({ requestId: draftRequestID, about: optional(draftOutcomeAbout) }),
     paramDocs: { requestId: "requestId from list_drafts", about: "Optional: the chat's title or person (who), its service (channel) and an email's subject, for the one line that tells the draft's agent" },
@@ -1232,7 +1269,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: draft_store_delete at the connector",
   }),
 
   mark_draft_sent: define({
@@ -1243,10 +1279,14 @@ export const ACTIONS = {
      * page or app): as written. `final` (added 2026-11-23, task #130, plan §3.1): with edited, for a draft of Hachi's own
      * agent only, the text the owner sent (at most MAX_DRAFT_FINAL_LENGTH): passed on to that agent's sealed log for its
      * nightly look back, never kept by the cloud; ignored for any other agent's draft.
+     * `only` (added 2026-12-25): this very draft or none. Without it a draft its agent just replaced marks the newer one
+     * sent in its place, which is right for a Use the replacement crossed. A message sent again (Retry) says `only`: the
+     * newer draft is another reply, and it stays open. An email (2026-12-26) waits for Undo before it goes: one replaced in
+     * that time is itself marked sent, with `only` or without it, and every newer draft stays open.
      */
     // `about` (HAC-148, task #417): as discard_draft's.
-    params: object({ requestId: draftRequestID, edited: optional(boolean()), final: optional(text({ min: 1, max: MAX_DRAFT_FINAL_LENGTH })), about: optional(draftOutcomeAbout) }),
-    paramDocs: { requestId: "requestId of a drafted request", edited: "Optional: true when the owner changed the text before sending (only this flag, never the text, for other agents)", final: "Optional, with edited, for a draft of Hachi's own agent: the text the owner sent, for its own memory (never kept by the cloud)", about: "Optional: the chat's title or person (who), its service (channel) and an email's subject, for the one line that tells the draft's agent" },
+    params: object({ requestId: draftRequestID, edited: optional(boolean()), final: optional(text({ min: 1, max: MAX_DRAFT_FINAL_LENGTH })), about: optional(draftOutcomeAbout), only: optional(literal(true)) }),
+    paramDocs: { requestId: "requestId of a drafted request", only: "Optional, only true: this very draft or none. One its agent replaced meanwhile answers CONFLICT and the newer draft stays as it is; without it the newer one is marked sent in its place", edited: "Optional: true when the owner changed the text before sending (only this flag, never the text, for other agents)", final: "Optional, with edited, for a draft of Hachi's own agent: the text the owner sent, for its own memory (never kept by the cloud)", about: "Optional: the chat's title or person (who), its service (channel) and an email's subject, for the one line that tells the draft's agent" },
     defaults: {},
     result: draftView,
     write: true,
@@ -1254,7 +1294,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: draft_store_delete at the connector",
   }),
 
   list_drafts: define({
@@ -1268,13 +1307,12 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "the cloud's request store (metadata), then draft_store_get at the connector",
   }),
 
   list_asks: define({
     description: "The send cards the person may see (send-card.ts): agents' drafts and the approvals agents asked for, waiting, being sent, failed, or refused and still undoable, newest first, with their words. People only, never agents.",
     params: listAsksParams,
-    paramDocs: { chatID: "Only this chat's", withNew: NEW_CONTACT_DOC },
+    paramDocs: { id: "Only this ask, over or not", chatID: "Only this chat's", withNew: NEW_CONTACT_DOC, withReview: "Optional, only true: each draft that can be sent carries review, for decide_ask (null: what it holds is not known now). Without it no item carries review" },
     defaults: {},
     result: listAsksResult,
     write: false,
@@ -1282,7 +1320,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the cloud's asks and their words (content store)",
   }),
 
   decide_ask: define({
@@ -1297,6 +1334,7 @@ export const ACTIONS = {
       subject: "With send, compose_email only: the subject as the person changed it",
       replyAll: "With send, false answers the sender alone for an email draft",
       outlookReply: "With send on an Outlook agent draft, the message and addresses the person reviewed",
+      review: "With send, a draft only: its review from the list_asks answer the person looked at. Its words or its file are others by now: CONFLICT, nothing is sent or changed",
       confirmed: "With send, only true: the person looked at the chat first, for a failed ask that may have been sent (askView confirmAfter)",
     },
     defaults: {},
@@ -1306,7 +1344,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none itself: a send runs the ask's action (send_message, compose_email, forward_email, react ...) at the connector as the person who pressed",
     check: decideAskProblem,
   }),
 
@@ -1321,7 +1358,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (Raft's agent directory, GET /api/oauth/agents with the owner's Raft token)",
   }),
 
   set_draft_agents: define({
@@ -1337,7 +1373,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none",
   }),
 
   // Ask agent again (asks.ts chatLastAgent, 2026-11-20): who last worked on a chat, for the header's one-tap ask.
@@ -1352,7 +1387,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the cloud's own record",
   }),
 
   // ---- agents connected over remote MCP (protocol mcp-agents.ts): Grok Bot and others.
@@ -1360,8 +1394,9 @@ export const ACTIONS = {
     description: "The agents connected over remote MCP (Grok Bot and others): how each is woken, its last synthetic test and whether it is allowed. Owner only.",
     // HAC-214 (task #495): signIn true asks for each agent's signInEnded too (an older page that does not ask gets the
     // same answer as before: its strict schema knows no such field).
-    params: object({ signIn: optional(literal(true)) }),
-    paramDocs: { signIn: "true: say for each agent whose sign-in to Hachi ended why and when (signInEnded)" },
+    // Task #561: mail true asks for a Muse's `mail` too, the same way.
+    params: object({ signIn: optional(literal(true)), mail: optional(literal(true)) }),
+    paramDocs: { signIn: "true: say for each agent whose sign-in to Hachi ended why and when (signInEnded)", mail: "true: say for a Muse woken from the owner's own Gmail which account and address (mail)" },
     defaults: {},
     result: mcpAgentsResult,
     write: false,
@@ -1369,7 +1404,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none",
   }),
   start_agent_test: define({
     needs: "own",
@@ -1384,7 +1418,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the wake-up mail or webhook call names the request id only",
   }),
   remove_mcp_agent: define({
     needs: "own",
@@ -1399,7 +1432,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none",
   }),
   rename_mcp_agent: define({
     needs: "own",
@@ -1414,7 +1446,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none",
   }),
   set_agent_webhook: define({
     needs: "own",
@@ -1429,8 +1460,23 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none",
     check: (p) => ((p.url === undefined) !== (p.key === undefined) ? "url and key go together" : null),
+  }),
+  set_agent_mail: define({
+    needs: "own",
+    why: "outside",
+    description:
+      "Experimental (task #561), Muse only: wake the owner's Muse with a short email from their own Gmail, to its address at muse.ai. Each hand-off sends one, naming its request id and nothing of the chat, and it stays in the Gmail account's Sent. The owner verifies that Gmail address in Muse first. Both accountID and to turn it on and send a synthetic test at once; neither turns it off. Owner only.",
+    params: object({ agentID: mcpAgentID, accountID: optional(accountID), to: optional(museEmail) }),
+    paramDocs: { agentID: "The connected Muse's id (mcp:...)", accountID: "The Gmail account it goes from (status.accounts)", to: "The Muse's own address, lower case (name@muse.ai)" },
+    defaults: {},
+    result: mcpAgentView,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+    check: (p) => ((p.accountID === undefined) !== (p.to === undefined) ? "accountID and to go together" : p.accountID !== undefined && !parseGmailAccountID(p.accountID) ? "accountID must be a Gmail account" : null),
   }),
 
   connect_manus: define({
@@ -1447,7 +1493,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the key goes to Manus's API only",
   }),
 
   set_hachi_agent: define({
@@ -1455,7 +1500,7 @@ export const ACTIONS = {
     needs: (p) => (p.enabled === false ? "own" : null),
     why: "irreversible",
     description:
-      "Turn Hachi's own agent on or off (task #56): for an owner with no personal agent. On: an agent named Hachi joins the owner's agents (provider hachi), allowed in Settings > Agents and woken by Hachi itself; it drafts replies, answers the owner and takes on tasks like any connected agent, and nothing is sent without the owner's approval. Off: refused (NOT_ALLOWED): Hachi is always on where the plan has it, and leaves only with the plan or the account. Owner only.",
+      "Turn Hachi's own agent on or off (task #56): for an owner with no personal agent. On: an agent named Hachi joins the owner's agents (provider hachi), allowed in Settings > Hachi and woken by Hachi itself; it drafts replies, answers the owner and takes on tasks like any connected agent, and nothing is sent without the owner's approval. Off: refused (NOT_ALLOWED): Hachi is always on where the plan has it, and leaves only with the plan or the account. Owner only.",
     // HAC-207 PR-7: Hachi's turns run on the company's machine, which has its own model: there is no pick any more. An
     // older page or app may still send model, level or models (task #283); they are accepted and ignored (the schemas are
     // strict, so they stay here, loosely typed, rather than being refused as unknown fields).
@@ -1473,7 +1518,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room and the agent store",
   }),
 
   get_memory_file: define({
@@ -1488,7 +1532,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's machine (hub file_op)",
   }),
 
   put_memory_file: define({
@@ -1503,7 +1546,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's machine (hub file_op)",
   }),
 
   get_hachi_reminders: define({
@@ -1517,7 +1559,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   get_hachi_reminder_log: define({
@@ -1531,7 +1572,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   reset_hachi_reminder_breaker: define({
@@ -1545,7 +1585,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   set_time_zone: define({
@@ -1560,7 +1599,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
   }),
 
   get_hachi_usage: define({
@@ -1575,7 +1613,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room and Hachi's agent",
   }),
 
   wake_hachi: define({
@@ -1590,7 +1627,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   get_hachi_chat: define({
@@ -1605,7 +1641,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
   }),
 
   send_hachi_chat: define({
@@ -1621,7 +1656,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room and Hachi's agent",
   }),
 
   stop_hachi_chat: define({
@@ -1635,7 +1669,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
   }),
 
   seen_hachi_chat: define({
@@ -1649,7 +1682,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
   }),
 
   clear_hachi_chat: define({
@@ -1663,7 +1695,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
   }),
 
   list_pups: define({
@@ -1677,7 +1708,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
   }),
 
   create_pup: define({
@@ -1691,7 +1721,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room and the company's machine",
   }),
 
   update_pup: define({
@@ -1705,7 +1734,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
   }),
 
   delete_pup: define({
@@ -1719,7 +1747,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room and Hachi's agent",
   }),
 
   list_hachi_sessions: define({
@@ -1733,7 +1760,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
   }),
 
   create_hachi_session: define({
@@ -1747,7 +1773,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
   }),
 
   update_hachi_session: define({
@@ -1761,7 +1786,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
   }),
 
   set_hachi_session_state: define({
@@ -1775,7 +1799,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
     check: (p) => (p.done === undefined && p.hidden === undefined ? "give done, hidden or both" : null),
   }),
 
@@ -1790,7 +1813,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room and Hachi's agent",
   }),
 
   list_pup_files: define({
@@ -1804,7 +1826,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   get_pup_template_file: define({
@@ -1818,7 +1839,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room",
   }),
 
   get_pup_file: define({
@@ -1832,7 +1852,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the company's machine",
   }),
 
   put_pup_file: define({
@@ -1846,7 +1865,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the company's machine",
     check: (p) => ((p.text === undefined) === (p.base64 === undefined) ? "give text or base64, one of them" : null),
   }),
 
@@ -1861,7 +1879,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the company's machine",
   }),
 
   hachi_screen: define({
@@ -1879,7 +1896,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   hachi_handoff: define({
@@ -1896,7 +1912,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   // ---- Settings > Tools (task #174, tools.ts): the owner's switches for the tools of Hachi's own agent.
@@ -1912,7 +1927,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   get_connected_by: define({
@@ -1926,7 +1940,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room's own record",
   }),
 
   set_tool: define({
@@ -1940,7 +1953,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   disconnect_tool: define({
@@ -1957,7 +1969,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   // ---- Google Sheets (contract B, sheets.ts): the picked spreadsheets and Hachi's proposals, people's own (humanOnly: no
@@ -1976,7 +1987,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the Room's picked Google Sheets and their proposals)",
   }),
   remove_sheet_source: define({
     needs: "own",
@@ -1993,7 +2003,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the Room's picked Google Sheets and their proposals)",
   }),
   list_sheet_proposals: define({
     description:
@@ -2012,7 +2021,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the Room's picked Google Sheets and their proposals)",
   }),
   answer_sheet_proposal: define({
     needs: "send",
@@ -2027,7 +2035,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the Room's picked Google Sheets and their proposals)",
   }),
 
   // ---- Settings > Capabilities > Websites (task #364, web-apps.ts): pre-connected browser websites on Hachi's cloud browser profile.
@@ -2043,7 +2050,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   connect_web_app: define({
@@ -2058,7 +2064,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   finish_web_app: define({
@@ -2073,7 +2078,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   set_web_app: define({
@@ -2088,7 +2092,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   disconnect_web_app: define({
@@ -2105,7 +2108,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   // ---- Settings > Skills (task #222, skills.ts): the owner's switches for the skills of Hachi's own agent.
@@ -2121,7 +2123,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   set_skill: define({
@@ -2135,7 +2136,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   // Task #267: the owner's own skills (custom-skills.ts), and deleting one of Hachi's (it is hidden, and can come back).
@@ -2151,7 +2151,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   delete_skill: define({
@@ -2165,7 +2164,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   restore_skill: define({
@@ -2179,7 +2177,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   get_skill_files: define({
@@ -2193,7 +2190,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   // Task #307 (2026-12-02): the version kept before a skill's files were last replaced, back.
@@ -2209,7 +2205,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: Hachi's agent",
   }),
 
   // ---- Task #472 (2026-12-14, box-skills.ts): skills are folders on the company's machine (hub v11). `whose`:
@@ -2226,7 +2221,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the company's machine",
   }),
 
   get_box_skill_file: define({
@@ -2240,7 +2234,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the company's machine",
   }),
 
   put_box_skill: define({
@@ -2254,7 +2247,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the company's machine",
   }),
 
   delete_box_skill: define({
@@ -2268,7 +2260,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the company's machine",
   }),
 
   // ---- delegations (protocol delegations.ts): the owner hands a chat to an agent as a Raft task.
@@ -2277,7 +2268,7 @@ export const ACTIONS = {
 
   request_delegation: define({
     description:
-      `Delegate a chat to one of the allowed agents (Settings > Agents) as a task: the chat is marked read. A Raft agent gets a Raft event with the request id only and has ${DELEGATION_DEADLINE_MS / 60_000} minutes to create and claim the task in the channel and report its number; an agent connected over MCP (Grok Bot) is woken with the request id, does the task in its own app and reports working, then done or failed, with a short note (no channel). A new request for the same chat replaces the open one. Owner only.`,
+      `Delegate a chat to one of the allowed agents (Settings > External agents) as a task: the chat is marked read. A Raft agent gets a Raft event with the request id only and has ${DELEGATION_DEADLINE_MS / 60_000} minutes to create and claim the task in the channel and report its number; an agent connected over MCP (Grok Bot) is woken with the request id, does the task in its own app and reports working, then done or failed, with a short note (no channel). A new request for the same chat replaces the open one. Owner only.`,
     params: object({ chatID, agentID: raftAgentID, channel: optional(raftChannel), instruction: delegationInstruction }),
     paramDocs: {
       chatID: "Chat ID",
@@ -2292,7 +2283,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the cloud runs read_chat (limit 1), draft_store_put and mark_read at the connector, then sends the Raft agent event",
     check: (p) => (isMcpAgentID(p.agentID) ? (p.channel !== undefined ? "an agent connected over MCP has no Raft channel: leave channel out" : null) : p.channel === undefined ? "channel is required for a Raft agent" : null),
   }),
 
@@ -2307,7 +2297,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the cloud forgets the instruction on the computer (draft_store_delete)",
   }),
 
   dismiss_delegation: define({
@@ -2321,7 +2310,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: draft_store_delete at the connector",
   }),
 
   list_delegations: define({
@@ -2336,7 +2324,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "the cloud's request store (metadata), then draft_store_get at the connector",
   }),
 
   // A request's story (stories.ts): its progress notes, the agent's questions and the owner's answers, kept in the room.
@@ -2367,7 +2354,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room's own story store",
   }),
 
   // Task #284 (2026-12-01): the DocuSign card in the owner's chat with Hachi reads its draft live here.
@@ -2383,11 +2369,10 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room's DocuSign sign-in and DocuSign itself",
   }),
 
   get_draft_settings: define({
-    description: "The owner's settings for agents' drafts (task #51): clearOnReply, whether the owner's own message in a chat clears agents' drafts made before it (off until turned on). Owner only.",
+    description: "The owner's settings for agents' drafts (task #51): clearOnReply, whether a person's own message in a chat clears agents' drafts made before it that are everyone's or theirs, never another person's (off until turned on). Owner only.",
     params: object({}),
     paramDocs: {},
     defaults: {},
@@ -2397,13 +2382,12 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps it",
   }),
 
   set_draft_settings: define({
     description: "Change the owner's settings for agents' drafts (get_draft_settings). Owner only.",
     params: object({ clearOnReply: boolean() }),
-    paramDocs: { clearOnReply: "Whether your own message in a chat clears agents' drafts made before it" },
+    paramDocs: { clearOnReply: "Whether a person's own message in a chat clears agents' drafts made before it that are everyone's or theirs" },
     defaults: {},
     result: object({ clearOnReply: boolean() }),
     write: true,
@@ -2411,7 +2395,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps it",
   }),
 
   clear_agent_answer: define({
@@ -2426,7 +2409,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room marks the answer seen",
   }),
 
   answer_agent: define({
@@ -2448,7 +2430,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps the answer and wakes the agent",
   }),
 
   // --- dynamic delegation (triage) --- (protocol triage.ts): the cloud labels new inbound messages
@@ -2465,7 +2446,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's setting)",
   }),
   set_triage_settings: define({
     description: "Turn dynamic delegation on or off and choose the agent (one of the allowed agents) that gets work messages from known senders. v2: who gets what is get/set_triage_routing and the Overrides; handlers stays for older apps. Owner only.",
@@ -2478,7 +2458,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's setting)",
   }),
   list_triage: define({
     description: "The latest label of each classified chat (work, personal, info, noise or undecided), whether it looked suspicious, whether the sender is known, and why it was or was not sent to an agent. Metadata only. Owner only.",
@@ -2491,7 +2470,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's triage store: sealed chat ids and labels)",
   }),
   set_triage_label: define({
     description: "Change a chat's label by hand (the page's kind menu: Work / Personal / Info / Noise): kept as the owner's override and sent to the owner's other pages. With pin, the sender is pinned too (the chat is read for it, so the computer must be online): their new messages get this label without the classifier, and other chats keep theirs. With Work, category picks one of the owner's categories (or other: plain Work); when that changes the chat's category, the cloud then learns from it in the background (the chat's newest inbound message becomes an example of both categories, and their pages are told by triage_taught categories). Kept for older apps; v2 maps the label to a helper (a pin becomes an Override). Owner only.",
@@ -2511,7 +2489,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's triage store)",
   }),
   // Dynamic delegation v2 (HAC-118, added 2026-12-03, protocol triage.ts): helper rows, Sensitivity, Overrides, Send to…,
   // Not noise. New data travels only here and in /live triage_route; every v1 result above keeps its shape.
@@ -2526,7 +2503,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's triage store)",
   }),
   set_triage_routing: define({
     description: "Set the Noise sensitivity (personal is legacy and does nothing). agents is legacy and ignored (an external agent gets messages only as a category's helper: save_triage_category `to`). Owner only.",
@@ -2535,7 +2511,7 @@ export const ACTIONS = {
       agents: "Legacy, ignored (send []): external agents are no longer rows of their own",
       personal: "Legacy, does nothing: the top pick always wins; send the value you read",
       noise: "low, normal or high: how readily a message is noise (high: more noise)",
-      newPeople: "Legacy, ignored (task #26): was Let new people through; a stranger's message now goes to Hachi or a pup as a restricted hand-off, and never to an external agent",
+      newPeople: "Legacy, ignored (task #26): was Let new people through; a stranger's message now goes to its helper like any other",
     },
     defaults: {},
     result: triageRoutingView,
@@ -2544,7 +2520,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's triage store)",
   }),
   set_triage_agent_about: define({
     description: "Set what an external agent handles: one line Auto-sort reads, as it reads a pup's instructions; an agent with a line is a choice of its own (its messages go to it). Empty about: no line, so it gets none. The agent must be one Auto-sort may hand to. Owner only.",
@@ -2561,7 +2536,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's triage store)",
   }),
   list_triage_routes: define({
     description: "Each sorted chat's v2 view: the v1 view plus the helper its newest message went to (You included), whether it is noise and whether it needs a reply from the owner. Metadata only. Owner only.",
@@ -2574,7 +2548,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's triage store: sealed chat ids and verdicts)",
   }),
   list_triage_overrides: define({
     description: "The owner's Overrides, newest first: an app, a person or group chat, or an email sender, and the helper (or Noise) their new messages go to without sorting. Owner only.",
@@ -2587,7 +2560,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's triage store: sealed Overrides)",
   }),
   save_triage_override: define({
     description: "Add or change an Override: an app (every chat of it), or the sender of a chat (a Gmail thread's newest inbound sender, else the chat: a person or a whole group), or an existing one by id. With now (Send to…), this chat is also handed to that helper after a short Undo window; nothing is ever sent without the owner's tap. Owner only.",
@@ -2611,7 +2583,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "read_chat (the chat's newest inbound sender) with chatID; else none (the cloud room's triage store)",
   }),
   delete_triage_override: define({
     description: "Remove an Override (the sender goes back to sorting; views already given stay). With restore, the Override goes back to what it was instead (the toast's Undo of one that replaced another). A delete within the Undo window of a Send to… also stops that hand-off and puts the chat back. Owner only.",
@@ -2626,7 +2597,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's triage store)",
   }),
   set_triage_noise: define({
     description: "Not noise (and its Undo): set whether one chat is noise, this chat only, until its next sorted message. Nothing is handed over. Owner only.",
@@ -2639,7 +2609,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's triage store)",
   }),
   // HAC-118 phase 2 (chalk 2026-12-03): new people. The chat header's "Auto-delegate?" ✓ is approve_triage_person (its Undo
   // delete_triage_approval); its ✕ is save_triage_override {chatID, to: {kind: you}, now: true, keep: true} (in a group the
@@ -2659,7 +2628,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "read_chat (the chat's newest inbound sender, and its check)",
   }),
   delete_triage_approval: define({
     description: "Remove an approved person (approve_triage_person's approval.id): they are a new person again. Within SEND_TO_DELAY_MS (+60 s) of the approve it is its Undo (of every chat the person was approved from in that window): the waiting hand-off ends, a hand-off already made ends, and the chat's row is put back as it was (route) while no newer message came. Owner only.",
@@ -2672,7 +2640,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's triage store)",
   }),
   get_triage_trigger: define({
     description: "The message that made a chat suspicious (task #94, 2026-11-21: shown in the mark's note by default): who sent it, its words cut short, and when. Null when it is not known (a chat marked before 2026-11-21, or no longer suspicious) or no longer among the chat's latest messages. Reads the chat, so the computer must be online. Owner only.",
@@ -2685,7 +2652,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "read_chat (the chat's latest messages, to find that one)",
   }),
   list_triage_pins: define({
     description: "The owner's pinned senders: each one's new messages get its label without the classifier. Owner only.",
@@ -2698,7 +2664,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's triage store: sealed pins)",
   }),
   delete_triage_pin: define({
     description: "Remove a pinned sender (their new messages go to the classifier again). Labels already given stay. With restore (the toast's Undo of a pin that replaced another label), the pin goes back to that label instead. Owner only.",
@@ -2711,7 +2676,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's triage store)",
   }),
   get_triage_rules: define({
     description: "The owner's rules: their own sentences, sent to the classifier with every message (the ones on). Owner only.",
@@ -2724,7 +2688,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's triage store: sealed rules)",
   }),
   set_triage_rules: define({
     description: `Replace the owner's rules (at most ${MAX_TRIAGE_RULES} sentences of ${MAX_TRIAGE_RULE_LENGTH} characters, the ones on at most 2,000 together). They guide the classifier; they never change the labels it may give. Owner only.`,
@@ -2737,7 +2700,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's triage store)",
   }),
   start_triage_backfill: define({
     description: `Sort the chats already unread in the main inbox once (the newest first, at most ${MAX_TRIAGE_BACKFILL}): each gets a label, behind new messages. Labels only: none of them is handed to an agent. Dynamic delegation must be on and the computer online. While one runs, its progress is returned. With again, the chats are sorted again even when their newest message was sorted already (after a change to sorting); a chat the owner sorted by hand keeps its place. Owner only.`,
@@ -2753,7 +2715,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "list_chats {unreadOnly, inbox: primary} pages, then read_chat per chat as the room's triage reads it",
   }),
   get_triage_backfill: define({
     description: "The progress of the last start_triage_backfill: how many unread chats were queued and how many still wait. Owner only.",
@@ -2766,7 +2727,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's triage queue)",
   }),
   get_triage_usage: define({
     description: "Today's use of dynamic delegation's classifier: messages sorted so far today, the daily limit, and when the count starts over. Owner only.",
@@ -2779,7 +2739,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's daily counter)",
   }),
   // Custom categories under Work (added 2026-11-19, protocol triage.ts).
   list_triage_categories: define({
@@ -2793,7 +2752,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's triage store: sealed categories)",
   }),
   save_triage_category: define({
     description: `Add a category under Work (no id; at most ${MAX_TRIAGE_CATEGORIES}) or change one (its id; its version goes up by one): its name, what it is (the sentence the classifier gets), the criteria for yes and no, the example messages (each one read again and checked for instructions to an AI before its text is kept) and who handles it (an allowed agent, or null: the owner). Owner only.`,
@@ -2818,7 +2776,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "read_chat per example message (as agents read), then the cloud's triage store",
   }),
   delete_triage_category: define({
     description: "Delete one of the owner's categories: new Work messages are no longer sorted into it, its pins become plain Work pins, and labels it gave show plain Work. Owner only.",
@@ -2831,7 +2788,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's triage store)",
   }),
   draft_triage_category: define({
     description: `Hachi drafts a category from picked messages (yes, and optionally no): a name, a sentence and the criteria, how the draft does on the picked messages, and other recent Work chats it would catch. Nothing is saved. Free for the owner (not on the usage bar), at most ${TRIAGE_DRAFTS_PER_DAY} a day (RATE_LIMITED). Owner only.`,
@@ -2853,7 +2809,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "read_chat per picked message and per previewed chat (as agents read)",
   }),
   // The owner's own Jev key (task #293): a plan in PLAN_OWN_SORTING_KEY sorts on it alone (none since 2026-12-03; protocol triage.ts).
   get_triage_key: define({
@@ -2867,7 +2822,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's setting)",
   }),
   set_triage_key: define({
     description: "Set or remove the owner's own TypeSafe Jev API key for dynamic delegation (a plan that needs one sorts only on it). Checked first with one call to Jev (a key Jev refuses is not kept); kept sealed, never shown again. null removes it. Owner only.",
@@ -2880,7 +2834,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud room's setting, checked with one call to Jev)",
   }),
   // --- end dynamic delegation (triage) ---
 
@@ -2901,7 +2854,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's read marks: sealed chat ids and times; /live readMarks)",
   }),
   list_read_marks: define({
     description: "The owner's read marks in HACHI: per chat, read up to a time or marked unread (the newest 5000). Metadata only. Owner only.",
@@ -2915,10 +2867,34 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's read marks)",
+  }),
+  // Task #602 (chat-drafts.ts): a person's half-written message, on all their devices.
+  set_chat_draft: define({
+    description: "Keep the words a person has typed in a chat and not sent, for their own other devices. Nothing is sent. Owner only.",
+    params: setChatDraftParams,
+    paramDocs: { chatID: "The chat", text: "The words now; empty: none any more", base: "The revision they were written over (the last this device saw), 0: none. Not the newest: nothing is changed, and the answer has the newest" },
+    defaults: {},
+    result: setChatDraftResult,
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+  }),
+  list_chat_drafts: define({
+    description: "The person's own unsent words by chat, the newest first. Owner only.",
+    params: object({}),
+    paramDocs: {},
+    defaults: {},
+    result: object({ items: array(chatDraft, { max: MAX_CHAT_DRAFTS }) }),
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
   }),
   get_plan_limits: define({
-    description: `Task #121 (HAC-72): the plan's limits on chat apps and agents, what is connected, what is paused and how much each was used in the last ${PLAN_USE_DAYS} days, and whether the owner has to pick what to keep (the plan went down). Owner only.`,
+    description: "For installed iPhone apps, which still ask: no plan limits chat apps or agents now, so nothing is listed and nothing is to pick. Owner only.",
     params: object({}),
     paramDocs: {},
     defaults: {},
@@ -2928,22 +2904,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: `status (the chat apps) and list_chats pages (their last ${PLAN_USE_DAYS} days), from the cloud; the agents are the room's`,
-  }),
-  set_plan_keep: define({
-    needs: "own",
-    why: "billing",
-    description: "Task #121 (HAC-72): the owner picks the chat apps and agents to keep within the plan's limits; the rest are paused (not deleted) until the plan allows them. Owner only.",
-    params: object(planKeepParams),
-    paramDocs: { accountIDs: "The chat apps to keep: accountIDs from get_plan_limits" + ARRAY_DOC, agentIDs: "The agents to keep: ids from get_plan_limits" + ARRAY_DOC },
-    defaults: {},
-    result: planLimitsView,
-    write: true,
-    needsApprovalForAgents: false,
-    humanOnly: true,
-    cloud: true,
-    streamed: false,
-    beeper: "set_account_paused for each chat app that changes",
   }),
   get_read_settings: define({
     description: "The owner's read setting (task #52): syncToApps, whether the owner opening or marking a chat read in HACHI also marks it read in the app (a read receipt; Gmail drops its unread label). Off until turned on. Agents' reads never do. Owner only.",
@@ -2956,7 +2916,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps it",
   }),
   set_read_settings: define({
     description: "Change the owner's read setting (get_read_settings). Owner only.",
@@ -2969,7 +2928,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps it (with it on, the owner's read marks also send mark_read)",
   }),
   get_prefs: define({
     description: "The owner's preferences kept with the account (task #140): pinned agents, the last agents asked, the list the inbox opens with, Unread's order, whether All and Unread show email, and (only when asked with avatar) the avatar of their Hachi. at is null until saved once. Owner only.",
@@ -2982,7 +2940,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps it",
   }),
   set_prefs: define({
     description: "Change some of the owner's preferences (get_prefs): only the fields given. Every other device of the owner's is told. Owner only.",
@@ -2995,7 +2952,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps it",
   }),
   get_mail_inbox: define({
     description: "Task #356: each Gmail address's Show in Inbox setting (Settings > Email): the categories its Inbox shows besides Primary, by Gmail accountID. An address not in it shows Primary only. Kept with the account, the same on every device. Owner only.",
@@ -3008,7 +2964,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps it",
   }),
   set_mail_inbox: define({
     description: "Task #356: set one Gmail address's Show in Inbox setting (the categories its Inbox shows besides Primary; empty: Primary only). Every other device of the owner's is told (prefs). Owner only.",
@@ -3021,8 +2976,31 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps it",
     check: (p) => (/^gmail:[^\s:]+$/.test(p.accountID) ? null : "accountID must be a Gmail account (gmail:<address>)"),
+  }),
+  get_muted_accounts: define({
+    description: "Task #627 (account-mutes.ts): the accounts the caller muted for themselves (Settings > Email, Settings > Chats), each time they did: what came there after `since`, up to `until`, is not in their Needs you. No `until`: muted now. Each person's own, the same on all their devices.",
+    params: object({}),
+    paramDocs: {},
+    defaults: {},
+    result: object({ accounts: accountMutes }),
+    write: false,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
+  }),
+  set_account_muted: define({
+    description: "Task #627: mute one account for the caller alone, or unmute it. Muted while it is muted, or unmuted while it is not: nothing changes. Unmuted, what came meanwhile stays out of Needs you (the period is kept, with its `until`). The caller's pages are told (prefs).",
+    params: object({ accountID, muted: boolean(), waiting: optional(muteWaitingList) }),
+    paramDocs: { accountID: "The account (accounts of status)", muted: "true or false", waiting: "The account's chats that are in Needs you now, each with its lastActivity. Muting: they stay there until read. Unmuting: of those kept at the mute, the ones not named here are dropped (none given: all stay)" + ARRAY_DOC },
+    defaults: {},
+    result: object({ accounts: accountMutes }),
+    write: true,
+    needsApprovalForAgents: false,
+    humanOnly: true,
+    cloud: true,
+    streamed: false,
   }),
   list_sent_by: define({
     description:
@@ -3036,7 +3014,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps it",
   }),
   open_chat: define({
     description: "Task #136 (product analytics): the owner opened a chat in HACHI. With sync.v1 the page shows it from its own copy and nothing else reaches the cloud, so the page says so (at most once a UTC day); it counts as the owner using Hachi that day. Which chat is never said. Owner only.",
@@ -3049,7 +3026,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room only counts it (analytics.ts CORE_ACTIONS)",
   }),
   // --- end read marks (HAC-65) ---
 
@@ -3064,11 +3040,11 @@ export const ACTIONS = {
     defaults: {},
     result: object({ requestId: storedRequestID, stored: literal(true) }),
     write: true,
+    changesChat: false,
     needsApprovalForAgents: false,
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (the connector's local draft store)",
   }),
 
   draft_store_get: define({
@@ -3082,7 +3058,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (the connector's local draft store)",
   }),
 
   draft_store_set_text: define({
@@ -3096,7 +3071,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (the connector's local draft store)",
     check: (p) => ((p.attachmentId === undefined) !== (p.owner === undefined) ? "attachmentId and owner go together" : null),
   }),
 
@@ -3111,7 +3085,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (the connector's local draft store)",
   }),
 
   // The connector's upload store (uploads.ts): files the owner or an agent is sending, on the owner's
@@ -3128,7 +3101,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (the connector's local upload store)",
   }),
 
   upload_store_chunk: define({
@@ -3142,7 +3114,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (the connector's local upload store)",
   }),
 
   upload_store_commit: define({
@@ -3156,7 +3127,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (the connector's local upload store)",
   }),
 
   upload_store_delete: define({
@@ -3171,7 +3141,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (the connector's local upload store)",
   }),
 
   upload_store_hold: define({
@@ -3185,7 +3154,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: false,
-    beeper: "none (the connector's local upload store)",
   }),
 
   upload_store_read: define({
@@ -3199,7 +3167,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: true,
-    beeper: "none (the connector's local upload store)",
   }),
 
   get_email_html: define({
@@ -3213,20 +3180,18 @@ export const ACTIONS = {
     humanOnly: true,
     cloudOnly: true,
     streamed: true,
-    beeper: "none (Gmail messages.get, format=full; messages.attachments.get for its cid: images)",
   }),
 
   resolve_media: define({
-    description: "Internal: a shared Instagram reel's or post's own media, fetched through the owner's Instagram session in place of the preview picture the bridge kept (hachi-bridged only, media-resolve.v1); Instagram's public embed will not play many reels. The message then comes again as usual, with the video. Owner only.",
+    description: "Internal: a shared Instagram reel's or post's own media, fetched through the owner's Instagram session in place of the preview picture the bridge kept (hachi-bridged only, media-resolve.v1); Instagram's public embed will not play many reels. The message then comes again as usual, with the video. For an iMessage file that is only in iCloud: Messages on the owner's Mac gets it, and get_media then has it. Owner only.",
     params: object({ chatID, messageID }),
-    paramDocs: { chatID: "Chat ID", messageID: "The message with the shared post" },
+    paramDocs: { chatID: "Chat ID", messageID: "The message with the shared post or the file" },
     defaults: {},
     result: object({ chatID, messageID, video: boolean() }),
     write: false,
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "POST /v1/chats/{chatID}/messages/{messageID}/resolve-media (hachi-bridged's own; mautrix's resolve media)",
   }),
 
   reel_stream: define({
@@ -3247,7 +3212,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "POST /v1/chats/{chatID}/messages/{messageID}/reel-stream (hachi-bridged's own)",
   }),
 
   discard_upload: define({
@@ -3260,7 +3224,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (the connector's local upload store)",
   }),
 
   /** @deprecated HAC-63 (2026-11-19): To do is gone. No connector says "todo.v1" any more, so the cloud refuses it (NOT_SUPPORTED) without asking one. */
@@ -3271,10 +3234,10 @@ export const ACTIONS = {
     defaults: {},
     result: object({ chatID, todo: boolean() }),
     write: true,
+    changesChat: false,
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (the connector's To do store)",
   }),
 
   sync_pull: define({
@@ -3288,7 +3251,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (the connector's inbox.db)",
   }),
 
   /** @deprecated HAC-63 (2026-11-19): To do is gone. No connector says "older-unread.v1" any more, so the cloud refuses it (NOT_SUPPORTED). */
@@ -3302,7 +3264,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "none (the connector's To do store: the first run counted it)",
   }),
 
   /** @deprecated HAC-63 (2026-11-19): To do is gone. No connector says "older-unread.v1" any more, so the cloud refuses it (NOT_SUPPORTED). */
@@ -3316,20 +3277,21 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "GET /v1/chats in the background (no write); Gmail threads.list, ids only, a page a second",
   }),
 
   chat_apps: define({
     description: "The chat apps the owner can connect on the page (Settings > Chats), as the owner's computer has them: each app's accounts, whether one can be added, and its ways to sign in. Only J-Inbox's chat apps. Owner only.",
-    params: object({}),
-    paramDocs: {},
+    params: object({ connectedWith: optional(literal(true)) }),
+    paramDocs: { connectedWith: "true: an account connected with Hachi Connect says so (its connectedWith); the cloud adds it from its own record (task #419)" },
+    // Task #419: the room answers connectedWith itself (room-connected-with.ts); the computer never sees it, and a page that
+    // does not ask (an older iPhone app, an open tab from before) never gets the field its schema would refuse.
+    roomParams: ["connectedWith"],
     defaults: {},
     result: object({ items: array(chatApp, { max: CHAT_APP_KEYS.length }) }),
     write: false,
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "GET /v1/bridges, GET /v1/bridges/{bridgeID}/login-flows",
   }),
 
   chat_login_start: define({
@@ -3342,7 +3304,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "GET /v1/bridges, POST /v1/bridges/{bridgeID}/login-sessions (and DELETE an earlier one)",
   }),
 
   chat_login_poll: define({
@@ -3355,7 +3316,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "GET /v1/bridges/{bridgeID}/login-sessions/{loginSessionID}; POST .../steps/{stepID} {type: display_and_wait} in the background while a code is shown",
   }),
 
   chat_login_submit: define({
@@ -3368,20 +3328,20 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "POST /v1/bridges/{bridgeID}/login-sessions/{loginSessionID}/steps/{stepID} {type: user_input, fields}",
   }),
 
   chat_login_website: define({
     description: "What the iPhone app collected for a sign-in's website step (cookies, request headers), or that its sheet was closed or failed: to the bridge, kept nowhere, never logged. Every person of the workspace (chat-login-website.v1).",
-    params: object({ sessionID: chatLoginSessionID, stepID: loginStepID, fields: optional(signinFields), lastURL: optional(string({ min: 1, max: 4096 })), closed: optional(literal(true)), failed: optional(literal(true)) }),
-    paramDocs: { sessionID: "sessionID from chat_login_start", stepID: "The website step's stepID", fields: "Values by field id", lastURL: "The site's address when they were collected", closed: "The owner closed the sheet", failed: "The sheet could not do it" },
+    params: object({ sessionID: chatLoginSessionID, stepID: loginStepID, fields: optional(signinFields), lastURL: optional(string({ min: 1, max: 4096 })), closed: optional(literal(true)), failed: optional(literal(true)), via: optional(literal("hachiConnect")) }),
+    paramDocs: { sessionID: "sessionID from chat_login_start", stepID: "The website step's stepID", fields: "Values by field id", lastURL: "The site's address when they were collected", closed: "The owner closed the sheet", failed: "The sheet could not do it", via: "hachiConnect: the Hachi Connect browser extension read them on the page (task #419): the account this sign-in connects is noted as connected with it" },
+    // Task #419: the room keeps `via` itself (room-connected-with.ts); the computer never sees it.
+    roomParams: ["via"],
     defaults: {},
     result: chatLoginState,
     write: true,
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "POST /v1/bridges/{bridgeID}/login-sessions/{loginSessionID}/steps/{stepID} {type: cookies, fields}",
   }),
 
   chat_login_request: define({
@@ -3404,7 +3364,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "POST /v1/bridges/{bridgeID}/login-sessions/{loginSessionID}/steps/{stepID} {type: http_response, status, url, headers, bodyBase64} (hachi-bridged only)",
   }),
 
   chat_login_cancel: define({
@@ -3417,7 +3376,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     humanOnly: true,
     streamed: false,
-    beeper: "DELETE /v1/bridges/{bridgeID}/login-sessions/{loginSessionID}",
   }),
 
   // --- Vault (task #173, protocol vault.ts) --- the Library: the workspace's files and their folders in the cloud's
@@ -3435,7 +3393,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's Library)",
     check: (p) => (p.folder !== undefined && p.kind === VAULT_FOLDER_KIND ? "A folder is in no folder: folder filters files." : null),
   }),
   vault_get: define({
@@ -3448,7 +3405,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's Library)",
   }),
   vault_put: define({
     description: `Make a folder in the owner's Library, rename one, or change a file's note or folder. {kind: "folder", name} makes a folder (1 to ${MAX_VAULT_FOLDER_NAME} characters, no two folders with the same name in any case; a folder is in no folder). {id, name} renames a folder. {id, note} writes a file's note (up to ${MAX_VAULT_NOTE} characters; null or "" takes it out). {id, folder} moves a file into that folder (null: to the top level). Answers {created, item}: the file or folder as it is now. A file's name, type and bytes never change: a new version is a new file (vault_push).`,
@@ -3460,7 +3416,6 @@ export const ACTIONS = {
     needsApprovalForAgents: false,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's Library)",
     check: (p) =>
       p.id === undefined
         ? p.kind === undefined
@@ -3489,7 +3444,6 @@ export const ACTIONS = {
     cloud: true,
     streamed: false,
     rateLimitPerMinute: 30,
-    beeper: "none (the cloud's Library)",
     check: (p) => (p.text !== undefined && p.size !== undefined ? "text (a text file) and size (any other file) do not go together." : p.text === undefined && p.size === undefined ? "No text (a text file's whole text) and no size (any other file's, with its mimeType)." : p.size !== undefined && p.mimeType === undefined ? "size goes with the file's mimeType." : null),
   }),
   vault_pull: define({
@@ -3503,7 +3457,6 @@ export const ACTIONS = {
     cloud: true,
     streamed: false,
     rateLimitPerMinute: 30,
-    beeper: "none (the cloud's Library)",
   }),
   vault_delete: define({
     description: "Delete one file of the Library for good (its bytes with it), or one folder once it is empty. People only: an agent never deletes from the Library.",
@@ -3516,7 +3469,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's Library)",
   }),
 
   // --- Artifacts (task #202, protocol artifacts.ts) --- what Hachi's own agent makes for the owner in their own chat
@@ -3539,7 +3491,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's artifacts)",
   }),
   get_hachi_artifact: define({
     description: "One artifact with all its versions, newest first. Owner only.",
@@ -3552,7 +3503,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's artifacts)",
   }),
   delete_hachi_artifact: define({
     description: "Delete an artifact and all its versions for good. Owner only.",
@@ -3565,7 +3515,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's artifacts)",
   }),
   // Task #202, step 2a: the owner checks a PDF form Hachi filled and corrects it in place. Two NEW actions, so no
   // step-1 result gains a field (an older page parses them strictly). Not Hachi's (not in HACHI_ARTIFACT_ACTIONS).
@@ -3580,7 +3529,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's artifacts)",
   }),
   save_hachi_artifact_form: define({
     description:
@@ -3608,7 +3556,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's artifacts)",
     check: (p) => artifactFormSaveCheck(p.changed),
   }),
   artifact_list: define({
@@ -3622,7 +3569,6 @@ export const ACTIONS = {
     cloud: true,
     streamed: false,
     rateLimitPerMinute: 60,
-    beeper: "none (the cloud's artifacts)",
     check: (p) => artifactRequestCheck(p.requestId),
   }),
   artifact_get: define({
@@ -3637,7 +3583,6 @@ export const ACTIONS = {
     cloud: true,
     streamed: false,
     rateLimitPerMinute: 60,
-    beeper: "none (the cloud's artifacts)",
     check: (p) => artifactRequestCheck(p.requestId),
   }),
   artifact_create: define({
@@ -3657,7 +3602,6 @@ export const ACTIONS = {
     cloud: true,
     streamed: false,
     rateLimitPerMinute: 30,
-    beeper: "none (the cloud's artifacts)",
     check: (p) => artifactRequestCheck(p.requestId) ?? artifactFilesCheck(p.files),
   }),
   artifact_update: define({
@@ -3680,7 +3624,6 @@ export const ACTIONS = {
     cloud: true,
     streamed: false,
     rateLimitPerMinute: 30,
-    beeper: "none (the cloud's artifacts)",
     check: (p) =>
       artifactRequestCheck(p.requestId) ?? (!p.files?.length && !p.remove?.length ? "Give files (new or changed ones) or remove (names to take out)." : artifactFilesCheck(p.files ?? [])),
   }),
@@ -3696,7 +3639,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none (the cloud's Context list)",
   }),
   // Task #344 (Apple 5.1.2(i)): the workspace Owner's answer to "Allow Hachi to use AI?" (ai-consent.ts).
   get_ai_consent: define({
@@ -3710,7 +3652,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps it",
   }),
   set_ai_consent: define({
     needs: "own",
@@ -3725,7 +3666,6 @@ export const ACTIONS = {
     humanOnly: true,
     cloud: true,
     streamed: false,
-    beeper: "none: the room keeps it (not allowed: set_triage_settings and set_hachi_agent off)",
   }),
   get_media: define({
     description: "Download an image or file from a message (attachment url or chat avatarURL; email attachments too).",
@@ -3736,7 +3676,6 @@ export const ACTIONS = {
     write: false,
     needsApprovalForAgents: false,
     streamed: true,
-    beeper: "GET /v1/assets/serve?url=",
   }),
 } as const;
 

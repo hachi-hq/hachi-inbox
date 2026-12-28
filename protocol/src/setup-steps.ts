@@ -17,6 +17,8 @@ export const SETUP_PAGE_STEPS = {
   offer_start: null,
   offer_self_host: null,
   not_now: NOT_NOW_REASONS,
+  /** "Not ready to set up?" pressed: straight into the empty inbox (task #345), in place of the question above. */
+  offer_skipped: null,
   /** "Run it yourself": shown, the computer picked, what was copied, the Mac app's download, the link sent on from a phone. */
   self_host_seen: null,
   self_host_place: ["remote", "mac"],

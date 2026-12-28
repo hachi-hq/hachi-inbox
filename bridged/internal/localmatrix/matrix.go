@@ -10,10 +10,12 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"math"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
@@ -43,6 +45,9 @@ type Hooks struct {
 	// whether the owner marked it unread (ok false when the network cannot tell). Used for the
 	// first backfill of a chat that bridgev2 does not mark read.
 	HistoryUnread func(ctx context.Context, portal networkid.PortalKey) (count int, markedUnread, ok bool)
+	// ChatKind is what a chat is beyond one person or a group (store.Room.Kind) and how many people the network says it
+	// has (0 when it does not).
+	ChatKind func(p *database.Portal) (kind string, members int)
 	// Prefetch is a live message's picture by reference (a direct-media URI), to fetch now.
 	Prefetch func(uri string)
 	// Typing is someone else typing in a room for timeout from now, or stopped (timeout 0): the ws hub's chat.typing.
@@ -87,6 +92,7 @@ type Matrix struct {
 var (
 	_ bridgev2.MatrixConnector                       = (*Matrix)(nil)
 	_ bridgev2.MatrixConnectorWithArbitraryRoomState = (*Matrix)(nil)
+	_ bridgev2.MatrixConnectorWithEventSizeLimit     = (*Matrix)(nil)
 )
 
 func New(bridgeID, prefix string, st *store.Store, cacheDir string, hooks Hooks) *Matrix {
@@ -96,34 +102,47 @@ func New(bridgeID, prefix string, st *store.Store, cacheDir string, hooks Hooks)
 func (m *Matrix) Init(br *bridgev2.Bridge) { m.Br = br }
 
 // Start turns direct media on for a connector that has it, as bridgev2's own Matrix connector does in its
-// Start (after the connector's Init made its message converter, before the connector starts), and, with
-// MessageRequests, takes each chat's message request state from the bridge's portals (before any login connects).
+// Start (after the connector's Init made its message converter, before the connector starts),
+// and takes what each chat is from the bridge's portals (before any login connects).
 func (m *Matrix) Start(ctx context.Context) error {
 	if dmn, ok := m.Br.Network.(bridgev2.DirectMediableNetwork); ok && m.DirectMedia {
 		dmn.SetUseDirectMedia()
 		m.direct = true
 	}
-	if m.MessageRequests {
-		m.syncMessageRequests(ctx)
+	portals, err := m.Br.DB.Portal.GetAllWithMXID(ctx)
+	if err != nil {
+		return err
+	}
+	for _, p := range portals {
+		m.keepPortal(ctx, string(p.MXID), p.RoomType == database.RoomTypeSpace, p.MessageRequest, p)
 	}
 	return nil
 }
 
-// syncMessageRequests sets each chat's message request state (store.Room.MessageRequest) to its portal's. bridgev2 says
-// it again only when it changes (UpdateBridgeInfo), so chats made before the store kept it (or before the network had
-// MessageRequests) would otherwise never have it. A chat whose state changes is a chat.upserted, as any change.
-func (m *Matrix) syncMessageRequests(ctx context.Context) {
-	portals, err := m.Br.DB.Portal.GetAllWithMXID(ctx)
-	if err != nil {
-		m.Br.Log.Err(err).Msg("Failed to read the portals for their message requests")
-		return
+// keepPortal is the one writer of what a chat is on its network: a space (no chat), a message request, a channel or the
+// owner's own notes, and how many people it has. bridgev2 says it only when it changes, so Start says it of every chat.
+func (m *Matrix) keepPortal(ctx context.Context, roomID string, space, request bool, p *database.Portal) {
+	facts := []any{"is_space", space}
+	if p != nil {
+		facts = append(facts, "parent_id", string(p.ParentKey.ID))
 	}
-	for _, p := range portals {
-		if err = m.Store.SetRoomField(ctx, string(p.MXID), "message_request", p.MessageRequest); err != nil {
-			m.Br.Log.Err(err).Msg("Failed to keep a chat's message request")
+	if m.MessageRequests && !space {
+		facts = append(facts, "message_request", request)
+	}
+	if m.Hooks.ChatKind != nil && p != nil && !space {
+		kind, members := m.Hooks.ChatKind(p)
+		facts = append(facts, "kind", kind, "member_count", members)
+	}
+	for i := 0; i < len(facts); i += 2 {
+		if err := m.Store.SetRoomField(ctx, roomID, facts[i].(string), facts[i+1]); err != nil {
+			zerolog.Ctx(ctx).Err(err).Any("field", facts[i]).Msg("Failed to keep a chat's fact")
 		}
 	}
 }
+
+// GetEventSizeLimit: this store has no limit. Without a word bridgev2 takes a homeserver's 64 KB and cuts a long
+// message's formatted text, then its end.
+func (m *Matrix) GetEventSizeLimit(context.Context, id.RoomID) int { return math.MaxInt }
 
 func (m *Matrix) PreStop()           {}
 func (m *Matrix) Stop()              {}
@@ -179,6 +198,11 @@ func (m *Matrix) SendBridgeStatus(ctx context.Context, state *status.BridgeState
 		m.Hooks.BridgeState(ctx, state)
 	}
 	return nil
+}
+
+// DropReply takes the quote off a message the network sent without it (iMessage).
+func (m *Matrix) DropReply(ctx context.Context, eventID string) error {
+	return m.Store.DropReply(ctx, eventID)
 }
 
 func (m *Matrix) SendMessageStatus(ctx context.Context, st *bridgev2.MessageStatus, info *bridgev2.MessageStatusEventInfo) {

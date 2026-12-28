@@ -54,6 +54,8 @@ export type Paths = {
   ownDataKeyFile: string;
   /** Hosted: the tenant's proxy (task #161), on the same mount; absent when it has none. */
   proxyFile: string;
+  /** Hosted: its backup proxy (task #590), on the same mount; absent or empty when it has none. */
+  proxyBackupFile: string;
 };
 
 /** Hosted mode: the connector runs in a tenant's container in Hachi's cloud (set by the image). */
@@ -99,6 +101,7 @@ function hostedPaths(env: Record<string, string | undefined>): Paths {
     dataKeyFile: absoluteOr(env, "J_INBOX_DATA_KEY_FILE", CONTAINER.dataKeyFile),
     ownDataKeyFile: join(dirname(dir), "data-key"),
     proxyFile: absoluteOr(env, "J_INBOX_PROXY_FILE", CONTAINER.proxyFile),
+    proxyBackupFile: absoluteOr(env, "J_INBOX_PROXY_BACKUP_FILE", CONTAINER.proxyBackupFile),
   };
 }
 
@@ -168,6 +171,7 @@ export function resolvePaths(env: Record<string, string | undefined>): Paths {
     dataKeyFile: "",
     ownDataKeyFile: "",
     proxyFile: "",
+    proxyBackupFile: "",
   };
 }
 
@@ -199,18 +203,8 @@ export function validateCloudURL(raw: string): string {
   throw new Error("The cloud URL must use https:// (http:// only for a local dev server on 127.0.0.1).");
 }
 
-/** desktop: Beeper Desktop; bridged: hachi-bridged (bridged/, our own bridges; no Beeper account). */
-export type Engine = "desktop" | "bridged";
-
-/** A config from before 2026-11-15 may say engine "server" (Beeper Server, since removed on the Mac too). */
-export const SERVER_ENGINE_REMOVED = "Beeper Server is no longer supported (removed 2026-11-15); run `j-inbox setup` to use Beeper Desktop.";
-export class ServerEngineRemovedError extends Error {
-  constructor() {
-    super(SERVER_ENGINE_REMOVED);
-  }
-}
-export type Config = { cloudURL: string; beeperURL: string; deviceID?: string; deviceName?: string; engine?: Engine };
-const KEYS = new Set(["cloudURL", "beeperURL", "deviceID", "deviceName", "engine"]);
+export type Config = { cloudURL: string; beeperURL: string; deviceID?: string; deviceName?: string };
+const KEYS = new Set(["cloudURL", "beeperURL", "deviceID", "deviceName"]);
 
 function check(c: Record<string, unknown>): Config {
   for (const k of Object.keys(c)) if (!KEYS.has(k)) throw new Error(`Unknown config field "${k.slice(0, 32).replace(/[^\w-]/g, "?")}". Tokens are never stored in the config file.`);
@@ -223,20 +217,13 @@ function check(c: Record<string, unknown>): Config {
     if (typeof c.deviceName !== "string" || c.deviceName.length < 1 || c.deviceName.length > MAX_DEVICE_NAME_LENGTH || /[\u0000-\u001f\u007f]/.test(c.deviceName)) throw new Error("The config's deviceName is invalid.");
     out.deviceName = c.deviceName;
   }
-  if (c.engine !== undefined) {
-    if (c.engine !== "desktop" && c.engine !== "bridged") throw new Error("The config's engine must be desktop or bridged.");
-    out.engine = c.engine;
-  }
   return out;
 }
 
 /**
- * The config file, or the defaults when there is none. A legacy engine "server" (Beeper Server) is an error
- * on a Mac (ServerEngineRemovedError), unless `dropServerEngine` (setup, which switches to Beeper Desktop):
- * then the engine and its Beeper URL are left out and the rest (cloud, pairing) is kept. Hosted, where the
- * image's engine decides and provision writes bridged, it is always left out.
+ * The config file, or the defaults when there is none. An `engine` an earlier version wrote is left out: there is one engine.
  */
-export function loadConfig(p: Paths, o: { dropServerEngine?: boolean } = {}): Config {
+export function loadConfig(p: Paths): Config {
   let raw: string;
   try {
     raw = readFileSync(p.configFile, "utf8");
@@ -250,13 +237,8 @@ export function loadConfig(p: Paths, o: { dropServerEngine?: boolean } = {}): Co
     throw new Error(`${p.configFile} is not valid JSON. Fix or delete it, then run \`j-inbox setup\`.`);
   }
   if (!j || typeof j !== "object" || Array.isArray(j)) throw new Error(`${p.configFile} is not a config object.`);
-  const { v, ...rest } = j as Record<string, unknown>;
+  const { v, engine: _engine, ...rest } = j as Record<string, unknown>;
   if (v !== 1) throw new Error(`${p.configFile} has an unknown version.`);
-  if (rest.engine === "server") {
-    if (!p.hosted && !o.dropServerEngine) throw new ServerEngineRemovedError();
-    delete rest.engine;
-    delete rest.beeperURL;
-  }
   return check(rest);
 }
 

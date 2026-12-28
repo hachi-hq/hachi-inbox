@@ -2,7 +2,7 @@
 // draft a reply" it keeps a copy of the instruction and the agent's draft (drq_ ids), which the cloud
 // keeps sealed too and reads from its own copy; this one makes the Gmail Drafts mirror and holds the
 // draft's file. For "delegate to an agent as a Raft task" it keeps the instruction, which stays on this
-// computer only (dlg_ ids, since "delegations.v1"): the cloud keeps that request's metadata and asks
+// computer only (dlg_ ids): the cloud keeps that request's metadata and asks
 // for it with the cloud-only draft_store_* actions when the owner's page or the agent needs it. One JSON file, mode 0600 in a 0700 directory, written
 // atomically on every change; bounded in count and size; a request is forgotten when the cloud says
 // it was handled, or DRAFT_KEEP_MS (7 days) after it was made, whatever happened.

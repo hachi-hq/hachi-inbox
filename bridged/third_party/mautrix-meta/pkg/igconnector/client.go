@@ -90,8 +90,7 @@ func (ic *IGConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLo
 }
 
 var (
-	_ bridgev2.NetworkAPI                    = (*IGClient)(nil)
-	_ bridgev2.CredentialExportingNetworkAPI = (*IGClient)(nil)
+	_ bridgev2.NetworkAPI = (*IGClient)(nil)
 )
 
 var getProxyClient = &http.Client{Timeout: 30 * time.Second}

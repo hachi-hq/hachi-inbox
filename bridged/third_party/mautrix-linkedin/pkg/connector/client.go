@@ -35,8 +35,9 @@ import (
 )
 
 type ConversationReadState struct {
-	LastReadAt jsontime.UnixMilli
-	Read       bool
+	LastReadAt  jsontime.UnixMilli
+	Read        bool
+	UnreadCount *int // Hachi patch: UnreadHistory
 }
 
 type LinkedInClient struct {

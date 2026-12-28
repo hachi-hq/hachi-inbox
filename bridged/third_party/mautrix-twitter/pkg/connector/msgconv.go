@@ -42,7 +42,7 @@ import (
 
 	"go.mau.fi/util/ffmpeg"
 
-	"go.mau.fi/mautrix-twitter/pkg/connector/twitterfmt"
+	"github.com/hachi-hq/hachi-inbox/bridged/msgpart"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/crypto"
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
@@ -85,6 +85,7 @@ func (tc *TwitterClient) convertEditToMatrix(ctx context.Context, portal *bridge
 			}
 		} else if textPart != nil {
 			editedPart = textPart
+			editedPart.Extra = previous.Extra
 			if len(editedPart.Content.BeeperLinkPreviews) == 0 {
 				editedPart.Content.BeeperLinkPreviews = previous.Content.BeeperLinkPreviews
 			}
@@ -158,7 +159,11 @@ func (tc *TwitterClient) findEditTargetPart(ctx context.Context, portal *bridgev
 		}
 		switch {
 		case content.MsgType == event.MsgText || content.MsgType == event.MsgEmote:
-			return part, &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content}, content.BeeperLinkPreviews
+			extra := map[string]any{}
+			if said, ok := evt.Content.Raw[msgpart.Key]; ok { // Hachi (task #602): an edit changes the words only
+				extra[msgpart.Key] = said
+			}
+			return part, &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: content, Extra: extra}, content.BeeperLinkPreviews
 		case content.MsgType.IsMedia():
 			media := ptr.Clone(content)
 			if media.FileName != "" && media.Body != media.FileName {
@@ -248,8 +253,8 @@ func (tc *TwitterClient) fetchOriginalXChatMessage(ctx context.Context, conversa
 		if evt.Detail.MessageCreateEvent == nil {
 			continue
 		}
-		msg, _, _, _ := tc.decodeXChatMessageCreateForBackfill(ctx, conversationID, evt)
-		if msg != nil && msg.SequenceID == messageID {
+		msg, _, _ := tc.client.DecodeChatEvent(ctx, evt, func() error { return nil }) // the page brought the keys
+		if msg != nil && msg.SequenceID == messageID && msg.MessageData.Kind != msgpart.Unreadable {
 			return &msg.MessageData, nil
 		}
 	}
@@ -268,7 +273,7 @@ func mergeXChatEditData(original, edit *types.MessageData) types.MessageData {
 	merged := *original
 	merged.ID = edit.ID
 	merged.Time = edit.Time
-	merged.Text, merged.Entities = twittermeow.ComposeForwardedText(original.ForwardedText, original.ForwardedEntities, edit.Text, edit.Entities)
+	merged.Text, merged.Entities = edit.Text, edit.Entities
 	merged.EditCount = edit.EditCount
 	if edit.SenderID != "" {
 		merged.SenderID = edit.SenderID
@@ -290,13 +295,16 @@ func (tc *TwitterClient) convertToMatrix(ctx context.Context, portal *bridgev2.P
 		}
 	}
 
-	tc.populateMentionIDs(msg)
+	if line := chatLineToMatrix(msg); line != nil { // Hachi (task #602)
+		return line
+	}
 
 	textPart := &bridgev2.ConvertedMessagePart{
 		ID:      "",
 		Type:    event.EventMessage,
-		Content: twitterfmt.Parse(ctx, portal, msg),
+		Content: tc.wordsToMatrix(ctx, portal, msg), // Hachi (task #602)
 	}
+	addButtons(textPart.Content, msg)
 
 	parts := make([]*bridgev2.ConvertedMessagePart, 0, len(msg.Attachments)+1)
 	firstMediaPart := -1
@@ -305,16 +313,13 @@ func (tc *TwitterClient) convertToMatrix(ctx context.Context, portal *bridgev2.P
 		if attachment == nil {
 			continue
 		}
-		convertedAttachmentPart, indices, err := tc.twitterAttachmentToMatrix(ctx, portal, intent, msg, attachment)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to convert attachment")
-			parts = append(parts, &bridgev2.ConvertedMessagePart{
-				Type: event.EventMessage,
-				Content: &event.MessageEventContent{
-					MsgType: event.MsgNotice,
-					Body:    "Failed to convert attachment from Twitter",
-				},
-			})
+		var indices []int
+		convertedAttachmentPart := msgpart.Try(ctx, "", msgpart.MediaFailed, func(ctx context.Context) (part *bridgev2.ConvertedMessagePart, err error) {
+			part, indices, err = tc.twitterAttachmentToMatrix(ctx, portal, intent, msg, attachment)
+			return
+		})
+		if msgpart.From(convertedAttachmentPart.Extra).Kind != "" {
+			parts = append(parts, convertedAttachmentPart) // it could not be shown
 		} else if attachment.Card != nil || attachment.Tweet != nil {
 			textPart.Content.BeeperLinkPreviews = append(textPart.Content.BeeperLinkPreviews, convertedAttachmentPart.Content.BeeperLinkPreviews...)
 		} else {
@@ -327,18 +332,20 @@ func (tc *TwitterClient) convertToMatrix(ctx context.Context, portal *bridgev2.P
 	}
 
 	if len(textPart.Content.Body) > 0 || len(textPart.Content.BeeperLinkPreviews) > 0 {
-		captionPart := firstMediaPart
-		if captionPart < 0 && len(parts) > 0 {
-			captionPart = 0
-		}
-		if captionPart >= 0 {
-			parts[captionPart] = bridgev2.MergeCaption(textPart, parts[captionPart])
+		if firstMediaPart >= 0 {
+			parts[firstMediaPart] = bridgev2.MergeCaption(textPart, parts[firstMediaPart])
 		} else {
-			parts = append(parts, textPart)
+			// Hachi (task #602): the words first, an edit looks for them there.
+			parts = slices.Insert(parts, 0, textPart)
 		}
+	} else if len(parts) == 0 && msg.Kind != "" {
+		parts = append(parts, textPart)
 	}
+	cm := msgpart.Complete(&bridgev2.ConvertedMessage{ReplyTo: replyTo, Parts: parts, Disappear: lifetime(msg)})
+	parts = cm.Parts
+	aboutMessage(cm, parts[max(firstMediaPart, 0)], msg)
 
-	if msg.Forwarded && len(parts) > 0 {
+	if msg.Forwarded {
 		markForwarded(parts[0])
 	}
 
@@ -350,13 +357,11 @@ func (tc *TwitterClient) convertToMatrix(ctx context.Context, portal *bridgev2.P
 		}
 		part.DBMetadata = &MessageMetadata{
 			EditCount: msg.EditCount,
+			Choices:   msg.Choices,
 		}
 	}
 
-	return &bridgev2.ConvertedMessage{
-		ReplyTo: replyTo,
-		Parts:   parts,
-	}
+	return cm
 }
 
 func markForwarded(part *bridgev2.ConvertedMessagePart) {
@@ -630,7 +635,7 @@ func (tc *TwitterClient) twitterAttachmentToMatrix(ctx context.Context, portal *
 			Content: &content,
 		}, []int{0, 0}, nil
 	} else {
-		return nil, nil, fmt.Errorf("unsupported attachment type")
+		return msgpart.Of(msgpart.Unknown, ""), nil, nil
 	}
 
 	content := event.MessageEventContent{
@@ -640,6 +645,7 @@ func (tc *TwitterClient) twitterAttachmentToMatrix(ctx context.Context, portal *
 			Width:    attachmentInfo.OriginalInfo.Width,
 			Height:   attachmentInfo.OriginalInfo.Height,
 			Duration: attachmentInfo.VideoInfo.DurationMillis,
+			Size:     int(attachmentInfo.FilesizeBytes), // Hachi (task #602)
 		},
 		MsgType: msgType,
 		Body:    attachmentInfo.IDStr,
@@ -1042,11 +1048,10 @@ func (tc *TwitterClient) attachmentTweetToMatrix(ctx context.Context, portal *br
 
 	linkPreview := event.LinkPreview{
 		CanonicalURL: tweet.ExpandedURL,
-		Title:        "Post on X",
 		Description:  tweet.Status.FullText,
 	}
 	if tweet.Status.User.Name != "" {
-		linkPreview.Title = tweet.Status.User.Name + " on X"
+		linkPreview.Title = tweet.Status.User.Name
 	}
 	medias := tweet.Status.Entities.Media
 	if len(medias) > 0 {

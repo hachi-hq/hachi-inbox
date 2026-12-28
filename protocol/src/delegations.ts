@@ -35,6 +35,7 @@ import { DRAFT_DELIVERIES, MAX_DRAFT_INSTRUCTION_LENGTH, RAFT_EVENT_SUMMARY_MAX,
  * Not: manus (task #397). Hachi hands Manus a chat to draft a reply for, as a Manus task without the owner's connectors; a
  * task Manus would do on its own (its connectors, its browser) is nothing the owner approves first, so it is asked for a
  * draft only (ask_agent asks it as request_draft does).
+ * Not: dots, duet, muse (task #561). Like Manus, each is asked for a draft, an answer or a question, not a whole task.
  */
 export const DELEGATION_PROVIDERS = ["raft", "grok", "hermes", "hachi"] as const;
 
@@ -266,5 +267,3 @@ export function coerceReportParams(raw: unknown): Record<string, unknown> {
   return out;
 }
 
-/** /live `delegation`: a request was made or changed (metadata only). */
-export const DELEGATION_LIVE_TYPE = "delegation";

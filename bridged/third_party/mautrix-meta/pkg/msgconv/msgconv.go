@@ -38,7 +38,7 @@ type MessageConverter struct {
 func New(br *bridgev2.Bridge, db *metadb.MetaDB) *MessageConverter {
 	mc := &MessageConverter{
 		Bridge:      br,
-		MaxFileSize: 50 * 1024 * 1024,
+		MaxFileSize: 100 * 1024 * 1024, // Hachi patch: what the page takes (api.MaxMedia); a file goes to the disk as it comes
 		DB:          db,
 		HTMLParser:  textfmt.NewMatrixParser(br),
 	}

@@ -19,7 +19,6 @@
 //   - A chat removed while a read of it is out: that read's answer is dropped (it may predate the removal).
 import { SYNC_MESSAGES_PER_CHAT, type ActionResult, type ChatSummary, type EventFrame, type MessageItem } from "@j-inbox/protocol";
 import type { Outcome, RequestContext } from "../actions.ts";
-import { isBarePreview } from "../preview-fill.ts";
 import type { InboxDB } from "./db.ts";
 import { newestFirst } from "./window.ts";
 
@@ -48,9 +47,9 @@ export const SETTLE_MS: readonly number[] = [300, 1_000, 3_000, 8_000];
 
 type Job = { chatID: string; opId?: string; background: boolean; tries: number; waiters: (() => void)[] };
 
-/** A chat as list_chats shows it: a preview that says nothing, or none, is the newest message read. */
+/** A chat as list_chats shows it: with no preview of its own, the newest message read. */
 export function withPreview(chat: ChatSummary, items: readonly MessageItem[]): ChatSummary {
-  if (!items.length || (chat.preview && !isBarePreview(chat.preview))) return chat;
+  if (!items.length || chat.preview) return chat;
   const newest = [...items].sort(newestFirst)[0]!;
   return { ...chat, preview: newest };
 }
@@ -261,7 +260,9 @@ export class InboxIngest {
     const ms = this.o.readTimeoutMs ?? 30_000;
     let r: Outcome<ActionResult<"read_chat">> | null;
     try {
-      r = await this.o.read(j.chatID, { signal: AbortSignal.timeout(ms), deadline: this.now() + ms });
+      // What came is there already: older history is asked of the network when somebody scrolls to it, and what that
+      // brings says so with an event of its own.
+      r = await this.o.read(j.chatID, { signal: AbortSignal.timeout(ms), deadline: this.now() + ms, stored: true });
     } catch {
       r = null;
     }

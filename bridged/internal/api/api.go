@@ -24,6 +24,7 @@ import (
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/accounts"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/egress"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/ids"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/localmatrix"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/login"
@@ -39,6 +40,9 @@ const AppName = "hachi-bridged"
 // MaxUpload is the upload cap (HACHI attachments are at most 25 MiB).
 const MaxUpload = 25 << 20
 
+// MaxMedia is the largest media of a network that is shown (more than can be sent).
+const MaxMedia = 100 << 20
+
 type API struct {
 	Token   string
 	Version string
@@ -53,6 +57,8 @@ type API struct {
 	Log     zerolog.Logger
 	// Media is the media cache: networks' media by reference, fetched when shown (nil: none).
 	Media *mediacache.Cache
+	// Egress moves the inbox's proxied networks to a backup address (nil: it has none).
+	Egress *egress.Forwarder
 	// Extra routes (test control) mounted behind the same auth.
 	Extra func(mux *http.ServeMux)
 
@@ -74,7 +80,8 @@ func (a *API) Ready() bool {
 	return a.ready()
 }
 
-func (a *API) bridge(id string) *bridges.Bridge {
+// Bridge finds a bridge by its ID.
+func (a *API) Bridge(id string) *bridges.Bridge {
 	for _, b := range a.Bridges {
 		if b.Net.BridgeID == id {
 			return b
@@ -101,6 +108,9 @@ type HTTPError struct {
 func (e *HTTPError) Error() string { return e.Message }
 
 func bad(msg string) *HTTPError { return &HTTPError{http.StatusBadRequest, "VALIDATION_ERROR", msg} }
+func notSupported(msg string) *HTTPError {
+	return &HTTPError{http.StatusUnprocessableEntity, "NOT_SUPPORTED", msg}
+}
 func notFound(what string) *HTTPError {
 	return &HTTPError{http.StatusNotFound, "NOT_FOUND", what + " not found"}
 }
@@ -111,15 +121,23 @@ func writeJSON(w http.ResponseWriter, status int, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func writeError(w http.ResponseWriter, err error) {
+func (a *API) writeError(w http.ResponseWriter, r *http.Request, err error) {
 	var he *HTTPError
 	var le *login.Error
+	var no *send.Refused
 	switch {
+	case errors.As(err, &no):
+		writeJSON(w, http.StatusForbidden, map[string]string{"message": no.Message, "code": no.Code()})
+	case errors.Is(err, send.ErrUnknown):
+		writeJSON(w, http.StatusGatewayTimeout, map[string]string{"message": err.Error(), "code": store.ReasonUnknownOutcome})
+	case errors.Is(err, send.ErrConflict):
+		writeJSON(w, http.StatusConflict, map[string]string{"message": err.Error(), "code": "CONFLICT"})
 	case errors.As(err, &he):
 		writeJSON(w, he.Status, map[string]string{"message": he.Message, "code": he.Code})
 	case errors.As(err, &le):
 		writeJSON(w, le.Status, map[string]string{"message": le.Message, "code": le.Code})
 	default:
+		a.Log.Err(err).Str("method", r.Method).Str("path", r.URL.Path).Msg("Request failed")
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"message": "Internal error", "code": "INTERNAL_ERROR"})
 	}
 }
@@ -129,12 +147,7 @@ type handler func(w http.ResponseWriter, r *http.Request) error
 func (a *API) wrap(h handler) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if err := h(w, r); err != nil {
-			var he *HTTPError
-			var le *login.Error
-			if !errors.As(err, &he) && !errors.As(err, &le) {
-				a.Log.Err(err).Str("method", r.Method).Str("path", r.URL.Path).Msg("Request failed")
-			}
-			writeError(w, err)
+			a.writeError(w, r, err)
 		}
 	}
 }
@@ -147,12 +160,15 @@ func (a *API) Handler() http.Handler {
 	route("GET /v1/accounts", a.listAccounts)
 	route("GET /v1/accounts/{accountID}", a.getAccount)
 	route("GET /v1/chats", a.listChats)
+	route("POST /v1/chats", a.newChat)
 	route("GET /v1/chats/search", a.searchChats)
 	route("GET /v1/chats/{chatID}", a.getChat)
-	route("PATCH /v1/chats/{chatID}", a.patchChat)
 	route("GET /v1/chats/{chatID}/messages", a.listMessages)
 	route("POST /v1/chats/{chatID}/messages", a.sendMessage)
 	route("GET /v1/chats/{chatID}/messages/{messageID}", a.getMessage)
+	route("PUT /v1/chats/{chatID}/messages/{messageID}", a.editMessage)
+	route("DELETE /v1/chats/{chatID}/messages/{messageID}", a.unsendMessage)
+	route("POST /v1/chats/{chatID}/messages/{messageID}/retry", a.retryMessage)
 	route("POST /v1/chats/{chatID}/messages/{messageID}/reactions", a.addReaction)
 	route("POST /v1/chats/{chatID}/messages/{messageID}/resolve-media", a.resolveMedia)
 	route("POST /v1/chats/{chatID}/messages/{messageID}/reel-stream", a.reelStream)
@@ -363,7 +379,7 @@ func (a *API) info(w http.ResponseWriter, r *http.Request) error {
 	if i := strings.LastIndex(base, ":"); i >= 0 {
 		port, _ = strconv.Atoi(base[i+1:])
 	}
-	writeJSON(w, http.StatusOK, map[string]any{
+	info := map[string]any{
 		"app":      map[string]any{"name": AppName, "version": a.Version, "bundle_id": "im.hachi.bridged"},
 		"platform": map[string]any{"os": runtime.GOOS, "arch": runtime.GOARCH},
 		"server":   map[string]any{"status": "running", "base_url": base, "port": port, "hostname": "127.0.0.1", "remote_access": false, "mcp_enabled": false},
@@ -383,7 +399,11 @@ func (a *API) info(w http.ResponseWriter, r *http.Request) error {
 			"ws_events": strings.Replace(base, "http", "ws", 1) + "/v1/ws",
 		},
 		"ready": a.Ready(),
-	})
+	}
+	if a.Egress != nil {
+		info["egress"] = a.Egress.Status()
+	}
+	writeJSON(w, http.StatusOK, info)
 	return nil
 }
 
@@ -400,7 +420,7 @@ func (a *API) AppState(context.Context) string {
 
 // Self is the owner of a login, for views.Directory.
 func (a *API) Self(bridgeID, loginID string) views.Self {
-	b := a.bridge(bridgeID)
+	b := a.Bridge(bridgeID)
 	if b == nil {
 		return views.Self{ID: string(localmatrix.Me)}
 	}
@@ -426,7 +446,7 @@ func selfOf(b *bridges.Bridge, ul *bridgev2.UserLogin) views.Self {
 
 // Network is the chat network name of a bridge, for views.Directory.
 func (a *API) Network(bridgeID string) string {
-	if b := a.bridge(bridgeID); b != nil {
+	if b := a.Bridge(bridgeID); b != nil {
 		return b.Net.ChatNetwork
 	}
 	return ""
@@ -502,7 +522,7 @@ func (a *API) loginOf(accountID string) (*bridges.Bridge, *bridgev2.UserLogin) {
 	if !ok {
 		return nil, nil
 	}
-	b := a.bridge(bridgeID)
+	b := a.Bridge(bridgeID)
 	ul := b.Login(loginID)
 	if ul == nil {
 		return nil, nil
@@ -547,7 +567,7 @@ func (a *API) listBridges(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (a *API) pathBridge(r *http.Request) (*bridges.Bridge, error) {
-	b := a.bridge(r.PathValue("bridgeID"))
+	b := a.Bridge(r.PathValue("bridgeID"))
 	if b == nil {
 		return nil, notFound("Bridge")
 	}

@@ -145,6 +145,7 @@ func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 		if extra := tc.lookupReplyMetadata(ctx, msg.Portal.PortalKey, msg.ReplyTo.ID); extra != nil {
 			metaCopy.CopyFrom(extra)
 		}
+		opts.QuickReply = answerTo(metaCopy.Choices, text) // Hachi (task #602)
 		if metaCopy.XChatClientMsgID != "" {
 			replyMsgID = metaCopy.XChatClientMsgID
 		}
@@ -374,7 +375,8 @@ func (tc *TwitterClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.
 		resp, err := tc.sendDirectMessageREST(ctx, msg, conversationID, messageID, text, opts, dbMsg, txnID)
 		// Hachi (task #371): X refuses a REST reply to a 1:1 chat that is still an X Chat request (error 349).
 		// Accept the request over X Chat, then send once more: the send then goes over X Chat.
-		if err != nil && tc.acceptRequestAfterRefusedReply(ctx, msg, err) {
+		// A chat with no X Chat token to accept with gets a key first instead (task #419).
+		if err != nil && (tc.acceptRequestAfterRefusedReply(ctx, msg, err) || tc.createKeyAfterRefusedSend(ctx, msg, err)) {
 			tc.forgetSend(ctx, messageID) // refused for certain; the new send has its own request ID
 			return tc.HandleMatrixMessage(context.WithValue(ctx, hachiRequestRetryKey{}, true), msg)
 		}
@@ -714,7 +716,7 @@ func (tc *TwitterClient) fetchReplyPreviewContent(ctx context.Context, portal *b
 			Msg("Could not fetch XChat reply target content")
 		return
 	}
-	return original.Text, displayName, original.OriginalAttachments, true
+	return strings.TrimSpace(original.ForwardedText + "\n\n" + original.Text), displayName, original.OriginalAttachments, true
 }
 
 func findAttachmentsFromMatrixContent(rawContent json.RawMessage) []*payload.MessageAttachment {

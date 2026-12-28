@@ -8,9 +8,12 @@ import (
 	"testing"
 
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/telegram"
+	"github.com/hachi-hq/hachi-inbox/bridged/third_party/mautrix-telegram/pkg/connector"
 )
 
 // Without the api_hash the network does not start (main leaves it out); with one it offers the QR code
@@ -36,8 +39,17 @@ func TestTelegramFlowsAndSettings(t *testing.T) {
 	}
 	tc := c.(*telegram.Connector)
 	cfg := tc.Config
-	if cfg.APIID != telegram.APIID || cfg.APIHash != "0123456789abcdef0123456789abcdef" || cfg.DeviceInfo.DeviceModel != "HACHI" || cfg.Sync.CreateLimit != telegram.CreateLimit || cfg.AnimatedSticker.Target != "disable" {
+	if cfg.APIID != telegram.APIID || cfg.APIHash != "0123456789abcdef0123456789abcdef" || cfg.DeviceInfo.DeviceModel != "HACHI" || cfg.Sync.CreateLimit != telegram.CreateLimit || cfg.AnimatedSticker.Target != "disable" || !cfg.DisableViewOnce {
 		t.Fatalf("settings not applied: id=%d model=%q create=%d sticker=%q", cfg.APIID, cfg.DeviceInfo.DeviceModel, cfg.Sync.CreateLimit, cfg.AnimatedSticker.Target)
+	}
+	if name, gone := cfg.FormatDisplayname("Ada", "Chen", "", false, 1), cfg.FormatDisplayname("", "", "", true, 2); name != "Ada Chen" || gone != "" {
+		t.Fatalf("names: %q, deleted %q", name, gone)
+	}
+	for id, want := range map[networkid.PortalID]string{"channel:7": "channel", "channel:8": "", "user:9": "", "chat:10": "", "channel:7:3": ""} {
+		p := &database.Portal{PortalKey: networkid.PortalKey{ID: id}, Metadata: &connector.PortalMetadata{IsSuperGroup: id == "channel:8", ParticipantsCount: 5}}
+		if kind, members := n.ChatKind(p); kind != want || members != 5 {
+			t.Fatalf("%s is %q with %d people", id, kind, members)
+		}
 	}
 	var ids []string
 	for _, f := range tc.GetLoginFlows() {

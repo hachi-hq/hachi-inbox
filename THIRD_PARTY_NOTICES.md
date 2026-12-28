@@ -191,14 +191,14 @@ arm64) and the Mac (arm64), with the build tags `goolm sqlite_fts5`. Our own mod
 | `github.com/gtank/ristretto255` | `v0.2.0` | BSD-3-Clause | [T30](#t30) | |
 | `github.com/icholy/digest` | `v1.2.0` | MIT | [T31](#t31) | |
 | `github.com/imroc/req/v3` | `v3.56.0` | MIT | [T32](#t32) | replaced by github.com/beeper/req/v3 v3.0.0-20260925135712-b49593750e56 |
-| `github.com/klauspost/compress` | `v1.20.2` | Apache-2.0, BSD-3-Clause, MIT | [T33](#t33), [T34](#t34), [T16](#t16) | also includes code with its own licence, in `internal/snapref/`, `zstd/internal/xxhash/` |
+| `github.com/klauspost/compress` | `v1.20.4` | Apache-2.0, BSD-3-Clause, MIT | [T33](#t33), [T34](#t34), [T16](#t16) | also includes code with its own licence, in `internal/snapref/`, `zstd/internal/xxhash/` |
 | `github.com/lib/pq` | `v1.12.3` | MIT | [T35](#t35) | |
 | `github.com/mattn/go-colorable` | `v0.1.15` | MIT | [T36](#t36) | |
 | `github.com/mattn/go-isatty` | `v0.0.24` | MIT | [T37](#t37) | |
-| `github.com/mattn/go-sqlite3` | `v1.14.52` | MIT | [T38](#t38) | includes the SQLite library, which is in the public domain |
+| `github.com/mattn/go-sqlite3` | `v1.14.53` | MIT | [T38](#t38) | includes the SQLite library, which is in the public domain |
 | `github.com/ncruces/go-strftime` | `v1.1.0` | MIT | [T39](#t39) | |
 | `github.com/openziti/secretstream` | `v0.1.53` | MIT | [T40](#t40) | |
-| `github.com/petermattis/goid` | `v0.0.0-20260918085751-abfca077860b` | Apache-2.0 | [T41](#t41) | |
+| `github.com/petermattis/goid` | `v0.0.0-20261109124353-7cfa343ad0ab` | Apache-2.0 | [T41](#t41) | |
 | `github.com/PuerkitoBio/goquery` | `v1.13.0` | BSD-3-Clause | [T42](#t42) | |
 | `github.com/quic-go/qpack` | `v0.6.0` | MIT | [T43](#t43) | |
 | `github.com/quic-go/quic-go` | `v0.64.1` | MIT | [T44](#t44) | |
@@ -210,32 +210,32 @@ arm64) and the Mac (arm64), with the build tags `goolm sqlite_fts5`. Our own mod
 | `github.com/skip2/go-qrcode` | `v0.0.0-20200617195104-da1b6568686e` | MIT | [T51](#t51) | |
 | `github.com/tidwall/gjson` | `v1.20.0` | MIT | [T52](#t52) | |
 | `github.com/tidwall/match` | `v1.2.0` | MIT | [T52](#t52) | |
-| `github.com/tidwall/pretty` | `v1.2.1` | MIT | [T53](#t53) | |
+| `github.com/tidwall/pretty` | `v1.3.0` | MIT | [T53](#t53) | |
 | `github.com/tidwall/sjson` | `v1.2.5` | MIT | [T52](#t52) | |
 | `github.com/vektah/gqlparser/v2` | `v2.5.27` | MIT | [T54](#t54) | |
 | `github.com/vmihailenco/msgpack/v5` | `v5.2.0` | BSD-2-Clause | [T55](#t55) | |
 | `github.com/vmihailenco/tagparser/v2` | `v2.0.0` | BSD-2-Clause | [T56](#t56) | |
 | `github.com/x448/float16` | `v0.8.4` | MIT | [T57](#t57) | |
-| `github.com/yuin/goldmark` | `v1.8.6` | MIT | [T58](#t58) | |
-| `go.mau.fi/libsignal` | `v0.2.3-0.20261103023201-5ce3f7a54370` | GPL-3.0 | [T59](#t59) | |
+| `github.com/yuin/goldmark` | `v1.8.7` | MIT | [T58](#t58) | |
+| `go.mau.fi/libsignal` | `v0.2.3` | GPL-3.0 | [T59](#t59) | |
 | `go.mau.fi/mautrix-linkedin` | `v0.2609.1-0.20261112022632-5d70ff4e47b2` | AGPL-3.0, licence exceptions | [T60](#t60), [T61](#t61) | built from the changed copy in bridged/third_party/mautrix-linkedin (see bridged/third_party/README.md) |
 | `go.mau.fi/mautrix-meta` | `v0.2610.1-0.20261111115113-f5d5c35aab87` | AGPL-3.0, licence exceptions | [T60](#t60), [T62](#t62) | built from the changed copy in bridged/third_party/mautrix-meta (see bridged/third_party/README.md) |
-| `go.mau.fi/mautrix-telegram` | `v0.2610.1-0.20261112024210-c4e3f8e59511` | AGPL-3.0, licence exceptions, MIT | [T60](#t60), [T63](#t63), [T64](#t64) | also includes code with its own licence, in `pkg/gotd/` |
+| `go.mau.fi/mautrix-telegram` | `v0.2611.1-0.20261124172946-243dbd68ae05` | AGPL-3.0, licence exceptions, MIT | [T60](#t60), [T63](#t63), [T64](#t64) | also includes code with its own licence, in `pkg/gotd/` |
 | `go.mau.fi/mautrix-twitter` | `v0.2609.1-0.20261120142329-e388dd1f370c` | AGPL-3.0, licence exceptions | [T60](#t60), [T65](#t65) | built from the changed copy in bridged/third_party/mautrix-twitter (see bridged/third_party/README.md) |
-| `go.mau.fi/mautrix-whatsapp` | `v0.2610.0` | AGPL-3.0, licence exceptions | [T60](#t60), [T66](#t66) | |
-| `go.mau.fi/util` | `v0.11.1-0.20261026174803-9e6b9c87cfbc` | MPL-2.0 | [T67](#t67) | built from the changed copy in bridged/third_party/go.mau.fi-util (see bridged/third_party/README.md) |
+| `go.mau.fi/mautrix-whatsapp` | `v0.2611.1-0.20261124181641-56978c6c0187` | AGPL-3.0, licence exceptions | [T60](#t60), [T66](#t66) | built from the changed copy in bridged/third_party/mautrix-whatsapp (see bridged/third_party/README.md) |
+| `go.mau.fi/util` | `v0.11.1` | MPL-2.0 | [T67](#t67) | built from the changed copy in bridged/third_party/go.mau.fi-util (see bridged/third_party/README.md) |
 | `go.mau.fi/webp` | `v0.3.0` | BSD-3-Clause, patent grant | [T68](#t68), [T69](#t69), [T70](#t70) | also includes code with its own licence, in `internal/libwebp-1.6.0/` |
-| `go.mau.fi/whatsmeow` | `v0.0.0-20261027104441-1eec1136a50b` | MPL-2.0 | [T67](#t67) | |
+| `go.mau.fi/whatsmeow` | `v0.0.0-20261116172437-19d61352436f` | MPL-2.0 | [T67](#t67) | |
 | `go.mau.fi/zeroconfig` | `v0.2.0` | MPL-2.0 | [T67](#t67) | |
 | `go.mau.fi/zerozap` | `v0.1.2` | MPL-2.0 | [T67](#t67) | |
 | `go.opentelemetry.io/otel` | `v1.47.0` | Apache-2.0 | [T71](#t71) | |
 | `go.opentelemetry.io/otel/trace` | `v1.47.0` | Apache-2.0 | [T71](#t71) | |
-| `go.uber.org/atomic` | `v1.11.0` | MIT | [T72](#t72) | |
+| `go.uber.org/atomic` | `v1.12.0` | MIT | [T72](#t72) | |
 | `go.uber.org/multierr` | `v1.11.0` | MIT | [T73](#t73) | |
 | `go.uber.org/zap` | `v1.28.0` | MIT | [T74](#t74) | |
 | `golang.org/x/crypto` | `v0.59.0` | BSD-3-Clause, patent grant | [T4](#t4), [T5](#t5) | |
-| `golang.org/x/exp` | `v0.0.0-20261014143641-f0251eb4aa3e` | BSD-3-Clause, patent grant | [T4](#t4), [T5](#t5) | |
-| `golang.org/x/image` | `v0.47.0` | BSD-3-Clause, patent grant | [T4](#t4), [T5](#t5) | |
+| `golang.org/x/exp` | `v0.0.0-20261113113407-e3970619a1a4` | BSD-3-Clause, patent grant | [T4](#t4), [T5](#t5) | |
+| `golang.org/x/image` | `v0.48.0` | BSD-3-Clause, patent grant | [T4](#t4), [T5](#t5) | |
 | `golang.org/x/net` | `v0.62.0` | BSD-3-Clause, patent grant | [T4](#t4), [T5](#t5) | |
 | `golang.org/x/sync` | `v0.25.0` | BSD-3-Clause, patent grant | [T4](#t4), [T5](#t5) | |
 | `golang.org/x/sys` | `v0.50.0` | BSD-3-Clause, patent grant | [T4](#t4), [T5](#t5) | |
@@ -243,7 +243,7 @@ arm64) and the Mac (arm64), with the build tags `goolm sqlite_fts5`. Our own mod
 | `google.golang.org/protobuf` | `v1.36.12` | BSD-3-Clause, patent grant | [T75](#t75), [T5](#t5) | |
 | `gopkg.in/natefinch/lumberjack.v2` | `v2.2.1` | MIT | [T76](#t76) | |
 | `gopkg.in/yaml.v3` | `v3.0.1` | Apache-2.0, notice | [T77](#t77), [T78](#t78) | |
-| `maunium.net/go/mautrix` | `v0.32.1-0.20261105233647-a3fe62a69fe2` | MPL-2.0 | [T67](#t67) | |
+| `maunium.net/go/mautrix` | `v0.33.1-0.20261124142044-1555ca7c54c6` | MPL-2.0 | [T67](#t67) | |
 | `modernc.org/libc` | `v1.80.1` | BSD-3-Clause, MIT | [T79](#t79), [T80](#t80) | |
 | `modernc.org/mathutil` | `v1.7.1` | BSD-3-Clause | [T81](#t81) | |
 | `modernc.org/memory` | `v1.12.1` | BSD-3-Clause, other (see the text) | [T82](#t82), [T6](#t6), [T83](#t83), [T84](#t84) | |
@@ -2293,7 +2293,7 @@ SOFTWARE.
 
 <a id="t33"></a>
 
-### T33: Apache-2.0 (from github.com/klauspost/compress v1.20.2)
+### T33: Apache-2.0 (from github.com/klauspost/compress v1.20.4)
 
 ```text
 Copyright (c) 2012 The Go Authors. All rights reserved.
@@ -2604,7 +2604,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 <a id="t34"></a>
 
-### T34: BSD-3-Clause (from github.com/klauspost/compress v1.20.2, internal/snapref/)
+### T34: BSD-3-Clause (from github.com/klauspost/compress v1.20.4, internal/snapref/)
 
 ```text
 Copyright (c) 2011 The Snappy-Go Authors. All rights reserved.
@@ -2710,7 +2710,7 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 
 <a id="t38"></a>
 
-### T38: MIT (from github.com/mattn/go-sqlite3 v1.14.52)
+### T38: MIT (from github.com/mattn/go-sqlite3 v1.14.53)
 
 ```text
 The MIT License (MIT)
@@ -2794,7 +2794,7 @@ SOFTWARE.
 
 <a id="t41"></a>
 
-### T41: Apache-2.0 (from github.com/petermattis/goid v0.0.0-20260918085751-abfca077860b)
+### T41: Apache-2.0 (from github.com/petermattis/goid v0.0.0-20261109124353-7cfa343ad0ab)
 
 ```text
 Apache License
@@ -3289,7 +3289,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 
 <a id="t53"></a>
 
-### T53: MIT (from github.com/tidwall/pretty v1.2.1)
+### T53: MIT (from github.com/tidwall/pretty v1.3.0)
 
 ```text
 The MIT License (MIT)
@@ -3434,7 +3434,7 @@ SOFTWARE.
 
 <a id="t58"></a>
 
-### T58: MIT (from github.com/yuin/goldmark v1.8.6)
+### T58: MIT (from github.com/yuin/goldmark v1.8.7)
 
 ```text
 MIT License
@@ -3462,7 +3462,7 @@ SOFTWARE.
 
 <a id="t59"></a>
 
-### T59: GPL-3.0 (from go.mau.fi/libsignal v0.2.3-0.20261103023201-5ce3f7a54370)
+### T59: GPL-3.0 (from go.mau.fi/libsignal v0.2.3)
 
 ```text
                     GNU GENERAL PUBLIC LICENSE
@@ -4849,7 +4849,7 @@ of the GNU AGPL version 3 or later.
 
 <a id="t63"></a>
 
-### T63: licence exceptions (from go.mau.fi/mautrix-telegram v0.2610.1-0.20261112024210-c4e3f8e59511)
+### T63: licence exceptions (from go.mau.fi/mautrix-telegram v0.2611.1-0.20261124172946-243dbd68ae05)
 
 ```text
 The mautrix-telegram developers grant the following special exceptions:
@@ -4868,7 +4868,7 @@ of the GNU AGPL version 3 or later.
 
 <a id="t64"></a>
 
-### T64: MIT (from go.mau.fi/mautrix-telegram v0.2610.1-0.20261112024210-c4e3f8e59511, pkg/gotd/)
+### T64: MIT (from go.mau.fi/mautrix-telegram v0.2611.1-0.20261124172946-243dbd68ae05, pkg/gotd/)
 
 ```text
 MIT License
@@ -4916,7 +4916,7 @@ of the GNU AGPL version 3 or later.
 
 <a id="t66"></a>
 
-### T66: licence exceptions (from go.mau.fi/mautrix-whatsapp v0.2610.0)
+### T66: licence exceptions (from go.mau.fi/mautrix-whatsapp v0.2611.1-0.20261124181641-56978c6c0187)
 
 ```text
 The mautrix-whatsapp developers grant the following special exceptions:
@@ -4935,7 +4935,7 @@ of the GNU AGPL version 3 or later.
 
 <a id="t67"></a>
 
-### T67: MPL-2.0 (from go.mau.fi/util v0.11.1-0.20261026174803-9e6b9c87cfbc)
+### T67: MPL-2.0 (from go.mau.fi/util v0.11.1)
 
 ```text
 Mozilla Public License Version 2.0
@@ -5654,7 +5654,7 @@ OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
 
 <a id="t72"></a>
 
-### T72: MIT (from go.uber.org/atomic v1.11.0)
+### T72: MIT (from go.uber.org/atomic v1.12.0)
 
 ```text
 Copyright (c) 2016 Uber Technologies, Inc.

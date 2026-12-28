@@ -1,5 +1,5 @@
 // A tiny dependency-free runtime validator. Works in Workers, Bun and browsers.
-// Every schema is strict: objects reject unknown keys, strings and arrays are bounded.
+// Every schema is strict: objects reject unknown keys, strings and arrays are bounded. Only facts() and known() are lenient.
 // Its imports are a number from limits.ts and three patterns from shapes.ts: two files of plain values that import nothing.
 import { MAX_CURSOR_LENGTH } from "./limits.ts";
 import { CONTROL_CHARS_RE, ID_CHARS_RE, LONE_SURROGATE_RE } from "./shapes.ts";
@@ -243,6 +243,15 @@ export function enumOf<const V extends readonly string[]>(values: V, opts?: { al
   });
 }
 
+/** One of `values`; any other string reads as `other`, so a value added later never breaks an older reader. */
+export function known<const V extends readonly string[], const F extends string | undefined>(values: V, other: F): Schema<V[number] | F> {
+  const set = new Set<string>(values);
+  return make({ type: "enum", values: other === undefined || set.has(other) ? values : [...values, other] }, (input, path, ctx) => {
+    if (typeof input !== "string") return ctx.add(path, `expected string, got ${typeName(input)}`), INVALID;
+    return set.has(input) ? input : other;
+  });
+}
+
 export function array<T>(item: Schema<T>, opts: { min?: number; max: number }): Schema<T[]> {
   const min = opts.min ?? 0;
   return make({ type: "array", item: item.meta, min, max: opts.max }, (input, path, ctx) => {
@@ -335,6 +344,16 @@ export function object<S extends Shape>(shape: S): ObjectSchema<S> {
       return failed ? INVALID : (out as InferShape<S>);
     },
   };
+}
+
+/** Like object(), for facts beside a message: an unknown key or a bad optional value is left out, so one of them never costs the message. */
+export function facts<S extends Shape>(shape: S): Schema<InferShape<S>> {
+  const strict = object(shape);
+  return make(strict.meta, (input, path, ctx) => {
+    if (!isPlainObject(input)) return ctx.add(path, `expected object, got ${typeName(input)}`), INVALID;
+    const good = Object.keys(shape).filter((k) => Object.prototype.hasOwnProperty.call(input, k) && (!shape[k]!.isOptional || parse(shape[k]!, input[k]).ok));
+    return strict._check(Object.fromEntries(good.map((k) => [k, input[k]])), path, ctx);
+  });
 }
 
 export function record<V>(key: Schema<string>, value: Schema<V>, opts: { max: number }): Schema<Record<string, V>> {

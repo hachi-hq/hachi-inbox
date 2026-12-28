@@ -6,16 +6,15 @@ import { makeError, sanitizeLine, type ErrorBody, type ErrorCode } from "@j-inbo
 export type BeeperClientOptions = { baseURL: string; token: string; timeoutMs?: number; maxBodyBytes?: number; fetchImpl?: typeof fetch };
 /**
  * `detail`: on a 4xx, Beeper's own one-line reason (its `message`), for refusals the owner should read (a file a network does not take).
- * `accountUnavailable`: hachi-bridged's 409 ACCOUNT_UNAVAILABLE or PAUSED (the chat's account is not connected, or the owner's
- * plan paused its chat app): nothing was done, and it changes once the owner links the account again or keeps the app.
- * `code`: the bridge's own code for the failure, when it is a sign-in's (FI.MAU.…, HACHI.…: BRIDGE_CODE); `detail` is its words.
+ * `code`: the bridge's own code for the failure, when it is one of BRIDGE_CODE; `detail` is its words.
  */
-export type BeeperCall = { ok: true; status: number; body: any } | { ok: false; error: ErrorBody; detail?: string; code?: string; status?: number; accountUnavailable?: true };
+export type BeeperCall = { ok: true; status: number; body: any } | { ok: false; error: ErrorBody; detail?: string; code?: string; status?: number };
 /**
  * The request's cancel/deadline signal. Already aborted: the call is not made (TIMEOUT). `timeoutMs`:
- * this call's own limit instead of the client's (a sign-in step that waits for the phone).
+ * this call's own limit instead of the client's (a sign-in step that waits for the phone). `key`: a write's
+ * Idempotency-Key: hachi-bridged does the same key once, and answers it again with what became of it.
  */
-export type CallOptions = { signal?: AbortSignal; timeoutMs?: number };
+export type CallOptions = { signal?: AbortSignal; timeoutMs?: number; key?: string };
 export type BeeperClient = {
   /** `/v1/chats/{chatID}[/rest...]` with every segment encodeURIComponent'ed. */
   chatPath(chatID: string, ...rest: string[]): string;
@@ -88,17 +87,6 @@ function pausedWords(status: number, text: string): string | undefined {
   }
 }
 
-/** hachi-bridged's 409 for a chat whose account is not usable just now (BeeperCall.accountUnavailable). */
-function accountUnavailable(status: number, text: string): boolean {
-  if (status !== 409) return false;
-  try {
-    const j = JSON.parse(text);
-    return !!j && typeof j === "object" && (j.code === "ACCOUNT_UNAVAILABLE" || j.code === "PAUSED");
-  } catch {
-    return false;
-  }
-}
-
 /** Beeper's error body is {code, message}: the message as one clean line, or undefined. */
 function reasonIn(text: string): string | undefined {
   try {
@@ -110,8 +98,8 @@ function reasonIn(text: string): string | undefined {
   }
 }
 
-/** A sign-in's own error codes: the networks' (mautrix's FI.MAU.…) and hachi-bridged's (HACHI.…). */
-const BRIDGE_CODE = /^(?:FI\.MAU|HACHI)(?:\.[A-Z0-9_]+)+$/;
+/** A sign-in's own error codes: the networks' (mautrix's FI.MAU.…) and hachi-bridged's (HACHI.…); and why a write was refused: by the network, or for want of a connection. */
+const BRIDGE_CODE = /^(?:(?:FI\.MAU|HACHI)(?:\.[A-Z0-9_]+)+|NOT_SENT|ACCOUNT_UNAVAILABLE|NOT_CONNECTED)$/;
 function bridgeCodeIn(text: string): string | undefined {
   try {
     const c = (JSON.parse(text) as { code?: unknown } | null)?.code;
@@ -163,11 +151,12 @@ export function createBeeperClient(o: BeeperClientOptions): BeeperClient {
   const maxBody = o.maxBodyBytes ?? 20 * 1024 * 1024;
   const doFetch = o.fetchImpl ?? fetch;
 
-  async function call(method: string, path: string, body: unknown, write: boolean, signal?: AbortSignal, callTimeoutMs?: number): Promise<BeeperCall> {
+  async function call(method: string, path: string, body: unknown, write: boolean, { signal, timeoutMs: callTimeoutMs, key }: CallOptions = {}): Promise<BeeperCall> {
     const url = new URL(path, base);
     if (url.origin !== base.origin) return fail({ network: "other", write });
     if (signal?.aborted) return fail({ network: "not_sent", write });
     const headers: Record<string, string> = { authorization: `Bearer ${o.token}`, accept: "application/json" };
+    if (key !== undefined) headers["idempotency-key"] = key;
     const form = body instanceof FormData;
     // FormData sets its own multipart content type with the boundary.
     if (body !== undefined && !form) headers["content-type"] = "application/json";
@@ -188,7 +177,7 @@ export function createBeeperClient(o: BeeperClientOptions): BeeperClient {
     if (res.status < 200 || res.status > 299) {
       const f = fail({ status: res.status, write }, reasonIn(text), pausedWords(res.status, text));
       const code = bridgeCodeIn(text);
-      return { ...f, ...(code ? { code } : {}), ...(accountUnavailable(res.status, text) ? { accountUnavailable: true } : {}) } as BeeperCall;
+      return { ...f, ...(code ? { code } : {}) } as BeeperCall;
     }
     if (res.status === 204 || text === "") return { ok: true, status: res.status, body: null };
     try {
@@ -227,8 +216,8 @@ export function createBeeperClient(o: BeeperClientOptions): BeeperClient {
   return {
     stream: (p, so) => stream(p, so?.signal, so?.headTimeoutMs),
     chatPath: (chatID, ...rest) => ["/v1/chats", encodeURIComponent(chatID), ...rest.map(encodeURIComponent)].join("/"),
-    get: (p, o) => call("GET", p, undefined, false, o?.signal, o?.timeoutMs),
-    write: (method, p, body, o) => call(method, p, body, true, o?.signal, o?.timeoutMs),
-    upload: (p, form, o) => call("POST", p, form, false, o?.signal),
+    get: (p, o) => call("GET", p, undefined, false, o),
+    write: (method, p, body, o) => call(method, p, body, true, o),
+    upload: (p, form, o) => call("POST", p, form, false, o),
   };
 }

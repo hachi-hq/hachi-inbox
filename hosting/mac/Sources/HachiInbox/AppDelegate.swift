@@ -10,6 +10,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   private var updater: SPUStandardUpdaterController?
   private let updaterDelegate = QuietUpdates()
   private var stopped = false
+  private var quitFromMenu = false
+  private var reopenAsked = false // with the link in the iMessage steps
   private var lastShownStatus: InboxStatus?
   /// Test aid: `open <app> --args --snapshot-dir <dir>` writes the window to <dir> at each new state (README.md).
   private lazy var snapshotDir: URL? = {
@@ -79,18 +81,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     term.resume()
     termSource = term
 
+    model.reopen = { [weak self] in
+      self?.reopenAsked = true
+      NSApp.terminate(nil)
+    }
     model.onChange = { [weak self] in self?.statusChanged() }
     model.applyLoginDefault()
     model.start()
     statusChanged()
     // Not linked yet: the first thing it needs is its code, so the window opens by itself. Once linked (a start at
     // login, most often) the app stays in the menu bar.
-    if !LinkFiles.isLinked(configFile: paths.configFile) { window.show() }
+    // Opened again for a permission: the owner is in the middle of connecting iMessage, and its next step is in the window.
+    let goesOn = UserDefaults.standard.bool(forKey: Self.reopening)
+    UserDefaults.standard.removeObject(forKey: Self.reopening)
+    if goesOn || !LinkFiles.isLinked(configFile: paths.configFile) { window.show() }
   }
 
   func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
     if stopped || model == nil { return .terminateNow }
     stopped = true
+    // Full Disk Access was just turned on: macOS quits the app, and since 27.3 leaves opening it again to the owner. Not when
+    // they quit it from its menu, log out or shut down (the quit then says why), or when an update goes in.
+    let why = NSAppleEventManager.shared().currentAppleEvent?.attributeDescriptor(forKeyword: AEKeyword(kAEQuitReason))
+    let forAccess = MessagesAccess.reopens(model.messages, accessCame: model.accessCame, now: Date()) && !quitFromMenu && why == nil
+    if reopenAsked || forAccess, !updaterDelegate.installing {
+      UserDefaults.standard.set(true, forKey: Self.reopening)
+      relaunchWhenQuit(Bundle.main.bundleURL)
+    }
     model.stop {
       sender.reply(toApplicationShouldTerminate: true)
     }
@@ -175,6 +192,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let original = unsafeBitCast(sym, to: Original.self)
     return original(app as CFURL, nil)?.takeRetainedValue() as URL?
   }
+
+  /// Set when the app quits for a permission: the next start shows the window.
+  private static let reopening = "reopeningForPermission"
 
   /// Opens the moved copy once this process is gone (one copy at a time: started earlier, it would only show this one).
   private func relaunchWhenQuit(_ app: URL) {
@@ -264,6 +284,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
       menu.addItem(item(L.t("menu.openPairing"), #selector(openPairing)))
     case .linked:
       menu.addItem(item(L.t("menu.openHachi"), #selector(openHachi)))
+      if model.messages == .off { menu.addItem(item(L.t("menu.connectMessages"), #selector(connectMessages))) }
     case .failed:
       menu.addItem(item(L.t("failed.retry"), #selector(retry)))
     case .starting, .waitingForCode:
@@ -296,7 +317,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
   @objc private func retry() { model.retry() }
   @objc private func showLogs() { model.showLogs() }
   @objc private func toggleLogin() { model.setStartsAtLogin(!model.startsAtLogin) }
-  @objc private func quit() { NSApp.terminate(nil) }
+  @objc private func quit() {
+    quitFromMenu = true
+    NSApp.terminate(nil)
+  }
+  @objc private func connectMessages() {
+    model.connectMessages()
+    window.show()
+  }
 }
 
 
@@ -304,7 +332,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 /// it installs it at once instead: the app quits (stopping the inbox as Quit does), the update goes in and the app opens
 /// again, so the inbox is away for a few seconds.
 final class QuietUpdates: NSObject, SPUUpdaterDelegate {
+  private(set) var installing = false
+
   func updater(_ updater: SPUUpdater, willInstallUpdateOnQuit item: SUAppcastItem, immediateInstallationBlock immediateInstallHandler: @escaping () -> Void) -> Bool {
+    installing = true
     immediateInstallHandler()
     return true
   }

@@ -66,11 +66,6 @@ export function accountAddresses(email: string): string[] {
   return [...new Set([email.trim().toLowerCase(), ...(known.get(email) ?? [])])];
 }
 
-/** Any connected account's address or alias. */
-export function isAnyOwnAddress(address: string | null | undefined): boolean {
-  return isOwnAddress(address, "");
-}
-
 /** Its aliases have been asked for, or it stands alone until they have. */
 export function knowsOwnAddresses(email: string): boolean {
   return known.has(email);

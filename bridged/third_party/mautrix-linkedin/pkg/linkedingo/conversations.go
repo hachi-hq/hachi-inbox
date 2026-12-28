@@ -18,6 +18,7 @@ package linkedingo
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -126,9 +127,12 @@ type Conversation struct {
 	GroupChat                bool                             `json:"groupChat,omitempty"`
 	ConversationParticipants []MessagingParticipant           `json:"conversationParticipants,omitempty"`
 	Read                     bool                             `json:"read,omitempty"`
+	UnreadCount              *int                             `json:"unreadCount,omitempty"` // Hachi patch
 	Messages                 CollectionResponse[any, Message] `json:"messages,omitempty"`
 	Categories               []string                         `json:"categories,omitempty"`
 	DisabledFeatures         []DisabledFeature                `json:"disabledFeatures,omitempty"`
+
+	HostConversationActions json.RawMessage `json:"hostConversationActions,omitempty"` // Hachi patch: MustAnswer
 }
 
 type DisabledFeature struct {

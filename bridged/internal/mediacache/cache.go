@@ -29,7 +29,7 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/store"
 )
 
-// ErrTooLarge: the media is larger than the cache takes in one file (HACHI shows at most 25 MiB).
+// ErrTooLarge: the media is larger than the cache takes in one file (FileMax).
 var ErrTooLarge = errors.New("media too large")
 
 // ErrForgotten: the media's account was removed while it was being fetched (Forget): not kept.
@@ -511,6 +511,12 @@ func (c *Cache) fill(ctx context.Context, mxc string, fetch Fetch, seq uint64) (
 	}
 	if mime == "" || mime == "application/octet-stream" {
 		mime = sniff(part)
+	}
+	if shown := c.webForm(ctx, part, mime); shown != mime {
+		mime = shown
+		if info, err = os.Stat(part); err != nil {
+			return nil, err
+		}
 	}
 	name, err := fileName(mxc)
 	if err != nil {

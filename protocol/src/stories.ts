@@ -132,6 +132,8 @@ export const answerPartText = text({ min: 1, max: ANSWER_PART_MAX_LENGTH });
  * Task #274: a question with parts has `parts` (`text` is then the line above them, and it has no `choices`), and its
  * answer `answers`, one for each part in their order (`text` is then those as numbered lines). Only a page that asks
  * reads them (list_request_stories {parts: true}); any other reads one plain question (plainEvents).
+ * Task #561: a note with `reply` true is the one the agent gave with its reply draft (submit_draft `note`): the note a page
+ * shows with that draft. The cloud's own lines ("Read this chat") have no `state` either, and never say it.
  */
 export const storyEvent = object({
   kind: enumOf(STORY_EVENT_KINDS),

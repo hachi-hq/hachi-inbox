@@ -15,6 +15,7 @@
 import { array, boolean, enumOf, object, optional, string, text, type Infer } from "./schema.ts";
 import { TOOL_IDS, TOOL_QUESTION_PREFIX, TOOL_ROWS } from "./shapes.ts";
 import { m } from "./i18n/tools.ts";
+import { wordsFrom } from "./i18n.ts";
 
 export const TOOL_KINDS = ["switch", "signin"] as const;
 export type ToolKind = (typeof TOOL_KINDS)[number];
@@ -65,7 +66,7 @@ type RowField<Row> = Row extends unknown ? keyof Row : never;
 type Holds<Yes extends true> = Yes;
 type RowsHaveOnlyKnownFields = Holds<[Exclude<RowField<(typeof TOOL_ROWS)[number]>, keyof ToolEntry>] extends [never] ? true : false>;
 
-export const TOOLS: readonly ToolEntry[] = /* @__PURE__ */ inWords(TOOL_ROWS);
+export const TOOLS: readonly ToolEntry[] = /* @__PURE__ */ wordsFrom(() => inWords(TOOL_ROWS));
 export const toolEntry = (id: ToolID): ToolEntry => TOOLS.find((t) => t.id === id)!;
 
 export const toolID = enumOf(TOOL_IDS);

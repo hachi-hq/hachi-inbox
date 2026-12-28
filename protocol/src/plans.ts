@@ -34,21 +34,7 @@ export const PLAN_USAGE_USD: Record<Plan, number> = { free: 20, plus: 20, pro: 3
  * 2026-12-03 (decided: Free sorts with Hachi's key, 100 a day since 2026-12-04); the key stays settable, and a plan set here uses it again.
  */
 export const PLAN_OWN_SORTING_KEY: Record<Plan, boolean> = { free: false, plus: false, pro: false, max: false };
-/**
- * Chat apps an account may connect, email included; null: no limit. Reconnecting one is always allowed. No plan has a limit
- * since 2026-12-01 (decided: Free has none either; it was 3); a plan given one again counts it as before (room.ts chatAppLimit,
- * room-plan.ts: a plan that went down).
- */
-export const PLAN_CHAT_APPS: Record<Plan, number | null> = { free: null, plus: null, pro: null, max: null };
-/** Agents of the owner's own (Raft agents, Grok Bot, Hermes, any connected over MCP) allowed to read the chats; null: no limit. None since 2026-12-01 (Free's was 1). */
-export const PLAN_OWN_AGENTS: Record<Plan, number | null> = { free: null, plus: null, pro: null, max: null };
-/** What a refusal at a plan's limit says (an error's message: NOT_ALLOWED). */
-export function planLimitWords(kind: "apps" | "agents", plan: Plan, limit: number): string {
-  const name = PLAN_NAMES[plan];
-  return kind === "apps" ? m.appsLimit(name, limit) : m.agentsLimit(name, limit);
-}
-/** A refusal's message that is a plan's limit (the pages show it as it is, with See plans). It reads the cloud's words, English for now (task #200). */
-export const isPlanLimitWords = (m: unknown): boolean => typeof m === "string" && /^Your (Free|Plus|Pro|Max) plan /.test(m);
+// No plan limits chat apps or agents of the owner's own (2026-12-01, task #293; the code that did went with task #584).
 
 /**
  * Where the plans are explained. Task #334: they are bought in Settings > Account (billing.ts), where the deployment has
@@ -86,38 +72,19 @@ export const accountPlanView = object({
 });
 export type AccountPlanView = Infer<typeof accountPlanView>;
 
-// --- Task #121 (HAC-72): a plan that went down. 2026-11-23: what is over the new plan's limits keeps working until
-// the owner picks what to keep (nothing new may be added meanwhile; a banner on every page, and an email). No pick in
-// PLAN_PICK_DAYS: Hachi keeps the most used (apps: chats with a message in the last 30 days; agents: their work in the last
-// 30 days). The rest is paused, never deleted: a paused chat app is signed in but disconnected, its chats read-only; a
-// paused agent may not read the chats or get work (hand-offs to it go to the owner). A plan that allows them again brings
-// them back at once.
-export const PLAN_PICK_DAYS = 7;
 /** What a write to a paused chat app answers (hachi-bridged's 409 PAUSED, the connector's own for Gmail): CONFLICT with these words. */
 export const APP_PAUSED_MESSAGE = "This chat app is paused: your plan's limit. Keep it, or upgrade, to use it again.";
-export const PLAN_USE_DAYS = 30;
-/** Most chat apps and agents a pick names (more than any account has). */
-export const MAX_PLAN_KEEP = 100;
 
-const keepID = string({ min: 1, max: 256 });
-/** One chat app or agent in the pick: `used` is how much it was used in the last 30 days (null: not counted, e.g. the computer is away). */
-export const planKeepItem = object({ id: keepID, name: nullable(string({ min: 0, max: 200 })), network: optional(string({ min: 0, max: 64 })), paused: boolean(), used: nullable(integer({ min: 0, max: 1_000_000_000 })) });
-export type PlanKeepItem = Infer<typeof planKeepItem>;
-/**
- * get_plan_limits and set_plan_keep: the plan, each kind's limit (null: none) and its items, and `over`: what is past a
- * limit now and has to be picked, with the time Hachi picks for the owner (`deadline`). `apps` null: the computer is away.
- */
+const keptItem = object({ id: string({ min: 1, max: 256 }), name: nullable(string({ min: 0, max: 200 })), network: optional(string({ min: 0, max: 64 })), paused: boolean(), used: nullable(integer({ min: 0, max: 1_000_000_000 })) });
+const kept = { limit: nullable(integer({ min: 0, max: 1000 })), items: array(keptItem, { max: 100 }) };
+/** get_plan_limits, in the shape installed iPhone apps read it (task #121): no plan has a limit now, so there is nothing to list or to pick. */
 export const planLimitsView = object({
   plan,
-  apps: nullable(object({ limit: nullable(integer({ min: 0, max: 1000 })), items: array(planKeepItem, { max: MAX_PLAN_KEEP }) })),
-  agents: object({ limit: nullable(integer({ min: 0, max: 1000 })), items: array(planKeepItem, { max: MAX_PLAN_KEEP }) }),
+  apps: nullable(object(kept)),
+  agents: object(kept),
   over: nullable(object({ since: isoDateTime(), deadline: isoDateTime(), apps: boolean(), agents: boolean() })),
 });
 export type PlanLimitsView = Infer<typeof planLimitsView>;
-/** /api/me's banner: the plan went down and the owner has to pick by `deadline` (absent: nothing to pick). */
-export const planOverBanner = object({ deadline: isoDateTime(), apps: boolean(), agents: boolean() });
-export type PlanOverBanner = Infer<typeof planOverBanner>;
-export const planKeepParams = { accountIDs: array(keepID, { max: MAX_PLAN_KEEP }), agentIDs: array(keepID, { max: MAX_PLAN_KEEP }) };
 
 // --- Task #129 (2026-11-23, way B): redeem codes. The operator makes a code that gives a plan for some days, as a
 // gift; the owner types it in Settings > Account, on the web only (an iPhone app may not unlock features with a code: App
@@ -190,9 +157,6 @@ export const redeemView = object({
   createdBy: string({ min: 1, max: 64 }),
 });
 export type RedeemView = Infer<typeof redeemView>;
-/** The codes just made, each shown this once. */
-export const redeemCreated = object({ items: array(object({ id: redeemID, code: string({ min: 14, max: 14 }) }), { min: 1, max: REDEEM_CREATE_MAX }) });
-export const redeemList = object({ items: array(redeemView, { max: 100_000 }) });
 /** What the page sends: what was typed (the cloud takes it as normalizeRedeemCode does). */
 export const redeemBody = object({ code: string({ min: 1, max: 64 }) });
 /** A redeemed code: the plan the account has now and its new end; `extended`: the same plan, its end moved later. */

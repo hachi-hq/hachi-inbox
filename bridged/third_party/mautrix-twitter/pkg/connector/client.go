@@ -509,6 +509,8 @@ func (tc *TwitterClient) connect(ctx context.Context) {
 		return err
 	})
 
+	tc.client.SetXChatLinkHandler(tc.reportLink) // Hachi (task #602)
+
 	// Start XChat websocket for real-time events after initial sync
 	if err := tc.client.StartXChatWebsocket(ctx); err != nil {
 		if ctx.Err() != nil {
@@ -779,6 +781,10 @@ func (tc *TwitterClient) Disconnect() {
 func (tc *TwitterClient) IsLoggedIn() bool {
 	return tc.client.IsLoggedIn() && tc.userLogin.BridgeState.GetPrevUnsent().StateEvent != status.StateBadCredentials
 }
+
+// HachiDown says whether the login's live socket has no connection. Hachi patch: the login stays CONNECTED while the
+// socket's loop fails to connect, for minutes (app.afterMoves asks). See bridged/third_party/README.md.
+func (tc *TwitterClient) HachiDown() bool { return tc.client.XChatDown() }
 
 func (tc *TwitterClient) LogoutRemote(ctx context.Context) {
 	log := zerolog.Ctx(ctx)

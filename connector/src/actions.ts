@@ -4,7 +4,8 @@ import {
   BEEPER_MESSAGES_PAGE,
   MAX_PAGE_LIMIT,
   READ_CHAT_DEFAULT_LIMIT,
-  isBeeperOwnAccount,
+  APP_DISCONNECTED_MESSAGE,
+  APP_REFUSED_PREFIX,
   makeError,
   parseActionResult,
   sanitizeLine,
@@ -21,9 +22,7 @@ import {
 import type { BeeperCall, BeeperClient, CallOptions } from "./beeper-client.ts";
 import { skipChats, skipRead, skipScope, type SkipChats, type SkipRead } from "./skip-read.ts";
 import { UploadError } from "./uploads.ts";
-import { avatarsIn, chatPeople, mapAccount, mapChat, mapDraftChatRecipient, mapMessage, namesIn, selfAddressesIn, selfAvatarIn, selfIDsIn, type MapOptions } from "./beeper-map.ts";
-import { createPreviewFiller } from "./preview-fill.ts";
-import { activityMs } from "./gmail/map.ts";
+import { avatarsIn, chatPeople, mapAccount, mapChat, mapDraftChatRecipient, mapMessage, namesIn, selfAvatarIn, selfIDsIn, type MapOptions } from "./beeper-map.ts";
 import type { AssetAllowlist } from "./assets.ts";
 import { IdempotencyCache, hashKey, type IdempotencyJournal } from "./idempotency.ts";
 import { CursorExpired, CursorTooLong, RequestAborted, collect, decodePagerCursor, finishPage, fitToFrame, type BeeperPage, type PagerCursor } from "./pager.ts";
@@ -40,6 +39,11 @@ const err = (code: ErrorCode, message: string): Outcome<never> => ({ ok: false, 
 const must = (r: BeeperCall) => {
   if (!r.ok) throw new BeeperFailure(r.error);
   return r.body;
+};
+/** As must, for what hachi-bridged asks of Messages: its 422 says in plain words why not, and nothing was done. */
+const mustSay = (r: BeeperCall) => {
+  if (!r.ok && r.status === 422 && r.detail) throw new BeeperFailure(makeError("NOT_SUPPORTED", r.detail));
+  return must(r);
 };
 const isObj = (v: unknown): v is Record<string, any> => typeof v === "object" && v !== null && !Array.isArray(v);
 
@@ -85,28 +89,11 @@ async function guard<T>(fn: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
 }
 
 /**
- * Results that prove nothing reached Beeper or Gmail are not remembered, so the same key may run again.
- * A write only answers TIMEOUT when it was never dispatched (deadline passed first); a write that
- * was in flight when time ran out is UNKNOWN_OUTCOME. UPSTREAM_DOWN (task #374): Gmail was not reached,
- * or no token for it was had, before the email went (gmail/client.ts: one Gmail took and then failed is
- * UNKNOWN_OUTCOME); remembered, the page's Retry, and its tries by itself, got it back for an hour.
- * REAUTH_REQUIRED: Google refused J-Inbox's access before anything went (a 401, or no access token); remembered, the owner's
- * Retry after reconnecting Gmail got the old refusal back for an hour.
- */
-const NOT_DONE = new Set<ErrorCode>(["CHAT_SERVICE_DOWN", "CHAT_SERVICE_UNAUTHORIZED", "RATE_LIMITED", "TIMEOUT", "UPSTREAM_DOWN", "REAUTH_REQUIRED"]);
-/**
- * Refusals that prove nothing went and that the owner can mend, under a code that is otherwise remembered (hachi-bridged's
- * 409 for a chat whose account is not connected or is paused: CONFLICT, or NOT_SUPPORTED with a file). Not remembered, so
- * the owner's Retry with the same key runs again once the account is linked again. Only marked here, never on the wire.
- */
-const UNSENT = new WeakSet<object>();
-const unsent = <T extends object>(r: T): T => (UNSENT.add(r), r);
-
-/**
  * Per-request context: one cancel/deadline signal shared by every Beeper call of the request, and
  * ("sync.v1") the page's opId for it (reqFrame.opId): the changes the request causes in inbox.db carry it.
+ * `stored`: read_chat answers with the messages the chat service holds, and never waits for a network's older history.
  */
-export type RequestContext = { signal?: AbortSignal; deadline?: number; opId?: string; requestID?: string; outlookVersion?: string };
+export type RequestContext = { signal?: AbortSignal; deadline?: number; opId?: string; requestID?: string; outlookVersion?: string; stored?: boolean };
 
 /**
  * Context for one `req`: aborted on the cloud's `cancel` (pass its signal) and `marginMs` before
@@ -130,20 +117,16 @@ export function createWriteDedupe(o: { journal?: IdempotencyJournal; now?: () =>
   return new IdempotencyCache<Outcome<unknown>>({
     now: o.now,
     journal: o.journal,
-    remember: (r) => r.ok || !(NOT_DONE.has(r.error.code) || UNSENT.has(r)),
+    // Only what went, or may have gone (INTERNAL: something failed, perhaps after the send). A refusal is not kept: the owner
+    // mends its cause (a file, a sign-in) and the same key runs again.
+    remember: (r) => r.ok || r.error.code === "UNKNOWN_OUTCOME" || r.error.code === "INTERNAL",
     conflict: () => err("CONFLICT", "This idempotencyKey was already used with different parameters. Use a new key for a different message."),
     interrupted: () => err("UNKNOWN_OUTCOME", "The connector restarted while this write was running. It may or may not have happened; check before trying again."),
-    // Only ids and error codes go to disk; send/react results carry no message text, and the chat
-    // id (often a phone number) and account id (an email address) are left out too: the caller
-    // restores them from the request (withChatID, sources.ts compose_email).
+    // Only ids and error codes go to disk; send results carry no message text, and the chat
+    // id and account id (an email address) are left out too: the caller restores them from the request (sources.ts).
     encode: (r) => (r.ok ? { ok: true, data: isObj(r.data) ? Object.fromEntries(Object.entries(r.data).filter(([k]) => k !== "chatID" && k !== "accountID")) : r.data } : { ok: false, error: r.error }),
     decode: (v) => (isObj(v) && v.ok === true && isObj(v.data) ? { ok: true, data: v.data } : isObj(v) && v.ok === false && isErrorBody(v.error) ? { ok: false, error: makeError(v.error.code as ErrorCode, v.error.message) } : undefined),
   });
-}
-
-/** A result replayed from the journal has no chatID (never written to disk): put the request's back. */
-function withChatID<T>(chatID: string, r: Outcome<T>): Outcome<T> {
-  return r.ok && isObj(r.data) && r.data.chatID === undefined ? { ok: true, data: { chatID, ...r.data } as T } : r;
 }
 
 /** Digest of the parameters a key stands for; a different digest under the same key is CONFLICT. */
@@ -153,13 +136,11 @@ const fingerprint = (parts: unknown[]) => hashKey(JSON.stringify(parts));
  * The chat networks the owner can use: for each account the network its chats show (accounts say
  * "X", chats say "Twitter/X"), plus chat networks with no account at all (iMessage), plus the
  * remaining accounts' own networks. Sorted, unique, no "Unknown". Also the `hello.networks` list.
- * Beeper's own account (its Matrix login) is not a chat network the owner picks: chats of the
- * accounts in `own` (by id, never by a network's name) name no network here, though they stay in All chats.
  */
-export function connectedNetworks(accounts: Account[], rawChats: unknown[], own: ReadonlySet<string> = new Set()): string[] {
+export function connectedNetworks(accounts: Account[], rawChats: unknown[]): string[] {
   const byAccount = new Map<string, string>();
   for (const c of rawChats) {
-    if (!isObj(c) || typeof c.accountID !== "string" || typeof c.network !== "string" || own.has(c.accountID)) continue;
+    if (!isObj(c) || typeof c.accountID !== "string" || typeof c.network !== "string") continue;
     const n = sanitizeLine(c.network, 64);
     if (n && !byAccount.has(c.accountID)) byAccount.set(c.accountID, n);
   }
@@ -170,7 +151,7 @@ export function connectedNetworks(accounts: Account[], rawChats: unknown[], own:
 }
 
 /** Finished uploads by id (uploads.ts UploadStore): the file a send's attachmentId names. read() throws UploadError (NOT_FOUND) when it is gone. */
-export type UploadSource = { read(id: string): UploadInfo & { bytes: Uint8Array }; delete(ids: readonly string[]): number };
+export type UploadSource = { read(id: string): UploadInfo & { bytes: Uint8Array }; sent(id: string): void; delete(ids: readonly string[]): number };
 
 /**
  * Beeper refused a send with a file (or the file itself): say so with Beeper's own reason. A 400 or
@@ -181,6 +162,13 @@ export function fileRefused(r: { error: ErrorBody; detail?: string }, where = "T
   if (r.error.code === "BAD_PARAMS" || r.error.code === "CONFLICT") return err("NOT_SUPPORTED", `${where} refused the file${why}. This chat's network may not take files like this one.`);
   if (r.error.code === "TOO_LARGE") return err("TOO_LARGE", `${where} refused the file as too large${why}.`);
   return { ok: false, error: r.error };
+}
+
+/** A chat write the network or hachi-bridged refused, in its own words where it said why; the network's (NOT_SENT) are marked as such. */
+function refused(r: Extract<BeeperCall, { ok: false }>): Outcome<never> {
+  if (r.code === "ACCOUNT_UNAVAILABLE" || r.code === "NOT_CONNECTED") return err(r.error.code, APP_DISCONNECTED_MESSAGE);
+  if (r.code === "NOT_SENT" && r.detail) return err(r.error.code, APP_REFUSED_PREFIX + r.detail);
+  return { ok: false, error: r.detail && r.error.code !== "UNKNOWN_OUTCOME" && r.error.code !== "CHAT_SERVICE_UNAUTHORIZED" ? makeError(r.error.code, r.detail) : r.error };
 }
 
 /** The idempotency digest of a send: unchanged for sends without a file (keys journaled before files existed stay valid). */
@@ -196,20 +184,10 @@ export type ActionsOptions = {
   scan?: { maxPages?: number; budgetMs?: number };
   /** get_media allowlist: every asset URL in a returned result is added here. */
   assets?: AssetAllowlist;
-  /** The upload store: files send_message sends (attachmentId), gone once sent. */
+  /** The upload store: files send_message sends (attachmentId). */
   uploads?: UploadSource;
-  /** How long to watch a chat after mark unread for Beeper archiving it on its own (keepInInbox; default 1.5 s, every 250 ms). */
-  unreadWatch?: { windowMs?: number; everyMs?: number };
   /** The clock of how often a big group's whole participant list is read (tests). */
   now?: () => number;
-  /**
-   * The chats come from hachi-bridged, not Beeper: list_chats pinnedOnly is asked of it as its own filter (pinnedOnly on
-   * GET /v1/chats and /v1/chats/search), so the owner's pins come whole and paged by it, however far below the newest chats
-   * they are, instead of a scan of every chat for them that gives up after LIST_SCAN_MAX_PAGES pages.
-   */
-  bridged?: boolean;
-  /** Task #508 (HAC-231): a list's bare preview found out after it went (preview-fill.ts late): agent-copy.ts keeps no copy of it. */
-  listsChanged?: () => void;
 };
 
 /** A big group's whole participant list is read at most this often per chat (read_chat, wholeList). */
@@ -217,11 +195,6 @@ export const FULL_PARTICIPANTS_EVERY_MS = 10 * 60_000;
 /** How long read_chat waits for that list; one that comes later is still learned, for the next read. */
 export const FULL_PARTICIPANTS_WAIT_MS = 2_000;
 
-/** Beeper's own archive after a mark unread comes within about 0.5 s (measured 2026-10-31): watch this long. */
-export const UNREAD_WATCH_MS = 1_500;
-const UNREAD_WATCH_EVERY_MS = 250;
-/** An unarchive this soon after the connector marked the chat unread is watched too (the snooze's return: unread, then unarchive). */
-const RECENT_UNREAD_MS = 5_000;
 /** A reel's link as hachi-bridged gives it: https on Instagram's or Facebook's CDN, else null. */
 export function cdnLink(raw: string): string | null {
   if (raw.length > 4096) return null;
@@ -237,12 +210,6 @@ export function cdnLink(raw: string): string | null {
 /** hachi-bridged's resolve-media gives up after a minute; the request's own deadline (MEDIA_TIMEOUT_MS) ends it first. */
 const RESOLVE_MEDIA_TIMEOUT_MS = 55_000;
 
-const pause = (ms: number, signal?: AbortSignal) =>
-  new Promise<void>((resolve) => {
-    const t = setTimeout(resolve, ms);
-    signal?.addEventListener("abort", () => (clearTimeout(t), resolve()), { once: true });
-  });
-
 /** A mapped value plus the asset URLs it carries, so only URLs that are actually returned get allowed. */
 type WithAssets<T> = { value: T; urls: string[] };
 function tracked<T>(map: (raw: unknown, o: MapOptions & { onAsset: (u: string) => void }) => T | null, raw: unknown, extra: MapOptions = {}): WithAssets<T> | null {
@@ -255,6 +222,8 @@ function tracked<T>(map: (raw: unknown, o: MapOptions & { onAsset: (u: string) =
 const BRIDGED_CHATS_PER_CALL = 200;
 /** The most messages hachi-bridged's /v1/chats/{id}/messages answers in one call (its `limit`, 1 to 100; 20 without one). */
 const BRIDGED_MESSAGES_PER_CALL = 100;
+/** A page after some messages were read may wait for the network's older history: the messages already read do not wait longer for it. */
+const LATER_PAGE_WAIT_MS = 4_000;
 /**
  * Task #508 (HAC-231, review): how long a page bigger than a caller's goes on reading the chat app's pages past a caller's most
  * (collect's enough). Review of audit inbox-1: and how long a page with the chats' own marks (skipReadChats) goes on past where
@@ -265,10 +234,8 @@ export const WALK_PAGE_MORE_MS = 1_000;
 export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
   const dedupe = opts.idempotency ?? createWriteDedupe();
   const scan = opts.scan ?? {};
-  // The owner's user IDs, numbers and emails seen so far (bounded): mark the owner's reactions and messages, in
-  // every chat (iMessage signs the owner's messages from another of the owner's numbers as someone else's).
+  // The owner's user IDs seen so far (bounded): mark the owner's reactions and messages, in every chat.
   const selfIDs = new Set<string>();
-  const selfAddresses = new Set<string>();
   // Names and pictures seen for user IDs (bounded, newest kept): Beeper lists only 20 of a big group's people with the
   // chat list (100 with the chat), so a sender may be named or pictured only in another chat or a message read before.
   const names = new Map<string, string>();
@@ -281,14 +248,13 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
     if (m.size > max) m.delete(m.keys().next().value!);
   };
   const learn = (raw: unknown) => {
-    for (const a of selfAddressesIn(raw)) if (selfAddresses.size < 64 || selfAddresses.has(a)) selfAddresses.add(a);
-    for (const id of selfIDsIn(raw, selfAddresses)) if (selfIDs.size < 64 || selfIDs.has(id)) selfIDs.add(id);
+    for (const id of selfIDsIn(raw)) if (selfIDs.size < 64 || selfIDs.has(id)) selfIDs.add(id);
     for (const [id, name] of namesIn(raw)) keep(names, id, name);
     for (const [id, url] of avatarsIn(raw)) keep(avatars, id, url);
     const own = selfAvatarIn(raw);
     if (own) keep(selfAvatars, own[0], own[1], 256);
   };
-  const mine: MapOptions = { selfIDs, selfAddresses, names, avatars, selfAvatars };
+  const mine: MapOptions = { selfIDs, names, avatars, selfAvatars };
   const now = opts.now ?? Date.now;
 
   // A big group's whole participant list (GET /v1/chats/{id}?maxParticipantCount=-1), for read_chat: only when the
@@ -339,17 +305,6 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
   };
 
   const callOpts = (ctx: RequestContext): CallOptions => ({ signal: ctx.signal });
-  // Previews Beeper sends with only who and when (a reaction, a photo, an unsent message): what they were, from the chat's history.
-  const previews = createPreviewFiller({
-    ...mine,
-    late: opts.listsChanged,
-    history: async (chatID, signal) => {
-      const r = await client.get(client.chatPath(chatID, "messages"), { signal });
-      if (!r.ok || !isObj(r.body) || !Array.isArray(r.body.items)) return null;
-      for (const m of r.body.items) learn(m);
-      return r.body.items;
-    },
-  });
   const allow = (items: WithAssets<unknown>[], n: number) => {
     if (!opts.assets) return;
     for (const it of items.slice(0, n)) for (const u of it.urls) opts.assets.add(u);
@@ -373,20 +328,14 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
     const search = !primary && (p.query !== undefined || p.inbox !== undefined || (p.type !== undefined && p.type !== "any") || p.unreadOnly === true);
     const unreadOnly = primary && p.unreadOnly === true;
     const network = p.network?.toLowerCase();
-    // hachi-bridged lists the pins alone itself, complete (opts.bridged); Beeper has no such filter, and the pages are scanned
-    // for them (keep, below). An older hachi-bridged ignores the parameter, as any it does not know: the same scan, whose
-    // answer says it did not reach the end (hasMore, with a cursor that goes on) when the pins are further down than it looked.
-    const pinFilter = p.pinnedOnly === true && opts.bridged === true;
-    // Likewise the main inbox and its unread chats (task #508): hachi-bridged takes search's inbox and unreadOnly on /v1/chats
-    // too, meaning what keep (below) does, so they come alone, paged by it, instead of every chat read to find them. Beeper is
-    // never sent them; an older hachi-bridged ignores them, and keep filters its pages as ever.
-    const inboxFilter = primary && opts.bridged === true;
+    // hachi-bridged lists the pins alone itself, and the main inbox and its unread chats (task #508: search's inbox and
+    // unreadOnly on /v1/chats too, meaning what keep, below, does): they come whole, paged by it, not by a scan of every chat.
+    const pinFilter = p.pinnedOnly === true;
     // Task #508 (HAC-231, review): a page bigger than a caller's (pageLimit: the cloud's walk of an agent's unread chats) asks
     // hachi-bridged for up to that many chats a call (it takes up to BRIDGED_CHATS_PER_CALL), not 50: one call for a page of 200
-    // it filters itself. Beeper is asked 50 as ever. A page it does not filter (Beeper, an older hachi-bridged) goes on past a
-    // caller's most only within WALK_PAGE_MORE_MS (collect's enough): the cloud waits only a few seconds for such a page.
+    // it filters itself. A page filtered here (keep: a network, the marks) goes on past a caller's most only within WALK_PAGE_MORE_MS (collect's enough): the cloud waits only a few seconds for such a page.
     const big = limit > MAX_PAGE_LIMIT;
-    const perCall = big && opts.bridged === true ? String(Math.min(limit, BRIDGED_CHATS_PER_CALL)) : "50";
+    const perCall = big ? String(Math.min(limit, BRIDGED_CHATS_PER_CALL)) : "50";
     const fits = (c: any) =>
       (!network || String(c.network ?? "").toLowerCase() === network) &&
       (!p.pinnedOnly || c.isPinned === true) &&
@@ -424,13 +373,12 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
     // The chat a cursor from the newest page ends on may have left the filter since (read or archived, as an agent does with
     // the chats of an Unread page before it asks for the next one): the filtered list no longer has it to go on after, and the
     // cursor would expire. The whole list still has it, where it was: that scan goes on after it, as before the filter.
-    const r = await scanWith(inboxFilter).catch((e) => {
-      if (!inboxFilter || !(e instanceof CursorExpired)) throw e;
+    const r = await scanWith(primary).catch((e) => {
+      if (!primary || !(e instanceof CursorExpired)) throw e;
       return scanWith(false);
     });
     for (const c of r.items) learn(c);
     const mapped = r.items.map((c) => tracked(mapChat, c, mine)!);
-    await previews.fill(mapped, ctx);
     return { r, mapped, scope };
   }
 
@@ -446,22 +394,18 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
   }
 
   /**
-   * The Beeper part of unread_summary: every unread chat of the main inbox found within the scan budget, the previews of the
-   * `shown` an answer can return filled. Task #508: without those its list marks (`skipReadUpTo`) already read.
+   * The Beeper part of unread_summary: every unread chat of the main inbox found within the scan budget. Task #508: without those its list marks (`skipReadUpTo`) already read.
    */
-  async function unreadCollect(shown: number, ctx: RequestContext = {}, skipReadUpTo?: readonly ListReadMark[]) {
+  async function unreadCollect(ctx: RequestContext = {}, skipReadUpTo?: readonly ListReadMark[]) {
     const skip = skipRead(skipReadUpTo);
     // /v1/chats carries `preview` (the latest message); /v1/chats/search does not.
-    // hachi-bridged takes search's inbox and unreadOnly on /v1/chats too (task #508), meaning what keep (below) does: there
-    // the main inbox's unread chats come alone, paged by it, instead of every chat read to find them (a scan that, past
-    // LIST_SCAN_MAX_PAGES pages or its time, left the older unread chats out). Beeper's /v1/chats has neither parameter and
-    // is never sent them (opts.bridged, as pinnedOnly); an older hachi-bridged ignores them, and keep filters its pages as ever.
-    const unreadOnly = opts.bridged === true ? { inbox: "primary", unreadOnly: "true" } : {};
+    // hachi-bridged takes search's inbox and unreadOnly on /v1/chats too (task #508), meaning what keep (below) does: the main
+    // inbox's unread chats come alone, paged by it, instead of every chat read to find them.
     const r = await collect({
       cursor: null,
       limit: Number.MAX_SAFE_INTEGER,
-      fetchPage: async (b) => beeperPage(must(await client.get(`/v1/chats?${chatsQuery({ limit: "50", ...unreadOnly, ...(b ? { cursor: b, direction: "before" } : {}) })}`, callOpts(ctx)))),
-      // Beeper's inbox view: archived and low-priority chats are not "unread" for the owner.
+      fetchPage: async (b) => beeperPage(must(await client.get(`/v1/chats?${chatsQuery({ limit: "50", inbox: "primary", unreadOnly: "true", ...(b ? { cursor: b, direction: "before" } : {}) })}`, callOpts(ctx)))),
+      // The inbox view: archived and low-priority chats are not "unread" for the owner.
       keep: (c) => (Number(c.unreadCount) > 0 || c.isMarkedUnread === true) && c.isArchived !== true && c.isLowPriority !== true && listable(c, skip),
       keyOf: (c) => String(c.id),
       ...scan,
@@ -469,19 +413,13 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
     });
     for (const c of r.items) learn(c);
     const all = r.items.map((c) => tracked(mapChat, c, mine)!);
-    // A bare preview is filled from its chat's history, a read each, and the answer waits up to 1.5 s for them: only for the
-    // chats an answer can return (task #508 brings every unread chat, hundreds in a full inbox, and an answer shows `shown`
-    // at most). Those are the first `shown` in this order (unread_summary) and the first `shown` newest first (sources.ts,
-    // merged with mail by activityMs in a stable sort, so ties keep this order); in practice the same chats.
-    const newest = [...all].sort((a, c) => activityMs(c.value) - activityMs(a.value));
-    await previews.fill([...new Set([...all.slice(0, shown), ...newest.slice(0, shown)])], ctx);
     return { all, hasMore: r.hasMore };
   }
 
   async function unread_summary(p: Partial<ActionParams<"unread_summary">>, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"unread_summary">>> {
     return guard(async () => {
       const limit = p.limit ?? 50;
-      const { all, hasMore } = await unreadCollect(limit, ctx, p.skipReadUpTo);
+      const { all, hasMore } = await unreadCollect(ctx, p.skipReadUpTo);
       const totalUnreadMessages = all.reduce((sum, c) => sum + c.value.unreadCount, 0);
       const build = (n: number) => ({
         totalUnreadChats: all.length,
@@ -502,16 +440,14 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
       if (cursor === "bad") return err("BAD_PARAMS", "cursor is not from this chat.");
       const base = client.chatPath(p.chatID, "messages");
       const wanted = p.limit ?? READ_CHAT_DEFAULT_LIMIT;
-      // Task #508 (audit inbox-5): hachi-bridged's /messages takes `limit` (1 to 100, since its first version), so there the
-      // first call asks for the page a caller wants: one local call, not two for the default 30 or three for the inbox's 50.
-      // Never fewer than Beeper's 20, and a call after it (hidden messages left the page short) is 20 as ever. A cursor that
-      // points into a page (k) reads that page whole: its message is then in it whatever size the page was read with (20
-      // before this, a caller's other limit since), so nothing is repeated. Beeper's /messages has no such parameter,
-      // answers 20 a call, and is never sent one (opts.bridged, as pinnedOnly).
+      // Task #508 (audit inbox-5): the first call asks for the page a caller wants (`limit`, 1 to 100): one local call, not
+      // two for the default 30 or three for the inbox's 50. Never fewer than 20, and a call after it (hidden messages left
+      // the page short) is 20. A cursor that points into a page (k) reads that page whole: its message is then in it whatever
+      // size the page was read with, so nothing is repeated.
       const firstSize = typeof cursor?.k === "string" ? BRIDGED_MESSAGES_PER_CALL : Math.min(BRIDGED_MESSAGES_PER_CALL, Math.max(BEEPER_MESSAGES_PAGE, wanted));
-      const fetchPage = async (b: string | null, size = BEEPER_MESSAGES_PAGE) => {
-        const q = chatsQuery({ ...(opts.bridged === true ? { limit: String(size) } : {}), ...(b ? { cursor: b, direction: "before" } : {}) }).toString();
-        const page = beeperPage(must(await client.get(q ? `${base}?${q}` : base, callOpts(ctx))));
+      const fetchPage = async (b: string | null, size = BEEPER_MESSAGES_PAGE, kept = false) => {
+        const q = chatsQuery({ limit: String(size), ...(b ? { cursor: b, direction: "before" } : {}), ...(ctx.stored ? { stored: "true" } : {}) });
+        const page = beeperPage(must(await client.get(`${base}?${q}`, { ...callOpts(ctx), ...(kept ? { timeoutMs: LATER_PAGE_WAIT_MS } : {}) })));
         // Page order is unspecified: walk newest first.
         return { ...page, items: [...page.items].sort(sortKeyDesc) };
       };
@@ -523,10 +459,10 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
       const collected = collect({
         cursor,
         limit: wanted,
-        fetchPage: (b) => {
+        fetchPage: (b, kept) => {
           const f = first;
           first = null;
-          return f && b === firstB ? f : fetchPage(b);
+          return f && b === firstB ? f : fetchPage(b, undefined, kept);
         },
         keep: (m) => mapMessage(m) !== null,
         keyOf: (m) => String(m.id),
@@ -562,18 +498,6 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
     });
   }
 
-  async function draft_reply(p: ActionParams<"draft_reply">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"draft_reply">>> {
-    return guard(async () => {
-      const current = must(await client.get(client.chatPath(p.chatID), callOpts(ctx)));
-      // Never clear or replace what the owner may be typing.
-      if (isObj(current) && typeof current.draft?.text === "string" && current.draft.text.length > 0)
-        return err("CONFLICT", "The chat already has a draft. J-Inbox never replaces it; ask the owner to send or clear it.");
-      // An aborted signal (deadline passed during the GET) means the PATCH is never dispatched.
-      must(await client.write("PATCH", client.chatPath(p.chatID), { draft: { text: p.text } }, callOpts(ctx)));
-      return { ok: true, data: { chatID: p.chatID, draftSet: true as const } };
-    });
-  }
-
   async function draft_recipient_preview(p: ActionParams<"draft_recipient_preview">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"draft_recipient_preview">>> {
     const r = await client.get(client.chatPath(p.chatID), callOpts(ctx));
     return { ok: true, data: mapDraftChatRecipient(r.ok ? r.body : null, p.chatID) };
@@ -597,49 +521,52 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
 
   /** `files`: the upload store attachmentId is read from (the router passes the dispatcher's). */
   async function send_message(p: ActionParams<"send_message">, ctx: RequestContext = {}, files: UploadSource | undefined = opts.uploads): Promise<Outcome<ActionResult<"send_message">>> {
-    const run = () =>
-      guard(async (): Promise<Outcome<ActionResult<"send_message">>> => {
-        // A file goes to Beeper first (POST /v1/assets/upload), then the message names it (one per message).
-        const file = p.attachmentId ? await beeperAttachment(p.attachmentId, ctx, files) : null;
-        if (file && !file.ok) return file;
-        const payload = { ...(p.text !== undefined ? { text: p.text } : {}), ...(p.replyToMessageID ? { replyToMessageID: p.replyToMessageID } : {}), ...(file ? { attachment: file.data } : {}) };
-        const sent = await client.write("POST", client.chatPath(p.chatID, "messages"), payload, callOpts(ctx));
-        // Not the file's fault, with one or without: said as hachi-bridged said it (PAUSED in the owner's words), never as a file refused.
-        if (!sent.ok && sent.accountUnavailable) return unsent({ ok: false as const, error: sent.error });
-        if (!sent.ok && file) return fileRefused(sent);
-        const body = must(sent);
-        const result = parseActionResult("send_message", { chatID: isObj(body) && typeof body.chatID === "string" ? body.chatID : p.chatID, pendingMessageID: isObj(body) ? body.pendingMessageID : undefined });
-        // Beeper accepted the send but its answer is unreadable: the message may be out.
-        if (p.attachmentId) files?.delete([p.attachmentId]);
-        if (!result.ok) return err("UNKNOWN_OUTCOME", "The chat service accepted the message but its answer was unreadable. Check the chat before sending again.");
-        return { ok: true, data: result.value };
-      });
-    if (!p.idempotencyKey) return run();
-    const key = `send_message\u0000${p.chatID}\u0000${p.idempotencyKey}`;
-    return (dedupe.run(key, run, { fingerprint: sendFingerprint([p.text, p.replyToMessageID ?? null], p.attachmentId) }) as Promise<Outcome<ActionResult<"send_message">>>).then((r) => withChatID(p.chatID, r)).catch(() =>
-      err("INTERNAL", "The connector could not record this write, so it was not sent."),
-    );
+    return guard(async (): Promise<Outcome<ActionResult<"send_message">>> => {
+      if (p.idempotencyKey) {
+        // Sent by the image before this one, within the hour a key lives: what went, or may have, is not sent again.
+        const before = await dedupe.known(`send_message\u0000${p.chatID}\u0000${p.idempotencyKey}`, sendFingerprint([p.text, p.replyToMessageID ?? null], p.attachmentId));
+        if (before?.ok) return { ok: true, data: { ...(before.data as ActionResult<"send_message">), chatID: p.chatID } };
+        if (before && (before.error.code === "UNKNOWN_OUTCOME" || before.error.code === "CONFLICT")) return before;
+      }
+      // A file goes to the chat service first (POST /v1/assets/upload), then the message names it (one per message).
+      const file = p.attachmentId ? await beeperAttachment(p.attachmentId, ctx, files) : null;
+      if (file && !file.ok) return file;
+      const payload = { ...(p.text !== undefined ? { text: p.text } : {}), ...(p.replyToMessageID ? { replyToMessageID: p.replyToMessageID } : {}), ...(file ? { attachment: file.data } : {}) };
+      const path = p.retryMessageID ? client.chatPath(p.chatID, "messages", p.retryMessageID, "retry") : client.chatPath(p.chatID, "messages");
+      const sent = await client.write("POST", path, payload, { ...callOpts(ctx), ...(p.idempotencyKey ? { key: p.idempotencyKey } : {}) });
+      if (!sent.ok) return refused(sent);
+      if (p.attachmentId) files?.sent(p.attachmentId);
+      const body = sent.body;
+      const result = parseActionResult("send_message", { chatID: isObj(body) && typeof body.chatID === "string" ? body.chatID : p.chatID, pendingMessageID: isObj(body) ? body.pendingMessageID : undefined });
+      // Taken, but the answer is unreadable: the message may be out.
+      return result.ok ? { ok: true, data: result.value } : err("UNKNOWN_OUTCOME", "The chat service accepted the message but its answer was unreadable. Check the chat before sending again.");
+    });
   }
+
+  /** The accounts and networks the chat service listed last: what status says while it does not answer (or refuses the token). */
+  let last: Pick<ActionResult<"status">, "accounts" | "networks"> | null = null;
 
   async function status(_p: Partial<ActionParams<"status">> = {}, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"status">>> {
     return guard(async () => {
       const base = { online: true, lastSeenAt: new Date().toISOString(), connectorVersion: opts.connectorVersion ?? null };
       // Three independent reads at once (one round trip); the answer is decided in the same order as before.
       const [info, acc, chatsCall] = await Promise.all([client.get("/v1/info", callOpts(ctx)), client.get("/v1/accounts", callOpts(ctx)), client.get(`/v1/chats?${chatsQuery({ limit: "50" })}`, callOpts(ctx))]);
-      if (!info.ok && info.error.code !== "CHAT_SERVICE_UNAUTHORIZED") return { ok: true, data: { ...base, beeper: { reachable: false, version: null }, accounts: [], networks: [] } };
+      // No list yet to stand on: a failure, never "no accounts".
+      const kept = (r: BeeperCall, beeper: ActionResult<"status">["beeper"]): Outcome<ActionResult<"status">> => (last ? { ok: true, data: { ...base, beeper, ...last } } : (must(r), err("CHAT_SERVICE_DOWN", "The chat service is not reachable right now.")));
+      if (!info.ok && info.error.code !== "CHAT_SERVICE_UNAUTHORIZED") return kept(info, { reachable: false, version: null });
       const v = info.ok && isObj(info.body) && isObj(info.body.app) && typeof info.body.app.version === "string" ? sanitizeLine(info.body.app.version, 64) : "";
       const version = v || null;
-      if (!acc.ok && acc.error.code === "CHAT_SERVICE_UNAUTHORIZED") return { ok: true, data: { ...base, beeper: { reachable: true, version, tokenValid: false }, accounts: [], networks: [] } };
+      if (!acc.ok && acc.error.code === "CHAT_SERVICE_UNAUTHORIZED") return kept(acc, { reachable: true, version, tokenValid: false });
       const rawAccounts = must(acc);
       const rawList: unknown[] = Array.isArray(rawAccounts) ? rawAccounts : isObj(rawAccounts) && Array.isArray(rawAccounts.items) ? rawAccounts.items : [];
-      // Beeper's own account is neither a chat account to list nor a network to offer (chat-login.v1).
-      const own = new Set(rawList.filter((a): a is Record<string, any> => isObj(a) && isBeeperOwnAccount(a) && typeof a.accountID === "string").map((a) => a.accountID as string));
       for (const a of rawList) learn(a);
-      const accounts = rawList.filter((a) => !(isObj(a) && isBeeperOwnAccount(a))).map(mapAccount).filter((a: Account | null): a is Account => a !== null).slice(0, 50);
+      const accounts = rawList.map(mapAccount).filter((a: Account | null): a is Account => a !== null).slice(0, 50);
       const chats = beeperPage(must(chatsCall)).items;
-      const data = { ...base, beeper: { reachable: true, version, tokenValid: true }, accounts, networks: connectedNetworks(accounts, chats, own) };
+      const data = { ...base, beeper: { reachable: true, version, tokenValid: true }, accounts, networks: connectedNetworks(accounts, chats) };
       const checked = parseActionResult("status", data);
-      return checked.ok ? { ok: true, data: checked.value } : err("INTERNAL", "The chat service sent an unexpected status.");
+      if (!checked.ok) return err("INTERNAL", "The chat service sent an unexpected status.");
+      last = { accounts: checked.value.accounts, networks: checked.value.networks };
+      return { ok: true, data: checked.value };
     });
   }
 
@@ -704,20 +631,45 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
   }
 
   async function react(p: ActionParams<"react">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"react">>> {
+    return guard(async (): Promise<Outcome<ActionResult<"react">>> => {
+      const at = client.chatPath(p.chatID, "messages", p.messageID, "reactions", ...(p.remove ? [p.reactionKey] : []));
+      const r = p.remove ? await client.write("DELETE", at, undefined, callOpts(ctx)) : await client.write("POST", at, { reactionKey: p.reactionKey }, callOpts(ctx));
+      if (r.ok || r.status === 422) mustSay(r);
+      else return refused(r);
+      return { ok: true, data: { chatID: p.chatID, messageID: p.messageID, reactionKey: p.reactionKey, ...(p.remove ? { removed: true as const } : {}) } };
+    });
+  }
+
+  /** Another way than sending and reacting to change a chat: only hachi-bridged's iMessage has it, done by Messages while this waits. */
+  const slow = (ctx: RequestContext): CallOptions => ({ signal: ctx.signal, timeoutMs: RESOLVE_MEDIA_TIMEOUT_MS });
+
+  async function edit_message(p: ActionParams<"edit_message">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"edit_message">>> {
+    return guard(async () => {
+      mustSay(await client.write("PUT", client.chatPath(p.chatID, "messages", p.messageID), { text: p.text }, slow(ctx)));
+      return { ok: true, data: { chatID: p.chatID, messageID: p.messageID } };
+    });
+  }
+
+  async function unsend_message(p: Omit<ActionParams<"unsend_message">, "forEveryone"> & { forEveryone?: boolean }, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"unsend_message">>> {
+    return guard(async () => {
+      mustSay(await client.write("DELETE", client.chatPath(p.chatID, "messages", p.messageID) + (p.forEveryone === false ? "?forEveryone=false" : ""), undefined, slow(ctx)));
+      return { ok: true, data: { chatID: p.chatID, messageID: p.messageID } };
+    });
+  }
+
+  async function start_chat(p: ActionParams<"start_chat">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"start_chat">>> {
+    const unread = "The first message was sent, but its chat is not known here yet. Check the chats before sending it again.";
     const run = () =>
-      guard(async (): Promise<Outcome<ActionResult<"react">>> => {
-        if (p.remove) {
-          must(await client.write("DELETE", client.chatPath(p.chatID, "messages", p.messageID, "reactions", p.reactionKey), undefined, callOpts(ctx)));
-          return { ok: true, data: { chatID: p.chatID, messageID: p.messageID, reactionKey: p.reactionKey, removed: true as const } };
-        }
-        must(await client.write("POST", client.chatPath(p.chatID, "messages", p.messageID, "reactions"), { reactionKey: p.reactionKey }, callOpts(ctx)));
-        return { ok: true, data: { chatID: p.chatID, messageID: p.messageID, reactionKey: p.reactionKey } };
+      guard(async (): Promise<Outcome<ActionResult<"start_chat">>> => {
+        const r = parseActionResult("start_chat", mustSay(await client.write("POST", "/v1/chats", { accountID: p.accountID, participantIDs: p.participants, messageText: p.text }, slow(ctx))));
+        return r.ok ? { ok: true, data: r.value } : err("UNKNOWN_OUTCOME", unread);
       });
     if (!p.idempotencyKey) return run();
-    const key = `react\u0000${p.chatID}\u0000${p.idempotencyKey}`;
-    return (dedupe.run(key, run, { fingerprint: fingerprint([p.messageID, p.reactionKey, p.remove ? "remove" : "add"]) }) as Promise<Outcome<ActionResult<"react">>>).then((r) => withChatID(p.chatID, r)).catch(() =>
-      err("INTERNAL", "The connector could not record this write, so it was not sent."),
-    );
+    const key = `start_chat\u0000${p.accountID}\u0000${p.idempotencyKey}`;
+    return (dedupe.run(key, run, { fingerprint: fingerprint([p.participants, p.text]) }) as Promise<Outcome<ActionResult<"start_chat">>>)
+      // Said again from the journal, which keeps no chat id.
+      .then((r) => (r.ok && !r.data.chatID ? err("UNKNOWN_OUTCOME", unread) : r))
+      .catch(() => err("INTERNAL", "The connector could not record this write, so it was not sent."));
   }
 
   /**
@@ -727,7 +679,7 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
    */
   async function resolve_media(p: ActionParams<"resolve_media">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"resolve_media">>> {
     return guard(async () => {
-      const m = must(await client.write("POST", client.chatPath(p.chatID, "messages", p.messageID, "resolve-media"), undefined, { signal: ctx.signal, timeoutMs: RESOLVE_MEDIA_TIMEOUT_MS }));
+      const m = mustSay(await client.write("POST", client.chatPath(p.chatID, "messages", p.messageID, "resolve-media"), undefined, { signal: ctx.signal, timeoutMs: RESOLVE_MEDIA_TIMEOUT_MS }));
       const video = isObj(m) && Array.isArray(m.attachments) && m.attachments.some((a: unknown) => isObj(a) && a.type === "video");
       return { ok: true, data: { chatID: p.chatID, messageID: p.messageID, video } };
     });
@@ -750,46 +702,10 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
     });
   }
 
-  // Chats this connector marked unread lately (bounded), for an unarchive right after (the snooze's return).
-  const recentUnread = new Map<string, number>();
-  const noteUnread = (chatID: string) => {
-    recentUnread.delete(chatID);
-    recentUnread.set(chatID, Date.now());
-    while (recentUnread.size > 500) recentUnread.delete(recentUnread.keys().next().value!);
-  };
-
-  /**
-   * Real Beeper (WhatsApp, measured 2026-10-31) archives a chat about 0.5 s after it was marked
-   * unread, so it would vanish from the inbox it was meant to stand out in. Watch the chat for a
-   * short while and un-archive it once if Beeper did. Within the request's deadline; failures of
-   * the watch never fail the action (the owner's change itself went through).
-   */
-  async function keepInInbox(chatID: string, ctx: RequestContext): Promise<void> {
-    const windowMs = opts.unreadWatch?.windowMs ?? UNREAD_WATCH_MS;
-    const every = Math.max(10, opts.unreadWatch?.everyMs ?? UNREAD_WATCH_EVERY_MS);
-    const end = Math.min(Date.now() + windowMs, ctx.deadline !== undefined ? ctx.deadline - 2 * every : Number.POSITIVE_INFINITY);
-    while (Date.now() + every <= end && !ctx.signal?.aborted) {
-      await pause(every, ctx.signal);
-      if (ctx.signal?.aborted) return;
-      const r = await client.get(client.chatPath(chatID), callOpts(ctx));
-      if (!r.ok) return;
-      if (isObj(r.body) && r.body.isArchived === true) {
-        await client.write("POST", client.chatPath(chatID, "archive"), { archived: false }, callOpts(ctx));
-        return;
-      }
-    }
-  }
-
   async function mark_read(p: Partial<ActionParams<"mark_read">> & { chatID: string }, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"mark_read">>> {
     return guard(async () => {
       const read = p.read !== false;
-      // Unread: was the chat in the inbox? Only then is it kept there (an archived one stays archived).
-      const before = read ? null : must(await client.get(client.chatPath(p.chatID), callOpts(ctx)));
       must(await client.write("POST", client.chatPath(p.chatID, read ? "read" : "unread"), p.messageID ? { messageID: p.messageID } : {}, callOpts(ctx)));
-      if (!read) {
-        noteUnread(p.chatID);
-        if (!(isObj(before) && before.isArchived === true)) await keepInInbox(p.chatID, ctx);
-      }
       return { ok: true, data: { chatID: p.chatID, read } };
     });
   }
@@ -805,12 +721,6 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
     return guard(async () => {
       const archived = p.archived !== false;
       must(await client.write("POST", client.chatPath(p.chatID, "archive"), { archived }, callOpts(ctx)));
-      // Marked unread a moment ago (a snooze coming back: unread, then unarchive): Beeper's own
-      // archive may still come. Watched after answering (its own short window, not the request's):
-      // the caller's next step must not wait for it.
-      const unreadAt = recentUnread.get(p.chatID);
-      if (!archived && unreadAt !== undefined && Date.now() - unreadAt < RECENT_UNREAD_MS) void keepInInbox(p.chatID, {}).catch(() => {});
-      else if (archived) recentUnread.delete(p.chatID);
       return { ok: true, data: { chatID: p.chatID, archived } };
     });
   }
@@ -867,10 +777,12 @@ export function createActions(client: BeeperClient, opts: ActionsOptions = {}) {
     unread_summary,
     read_chat,
     search_messages,
-    draft_reply,
     draft_recipient_preview,
     send_message,
     react,
+    edit_message,
+    unsend_message,
+    start_chat,
     resolve_media,
     reel_stream,
     mark_read,

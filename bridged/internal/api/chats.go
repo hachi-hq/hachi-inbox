@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"time"
 
+	"go.mau.fi/util/variationselector"
+	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
@@ -145,49 +147,10 @@ func (a *API) getChat(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	writeJSON(w, http.StatusOK, c)
-	return nil
-}
-
-func (a *API) patchChat(w http.ResponseWriter, r *http.Request) error {
-	room, err := a.room(r.Context(), r.PathValue("chatID"))
-	if err != nil {
-		return err
+	if c.Facts == nil {
+		c.Facts = &views.Facts{}
 	}
-	var body map[string]json.RawMessage
-	if err = readJSON(r, &body, "draft"); err != nil {
-		return err
-	}
-	if raw, ok := body["draft"]; ok {
-		text := ""
-		if string(raw) != "null" {
-			var d map[string]json.RawMessage
-			if json.Unmarshal(raw, &d) != nil || d["text"] == nil {
-				return bad("draft must be null or {text}")
-			}
-			for k := range d {
-				if k != "text" {
-					return bad("Unknown field draft." + k)
-				}
-			}
-			if json.Unmarshal(d["text"], &text) != nil {
-				return bad("draft.text must be a string")
-			}
-		}
-		if err = a.Store.SetDraft(r.Context(), room.ID, text); errors.Is(err, store.ErrDraftExists) {
-			return &HTTPError{http.StatusConflict, "CONFLICT", "Chat already has a draft; clear it with draft=null first"}
-		} else if err != nil {
-			return err
-		}
-	}
-	room, err = a.room(r.Context(), room.ID)
-	if err != nil {
-		return err
-	}
-	c, err := a.Views.Chat(r.Context(), room, chatParticipants, false)
-	if err != nil {
-		return err
-	}
+	a.Sender.Facts(r.Context(), room, c.Facts)
 	writeJSON(w, http.StatusOK, c)
 	return nil
 }
@@ -218,7 +181,12 @@ func (a *API) listMessages(w http.ResponseWriter, r *http.Request) error {
 		}
 		key = &n
 	}
-	evts, hasMore, err := a.Store.ListEvents(r.Context(), room.ID, key, after, limit, false)
+	// stored=true: what is here, without a wait for the network's older messages.
+	bridge := a.Bridge(room.BridgeID)
+	if r.URL.Query().Get("stored") == "true" {
+		bridge = nil
+	}
+	evts, hasMore, err := bridges.Page(r.Context(), a.Store, bridge, room, key, after, limit)
 	if err != nil {
 		return err
 	}
@@ -266,19 +234,33 @@ func (a *API) getMessage(w http.ResponseWriter, r *http.Request) error {
 
 // roomBridge is the bridge a room's messages go out through, and whether its login is usable.
 func (a *API) roomBridge(room *store.Room) (*bridges.Bridge, error) {
-	b := a.bridge(room.BridgeID)
+	b := a.Bridge(room.BridgeID)
 	if b == nil || b.Login(room.Receiver) == nil {
 		return nil, &HTTPError{http.StatusConflict, "ACCOUNT_UNAVAILABLE", "The account of this chat is not connected"}
 	}
 	return b, nil
 }
 
+// reachable says whether something may go to a chat's network: its account is there and not paused.
+func (a *API) reachable(ctx context.Context, room *store.Room) error {
+	if err := a.roomPaused(ctx, room); err != nil {
+		return err
+	}
+	_, err := a.roomBridge(room)
+	return err
+}
+
+// writable says whether a message may.
+func (a *API) writable(ctx context.Context, room *store.Room) error {
+	if room.ReadOnly {
+		return &HTTPError{http.StatusForbidden, "FORBIDDEN", "Cannot send messages in this chat"}
+	}
+	return a.reachable(ctx, room)
+}
+
 func (a *API) sendMessage(w http.ResponseWriter, r *http.Request) error {
 	room, err := a.room(r.Context(), r.PathValue("chatID"))
 	if err != nil {
-		return err
-	}
-	if err = a.roomPaused(r.Context(), room); err != nil {
 		return err
 	}
 	var body struct {
@@ -318,14 +300,10 @@ func (a *API) sendMessage(w http.ResponseWriter, r *http.Request) error {
 		}
 		req.ReplyTo = *body.ReplyTo
 	}
-	if room.ReadOnly {
-		return &HTTPError{http.StatusForbidden, "FORBIDDEN", "Cannot send messages in this chat"}
+	if b := a.Bridge(room.BridgeID); b != nil && b.Net.NoReplies && req.ReplyTo != "" {
+		return notSupported(b.Net.DisplayName + " does not let Hachi answer one message. Send it without the quote.")
 	}
-	b, err := a.roomBridge(room)
-	if err != nil {
-		return err
-	}
-	pendingID, err := a.Sender.Send(r.Context(), b, room, req)
+	pendingID, err := a.Sender.Send(r.Context(), room, req, func() error { return a.writable(r.Context(), room) })
 	if err != nil {
 		return err
 	}
@@ -333,12 +311,26 @@ func (a *API) sendMessage(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (a *API) addReaction(w http.ResponseWriter, r *http.Request) error {
+// retryMessage sends a message that failed once more: the same message, because a person asked.
+func (a *API) retryMessage(w http.ResponseWriter, r *http.Request) error {
 	room, err := a.room(r.Context(), r.PathValue("chatID"))
 	if err != nil {
 		return err
 	}
-	if err = a.roomPaused(r.Context(), room); err != nil {
+	e, err := a.message(r.Context(), room, r.PathValue("messageID"))
+	if err != nil {
+		return err
+	}
+	if err = a.Sender.Retry(r.Context(), room, e.ID, r.Header.Get("Idempotency-Key"), func() error { return a.writable(r.Context(), room) }); err != nil {
+		return err
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"chatID": room.ID, "pendingMessageID": e.ID})
+	return nil
+}
+
+func (a *API) addReaction(w http.ResponseWriter, r *http.Request) error {
+	room, err := a.room(r.Context(), r.PathValue("chatID"))
+	if err != nil {
 		return err
 	}
 	target, err := a.message(r.Context(), room, r.PathValue("messageID"))
@@ -355,22 +347,24 @@ func (a *API) addReaction(w http.ResponseWriter, r *http.Request) error {
 	if body.Key == "" {
 		return bad("reactionKey is required")
 	}
-	b, err := a.roomBridge(room)
-	if err != nil {
-		return err
-	}
 	txID := ids.Random("txn_")
 	if body.TxID != nil {
 		txID = *body.TxID
 	}
-	if _, err := a.Store.FindReaction(r.Context(), target.ID, string(localmatrix.Me), body.Key); err != nil {
-		evtID := ids.Random("$")
+	if done, err := a.reactAtOnce(r.Context(), room, target, body.Key, true); err != nil {
+		return err
+	} else if done {
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "chatID": room.ID, "messageID": target.ID, "reactionKey": body.Key, "transactionID": txID})
+		return nil
+	}
+	if _, err = a.Store.FindReaction(r.Context(), target.ID, string(localmatrix.Me), body.Key); errors.Is(err, store.ErrNotFound) {
+		rx := store.Reaction{EventID: ids.Random("$"), RoomID: room.ID, TargetID: target.ID, Sender: string(localmatrix.Me), Key: body.Key, TSMS: time.Now().UnixMilli()}
 		content := &event.ReactionEventContent{RelatesTo: event.RelatesTo{Type: event.RelAnnotation, EventID: id.EventID(target.ID), Key: body.Key}}
-		if err = a.Store.AddReaction(r.Context(), store.Reaction{EventID: evtID, RoomID: room.ID, TargetID: target.ID, Sender: string(localmatrix.Me),
-			Key: body.Key, TSMS: time.Now().UnixMilli()}); err != nil {
+		if err = a.ask(r.Context(), room, rx.EventID, event.EventReaction, content, func(ctx context.Context) error { return a.Store.AddReaction(ctx, rx) }); err != nil {
 			return err
 		}
-		a.queue(b, room.ID, id.EventID(evtID), event.EventReaction, content)
+	} else if err != nil {
+		return err
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "chatID": room.ID, "messageID": target.ID, "reactionKey": body.Key, "transactionID": txID})
 	return nil
@@ -381,9 +375,6 @@ func (a *API) removeReaction(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err = a.roomPaused(r.Context(), room); err != nil {
-		return err
-	}
 	target, err := a.message(r.Context(), room, r.PathValue("messageID"))
 	if err != nil {
 		return err
@@ -391,31 +382,52 @@ func (a *API) removeReaction(w http.ResponseWriter, r *http.Request) error {
 	key := r.PathValue("reactionKey")
 	rx, err := a.Store.FindReaction(r.Context(), target.ID, string(localmatrix.Me), key)
 	if errors.Is(err, store.ErrNotFound) {
+		// One kept before 2026-12-23 may have a variation selector: 👍 and 👍️ are the same reaction.
+		rx, err = a.Store.FindReaction(r.Context(), target.ID, string(localmatrix.Me), variationselector.Add(key))
+	}
+	if errors.Is(err, store.ErrNotFound) {
 		return notFound("Reaction")
 	} else if err != nil {
 		return err
 	}
-	b, err := a.roomBridge(room)
+	if done, err := a.reactAtOnce(r.Context(), room, target, key, false); err != nil {
+		return err
+	} else if done {
+		writeJSON(w, http.StatusOK, map[string]any{"success": true, "chatID": room.ID, "messageID": target.ID, "reactionKey": key})
+		return nil
+	}
+	remove := func(ctx context.Context) error {
+		_, err := a.Store.RemoveReaction(ctx, rx.EventID)
+		return err
+	}
+	err = a.ask(r.Context(), room, ids.Random("$"), event.EventRedaction, &event.RedactionEventContent{Redacts: id.EventID(rx.EventID)}, remove)
+	if errors.Is(err, bridgev2.ErrTargetMessageNotFound) {
+		err = remove(r.Context()) // the network has no such reaction: an older image showed one that it refused
+	}
 	if err != nil {
 		return err
 	}
-	if _, err = a.Store.RemoveReaction(r.Context(), rx.EventID); err != nil {
-		return err
-	}
-	a.queue(b, room.ID, id.EventID(ids.Random("$")), event.EventRedaction, &event.RedactionEventContent{Redacts: id.EventID(rx.EventID)})
 	writeJSON(w, http.StatusOK, map[string]any{"success": true, "chatID": room.ID, "messageID": target.ID, "reactionKey": key})
 	return nil
 }
 
-// queue hands an event from Me to the bridge, as a Matrix client would send it.
-func (a *API) queue(b *bridges.Bridge, roomID string, evtID id.EventID, evtType event.Type, content any) {
+// ask hands an event from Me to the network, as a Matrix client would send it, and saves what it did once the network
+// took it.
+func (a *API) ask(ctx context.Context, room *store.Room, evtID string, evtType event.Type, content any, save func(ctx context.Context) error) error {
+	if err := a.reachable(ctx, room); err != nil {
+		return err
+	}
 	raw, _ := json.Marshal(content)
-	evt := &event.Event{ID: evtID, RoomID: id.RoomID(roomID), Sender: localmatrix.Me, Type: evtType, Timestamp: time.Now().UnixMilli(),
+	evt := &event.Event{ID: id.EventID(evtID), RoomID: id.RoomID(room.ID), Sender: localmatrix.Me, Type: evtType, Timestamp: time.Now().UnixMilli(),
 		Content: event.Content{Parsed: content, VeryRaw: raw}}
 	if rc, ok := content.(*event.RedactionEventContent); ok {
 		evt.Redacts = rc.Redacts
 	}
-	a.Sender.Queue(b, evt, "")
+	return a.Sender.Ask(ctx, room, evt, func() {
+		if err := save(context.Background()); err != nil {
+			a.Log.Err(err).Str("chat_id", room.ID).Msg("Failed to save a reaction the network took")
+		}
+	})
 }
 
 func (a *API) markRead(w http.ResponseWriter, r *http.Request) error {
@@ -456,7 +468,7 @@ func (a *API) markRead(w http.ResponseWriter, r *http.Request) error {
 			evt := &event.Event{RoomID: id.RoomID(room.ID), Sender: localmatrix.Me, Type: event.EphemeralEventReceipt, Content: event.Content{Parsed: content}}
 			// bridgev2 routes receipts by where the event came from (a /sync ephemeral section).
 			evt.Mautrix.EventSource = event.SourceEphemeral
-			a.Sender.Queue(b, evt, "")
+			a.Sender.Queue(b, evt)
 		}
 	} else if err = a.Store.SetInbox(r.Context(), room.ID, "marked_unread", false, true); err != nil {
 		return err
@@ -478,7 +490,7 @@ func (a *API) writeChat(w http.ResponseWriter, r *http.Request, chatID string) e
 }
 
 // markUnread is local only: the network is not told (Beeper's mark-unread on WhatsApp archived
-// the chat as a side effect; HACHI does not want that).
+// the chat as a side effect; HACHI does not want that). Only iMessage's is (bridges.Actor): it has no such effect there.
 func (a *API) markUnread(w http.ResponseWriter, r *http.Request) error {
 	room, err := a.room(r.Context(), r.PathValue("chatID"))
 	if err != nil {
@@ -492,6 +504,13 @@ func (a *API) markUnread(w http.ResponseWriter, r *http.Request) error {
 	}
 	if err = a.Store.SetInbox(r.Context(), room.ID, "marked_unread", true, true); err != nil {
 		return err
+	}
+	if b, err := a.roomBridge(room); err == nil {
+		if n, ok := b.Connector.(bridges.Actor); ok {
+			if portal, err := b.BR.GetPortalByMXID(r.Context(), id.RoomID(room.ID)); err == nil && portal != nil {
+				n.MarkUnread(r.Context(), b.Login(room.Receiver), portal.ID)
+			}
+		}
 	}
 	return a.writeChat(w, r, room.ID)
 }

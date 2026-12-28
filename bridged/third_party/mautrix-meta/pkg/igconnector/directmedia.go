@@ -67,7 +67,7 @@ func (ic *IGConnector) Download(ctx context.Context, mediaID networkid.MediaID, 
 	}
 
 	switch mediaInfo.Type {
-	case metaid.DirectMediaTypeMetaV1, metaid.DirectMediaTypeMetaV2, metaid.DirectMediaTypeMetaXMA:
+	case metaid.DirectMediaTypeMetaV1, metaid.DirectMediaTypeMetaV2, metaid.DirectMediaTypeMetaXMA, metaid.DirectMediaTypeMetaPicture:
 		// ok
 	default:
 		return nil, fmt.Errorf("unknown media type: %v", mediaInfo.Type)
@@ -90,6 +90,10 @@ func (ic *IGConnector) Download(ctx context.Context, mediaID networkid.MediaID, 
 	var dmm json.RawMessage
 	if mediaInfo.Type == metaid.DirectMediaTypeMetaXMA {
 		dmm = msgMeta.XMADirectMediaMeta
+	} else if mediaInfo.Type == metaid.DirectMediaTypeMetaPicture { // Hachi patch
+		if mediaInfo.Picture < len(msgMeta.Pictures) {
+			dmm = msgMeta.Pictures[mediaInfo.Picture]
+		}
 	} else {
 		dmm = msgMeta.DirectMediaMeta
 	}
@@ -299,9 +303,13 @@ func (ic *IGConnector) refreshBlobMedia(
 			attachmentURLs["0"] = content.PreviewURL
 		case *slidetypes.MessageContentMusicSticker:
 			attachmentURLs["0"] = content.AudioTrack.Web30SPreviewDownloadURL
+			attachmentURLs[strconv.Itoa(mediadl.FirstPicture)] = content.PreviewURL
 		case *slidetypes.MessageContentXMA:
-			if att := cmp.Or(content.XMA.PreviewImage, content.XMA.XMAPreviewImage); att != nil {
+			if att := content.XMA.Picture(); att != nil {
 				attachmentURLs["0"] = att.URL
+			}
+			for i, link := range content.XMA.ExtraPictures() {
+				attachmentURLs[strconv.Itoa(mediadl.FirstPicture+i)] = link
 			}
 		default:
 			continue
@@ -321,53 +329,30 @@ func (ic *IGConnector) refreshBlobMedia(
 
 		for _, dbMsg := range dbMessages {
 			meta, ok := dbMsg.Metadata.(*metaid.MessageMetadata)
-			if !ok || meta.DirectMediaMeta == nil {
+			if !ok {
 				continue
 			}
-
-			var dmm mediadl.DirectMediaMeta
-			if err := json.Unmarshal(meta.DirectMediaMeta, &dmm); err != nil {
+			updated := renewMedia(meta, attachmentURLs)
+			if len(updated) == 0 {
 				continue
 			}
-			// Don't update old XMA attachments here
-			if dmm.IsXMA() {
-				continue
-			}
-
-			freshURL := attachmentURLs[dmm.AttachmentFBID]
-			if freshURL == "" {
-				freshURL = attachmentURLs[strconv.Itoa(dmm.PartIndex)]
-			}
-			if freshURL == "" {
-				continue
-			}
-
-			// Update the stored URL and expiry
-			dmm.URL = freshURL
-			dmm.ExpiresAt = jsontime.UM(mediadl.ParseExpiryFromURL(freshURL))
-
-			updatedMeta, err := json.Marshal(dmm)
-			if err != nil {
-				log.Warn().Err(err).Msg("Failed to marshal updated DirectMediaMeta")
-				continue
-			}
-
-			meta.DirectMediaMeta = updatedMeta
 			if err := ic.Bridge.DB.Message.Update(ctx, dbMsg); err != nil {
 				log.Warn().Err(err).Str("message_id", string(dbMsg.ID)).Msg("Failed to update message in database")
 				continue
 			}
 
-			updatedCount++
-			log.Debug().
-				Str("message_id", edge.Node.ID).
-				Str("attachment_fbid", dmm.AttachmentFBID).
-				Int("part_index", dmm.PartIndex).
-				Msg("Updated attachment URL in database")
+			updatedCount += len(updated)
+			for _, dmm := range updated {
+				log.Debug().
+					Str("message_id", edge.Node.ID).
+					Str("attachment_fbid", dmm.AttachmentFBID).
+					Int("part_index", dmm.PartIndex).
+					Msg("Updated attachment URL in database")
 
-			// Check if this is the attachment we're looking for
-			if edge.Node.ID == fbMsgID.ID && (dmm.AttachmentFBID == info.AttachmentFBID || dmm.PartIndex == info.PartIndex) {
-				resultURL = freshURL
+				// Check if this is the attachment we're looking for
+				if edge.Node.ID == fbMsgID.ID && (dmm.AttachmentFBID != "" && dmm.AttachmentFBID == info.AttachmentFBID || dmm.PartIndex == info.PartIndex) {
+					resultURL = dmm.URL
+				}
 			}
 		}
 	}
@@ -379,6 +364,31 @@ func (ic *IGConnector) refreshBlobMedia(
 	}
 
 	return "", fmt.Errorf("target attachment not found in re-fetched messages")
+}
+
+// renewMedia (Hachi patch: also the small pictures beside a part) puts the new addresses, by attachment or part index, into a
+// message's metadata.
+func renewMedia(meta *metaid.MessageMetadata, urls map[string]string) (updated []mediadl.DirectMediaMeta) {
+	stored := []*json.RawMessage{&meta.DirectMediaMeta}
+	for i := range meta.Pictures {
+		stored = append(stored, &meta.Pictures[i])
+	}
+	for _, raw := range stored {
+		var dmm mediadl.DirectMediaMeta
+		if *raw == nil || json.Unmarshal(*raw, &dmm) != nil || dmm.IsXMA() { // old XMA attachments are not updated here
+			continue
+		}
+		dmm.URL = cmp.Or(urls[dmm.AttachmentFBID], urls[strconv.Itoa(dmm.PartIndex)])
+		if dmm.URL == "" {
+			continue
+		}
+		dmm.ExpiresAt = jsontime.UM(mediadl.ParseExpiryFromURL(dmm.URL))
+		if renewed, err := json.Marshal(dmm); err == nil {
+			*raw = renewed
+			updated = append(updated, dmm)
+		}
+	}
+	return updated
 }
 
 // refreshXMAMedia fetches fresh URLs using Instagram API for XMA attachments

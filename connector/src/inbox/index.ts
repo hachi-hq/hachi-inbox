@@ -9,7 +9,7 @@
 //   - The owner's actions (dispatcher.ts): `begin` holds a chat's reads while an action on it runs,
 //     then reads it with the request's opId; `caused` covers what is not one chat's (a new email's
 //     thread, a removed account's chats).
-import { makeError, type ActionResult, type ConnectorActionName, type EventFrame, type SyncChange, type SyncFrame, type SyncPullParams } from "@j-inbox/protocol";
+import { isMailID, makeError, type ActionResult, type ConnectorActionName, type EventFrame, type SyncChange, type SyncFrame, type SyncPullParams } from "@j-inbox/protocol";
 import type { RequestContext } from "../actions.ts";
 import { InboxDB } from "./db.ts";
 import { FirstBuild, type FirstBuildOptions } from "./build.ts";
@@ -54,8 +54,8 @@ export type InboxOptions = {
   coalesceMs?: number;
   buildCoalesceMs?: number;
   sweepMs?: number;
-  /** How long after opening the kept chats are read once for people's pictures (PICTURES_MARK; tests make it 0). */
-  picturesAfterMs?: number;
+  /** How long after opening the kept chats are read once more (CONTENT_MARK; tests make it 0). */
+  rereadAfterMs?: number;
   log?: (msg: string) => void;
 };
 
@@ -78,7 +78,7 @@ export type Inbox = SyncHooks & {
   stop(): void;
 };
 
-/** Open inbox.db and put the parts together. Throws when inbox.db cannot be opened (the service then goes without sync). */
+/** Open inbox.db (in memory when its file cannot be: InboxDB.open) and put the parts together. */
 export function openInbox(o: InboxOptions): Inbox {
   const blocked = new Set<string>();
   let pusher: SyncPusher | null = null;
@@ -153,8 +153,8 @@ export function openInbox(o: InboxOptions): Inbox {
     build.rewalkAccount(email);
     rereadKept(email, mark);
   };
-  const pictures = setTimeout(() => {
-    guard("the reread for people's pictures", () => readForPictures({ db, ingest }, o.log), 0);
+  const reread = setTimeout(() => {
+    guard("the reread of the kept chats", () => readForContent({ db, ingest }, o.log), 0);
     guard("the reread for Gmail labels", () => readForMailLabels({ db, ingest }, o.log), 0);
     guard("the reread for Gmail's Primary tab", () => readForGmailPrimary({ db, ingest }, o.log), 0);
     // A re-read a restart cut short goes on.
@@ -165,7 +165,7 @@ export function openInbox(o: InboxOptions): Inbox {
       },
       undefined,
     );
-  }, o.picturesAfterMs ?? PICTURES_AFTER_MS);
+  }, o.rereadAfterMs ?? REREAD_AFTER_MS);
   return {
     db,
     ingest,
@@ -199,7 +199,7 @@ export function openInbox(o: InboxOptions): Inbox {
     },
     stop() {
       clearInterval(sweeper);
-      clearTimeout(pictures);
+      clearTimeout(reread);
       build.stop();
       ingest.stop();
       pusher?.stop();
@@ -249,30 +249,36 @@ export function allowKept(db: InboxDB, allow: (url: string) => void, log?: (msg:
 }
 
 /**
- * People's pictures on kept messages (task #23, 2026-11-11): messages kept before the connector put the sender's picture on
- * them (senderAvatarURL, memberAvatarURLs) have none until their chat next changes, so a quiet group showed initials. Once per
- * inbox.db, every kept chat but Gmail's is read again in the background (behind everything else, ingest's own pace), a while
- * after the connector starts (Beeper may still be coming up). A new inbox.db is built with them, so it is marked at once.
+ * What kept chats and messages say, as this connector maps them: a message kept by one before has what that one put on it
+ * until its chat next changes. Once per inbox.db and value of the mark, every kept chat of a chat app is read again in the
+ * background (behind everything else, ingest's own pace), a while after the connector starts (the chat service may still be
+ * coming up); only what differs goes to the pages. Give the mark a new value when the mapping changes for old messages. It
+ * is set when the reads are over: a restart in between begins them again. A new inbox.db is marked at once.
  */
-export const PICTURES_MARK = "pictures.v1";
+export const CONTENT_MARK = "content.v2";
 /** inbox.db meta: a Gmail account's kept threads are being read again (Inbox.gmailHistoryLost), `recheck:gmail:<address>`. */
 export const RECHECK_PREFIX = "recheck:gmail:";
-export const PICTURES_AFTER_MS = 60_000;
+export const REREAD_AFTER_MS = 60_000;
 
-export function readForPictures(inbox: Pick<Inbox, "db" | "ingest">, log?: (msg: string) => void): number {
+export function readForContent(inbox: Pick<Inbox, "db" | "ingest">, log?: (msg: string) => void): number {
   const { db, ingest } = inbox;
-  if (!db.isOpen || db.meta(PICTURES_MARK) === "1") return 0;
-  const ids = db.created ? [] : db.chatIDsWhere((c) => !c.accountID.startsWith("gmail:"));
-  for (const id of ids) void ingest.refresh(id, { background: true });
-  db.setMeta(PICTURES_MARK, "1");
-  if (ids.length) log?.(`inbox: reading ${ids.length} kept chats again for people's pictures`);
+  if (!db.isOpen || db.meta(CONTENT_MARK) === "1") return 0;
+  const ids = db.created ? [] : db.chatIDsWhere((c) => !isMailID(c.id));
+  const done = () => {
+    if (db.isOpen && !ingest.isStopped) db.setMeta(CONTENT_MARK, "1");
+  };
+  if (!ids.length) return done(), 0;
+  void Promise.all(ids.map((id) => ingest.refresh(id, { background: true })))
+    .then(done)
+    .catch(() => log?.("inbox: the reread of the kept chats could not be marked done; it is done again at the next start"));
+  log?.(`inbox: reading ${ids.length} kept chats again`);
   return ids.length;
 }
 
 /**
  * Task #356 (Gmail parity): kept Gmail threads read before the connector said their Gmail category and labels (mailCategory,
  * mailLabels) have none until they next change, so the page cannot tell their folder or whether they are in the Inbox. Once
- * per inbox.db, those threads are read again in the background, as readForPictures does. A new inbox.db is built with them.
+ * per inbox.db, those threads are read again in the background, as readForContent does. A new inbox.db is built with them.
  * Task #356 (2026-12-06: Gmail > Inbox had nothing newer than Nov 25 minutes after the dev inboxes moved to this
  * connector, while this went on): the newest first (InboxDB.chatIDsWhere), so the mail on top of every list has its place
  * first; until then the page places a thread by what it said before (web lib/sync/queries.ts inMailList). And it is done

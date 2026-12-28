@@ -264,11 +264,6 @@ export function surfaceForPath(pathname: string): Surface {
   return "public";
 }
 
-/** The session kind a surface reads. Never read the other kind's cookie on a surface. */
-export function sessionKindForSurface(surface: Surface): SessionKind | null {
-  return surface === "web" ? "human" : surface === "agent" ? "agent" : null;
-}
-
 /**
  * Run on every request of a session surface, after the session was checked. web: only a signed-in
  * person, in their own room (an agent must never approve its own request, send without approval,

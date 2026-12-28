@@ -3,12 +3,14 @@
 package linkedin
 
 import (
+	"context"
 	"slices"
 	"time"
 
 	"go.mau.fi/mautrix-linkedin/pkg/connector"
 	"go.mau.fi/mautrix-linkedin/pkg/linkedingo"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/networkid"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 )
@@ -31,9 +33,28 @@ func Network() bridges.Network {
 		// The conversations come at the login, each chat's messages through the backfill queue after that.
 		FirstSyncQuiet: 45 * time.Second,
 		FirstSyncMax:   10 * time.Minute,
+		MetaProxy:      true,
 		// A reconnect as another account adds it and leaves the old one as it was (task #570).
 		KeepOverridden: true,
+		HistoryUnread:  historyUnread,
 	}
+}
+
+// historyUnread is the chat's unread count as LinkedIn said it at the last sync.
+func historyUnread(_ context.Context, conn bridgev2.NetworkConnector, portal networkid.PortalKey) (int, bool, bool) {
+	c, ok := conn.(*Connector)
+	if !ok || c.Bridge == nil {
+		return 0, false, false
+	}
+	login := c.Bridge.GetCachedUserLoginByID(portal.Receiver)
+	if login == nil {
+		return 0, false, false
+	}
+	client, ok := login.Client.(*connector.LinkedInClient)
+	if !ok {
+		return 0, false, false
+	}
+	return client.UnreadHistory(portal.ID)
 }
 
 // Connector is mautrix-linkedin's connector with its login flows in FlowOrder. Every other method

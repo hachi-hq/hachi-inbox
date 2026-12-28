@@ -19,6 +19,7 @@ package linkedinfmt
 import (
 	"fmt"
 	"strings"
+	"unicode/utf16"
 )
 
 func (m Mention) Format(message string) string {
@@ -59,12 +60,12 @@ func (s Style) Format(message string) string {
 	}
 }
 
-func (lrt *LinkedRangeTree) Format(message []rune, ctx formatContext) string {
+func (lrt *LinkedRangeTree) Format(message []uint16, ctx formatContext) string {
 	if lrt == nil || lrt.Node == nil {
-		return ctx.TextToHTML(string(message))
+		return ctx.TextToHTML(string(utf16.Decode(message)))
 	}
 	head := message[:lrt.Node.Start]
-	headStr := ctx.TextToHTML(string(head))
+	headStr := ctx.TextToHTML(string(utf16.Decode(head)))
 	inner := message[lrt.Node.Start:lrt.Node.End()]
 	tail := message[lrt.Node.End():]
 	ourCtx := ctx

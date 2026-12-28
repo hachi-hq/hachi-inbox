@@ -10,6 +10,8 @@ import (
 	"time"
 
 	"github.com/rs/zerolog"
+	"go.mau.fi/mautrix-meta/pkg/metaid"
+	"maunium.net/go/mautrix/bridgev2/database"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
@@ -17,6 +19,14 @@ import (
 )
 
 const token = "test-token-0123456789"
+
+func TestChatKind(t *testing.T) {
+	for channel, want := range map[bool]string{true: "channel", false: ""} {
+		if kind, _ := instagram.Network().ChatKind(&database.Portal{Metadata: &metaid.PortalMetadata{IsChannel: channel}}); kind != want {
+			t.Errorf("channel %v is %q", channel, kind)
+		}
+	}
+}
 
 func call(t *testing.T, method, url, body string, out any) int {
 	t.Helper()
@@ -52,7 +62,7 @@ func TestInstagramStartsAndOffersFlows(t *testing.T) {
 		t.Fatal(err)
 	}
 	ig := c.(*instagram.Connector)
-	if ig.Config.Proxy != "" || ig.Config.GetProxyFrom != "" || ig.Config.ThreadBackfill.BatchCount != 5 || ig.Config.DisplaynameTemplate == "" {
+	if ig.Config.Proxy != "" || ig.Config.GetProxyFrom != "" || ig.Config.ThreadBackfill.BatchCount != 5 || ig.Config.DisplaynameTemplate == "" || !ig.Config.DisableViewOnce {
 		t.Fatalf("settings not applied: %+v", ig.Config)
 	}
 	t.Setenv(bridges.MetaProxyEnv, "http://u:p@proxy.example:8080")

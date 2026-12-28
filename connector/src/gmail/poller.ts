@@ -279,6 +279,8 @@ export class GmailPoller {
     const senders = new Map<string, "others" | "self" | "unknown">();
     const deleted = new Map<string, Set<string>>();
     const touched = new Set<string>();
+    // Drafts by message id, per thread: added and not deleted since (`kept`), and the threads a draft went from.
+    const drafts = { kept: new Map<string, Set<string>>(), wentFrom: new Set<string>() };
     let pageToken: string | undefined;
     let latest = start;
     // The last history record read: as far as this poll really got.
@@ -302,7 +304,14 @@ export class GmailPoller {
             const m = x?.message;
             if (typeof m?.id !== "string" || typeof m?.threadId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(m.id) || !/^[A-Za-z0-9]{1,64}$/.test(m.threadId)) continue;
             // Drafts are the owner's unsent text: never announced.
-            if (Array.isArray(m.labelIds) && m.labelIds.includes("DRAFT")) continue;
+            if (Array.isArray(m.labelIds) && m.labelIds.includes("DRAFT")) {
+              if (into === added) drafts.kept.set(m.threadId, (drafts.kept.get(m.threadId) ?? new Set<string>()).add(m.id));
+              if (into === deleted) {
+                drafts.kept.get(m.threadId)?.delete(m.id);
+                drafts.wentFrom.add(m.threadId);
+              }
+              continue;
+            }
             touched.add(m.threadId);
             if (into) {
               const set = into.get(m.threadId) ?? new Set<string>();
@@ -325,6 +334,9 @@ export class GmailPoller {
       pageToken = typeof body.nextPageToken === "string" && body.nextPageToken ? body.nextPageToken : undefined;
       if (!pageToken) break;
     }
+    // A draft sent or discarded: its thread is read again, for a new email's draft was all of it (Gmail gives the sent one a
+    // thread of its own) and its row stayed in All mail, opening nothing. Not for a save, which puts a new draft in its place.
+    for (const threadId of drafts.wentFrom) if (!drafts.kept.get(threadId)?.size) touched.add(threadId);
     // More history than a poll reads (bug hunt, 2026-11-16): the position used to jump to the mailbox's current id all the
     // same, so with more than MAX_HISTORY_PAGES pages between two polls (about 5,000 records: a long sleep, a big import)
     // the rest was never announced. Only as far as was read; the next poll reads on from there. Records always carry

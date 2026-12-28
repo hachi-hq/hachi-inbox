@@ -3,7 +3,6 @@ package twittermeow
 import (
 	"strconv"
 	"strings"
-	"unicode/utf8"
 
 	"go.mau.fi/util/ptr"
 	"go.mau.fi/util/variationselector"
@@ -36,7 +35,6 @@ func convertXChatMessageToTwitterMessage(evt *payload.MessageEvent, contents *pa
 		if len(fwd.Entities) > 0 {
 			msgData.ForwardedEntities = convertXChatEntities(fwd.Entities)
 		}
-		msgData.Text, msgData.Entities = ComposeForwardedText(msgData.ForwardedText, msgData.ForwardedEntities, msgData.Text, msgData.Entities)
 	}
 
 	// Convert attachments
@@ -52,15 +50,20 @@ func convertXChatMessageToTwitterMessage(evt *payload.MessageEvent, contents *pa
 			} else if attachment.Tweet != nil {
 				linkURL = attachment.Tweet.ExpandedURL
 			}
-			if linkURL != "" && !strings.Contains(msgData.Text, linkURL) {
-				if msgData.Text != "" {
-					msgData.Text += "\n"
+			words := &msgData.Text
+			if msgData.Text == "" && msgData.ForwardedText != "" {
+				words = &msgData.ForwardedText // Hachi (task #602): the sender added nothing
+			}
+			if linkURL != "" && !strings.Contains(msgData.ForwardedText+"\n"+msgData.Text, linkURL) {
+				if *words != "" {
+					*words += "\n"
 				}
-				msgData.Text += linkURL
+				*words += linkURL
 			}
 		}
 		msgData.OriginalAttachments = contents.Attachments
 	}
+	addKindAndButtons(&msgData, contents) // Hachi (task #602)
 
 	// Convert reply data
 	if contents.ReplyingToPreview != nil {
@@ -77,12 +80,6 @@ func convertXChatMessageToTwitterMessage(evt *payload.MessageEvent, contents *pa
 		ConversationKeyVersion: keyVersion,
 		MessageData:            msgData,
 	}
-}
-
-// ConvertXChatMessageContentsToMessage converts an XChat MessageEvent with decrypted contents to a types.Message.
-// keyVersion is the conversation key version attached to the message, if any.
-func ConvertXChatMessageContentsToMessage(evt *payload.MessageEvent, contents *payload.MessageContents, keyVersion string) *types.Message {
-	return convertXChatMessageToTwitterMessage(evt, contents, keyVersion)
 }
 
 // convertXChatMessageEdit converts an XChat MessageEdit to types.MessageEdit.
@@ -179,11 +176,13 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 		}
 		if att.Payment != nil {
 			// Payment receipts have no media; they don't count toward the attachment key index.
-			result = append(result, &types.Attachment{})
 			continue
 		}
 		index := position
 		position++
+		if att.Money != nil || att.BotMessage != nil {
+			continue // Hachi (task #602): addKindAndButtons
+		}
 
 		converted := &types.Attachment{}
 		if att.Media != nil {
@@ -256,6 +255,9 @@ func convertXChatAttachments(evt *payload.MessageEvent, attachments []*payload.M
 			}
 		}
 
+		if att.Jetfuel != nil && ptr.Val(att.Jetfuel.Url) != "" {
+			att.UnifiedCard = &payload.UnifiedCardAttachment{Url: att.Jetfuel.Url} // Hachi (task #602): only its address is known
+		}
 		if att.UnifiedCard != nil {
 			converted.Card = &types.AttachmentCard{
 				BindingValues: types.AttachmentCardBinding{
@@ -300,6 +302,8 @@ func convertXChatReplyPreview(preview *payload.ReplyingToPreview) types.ReplyDat
 		ID:       replyID,
 		SenderID: senderID,
 		Text:     ptr.Val(preview.MessageText),
+		// Hachi (task #602)
+		SenderName: ptr.Val(preview.SenderDisplayName),
 	}
 }
 
@@ -490,67 +494,4 @@ func ConvertXChatUserToUser(xu *response.XChatUser) *types.User {
 	}
 
 	return user
-}
-
-func HasForwardedText(fwd *payload.ForwardedMessage) bool {
-	return fwd != nil && ptr.Val(fwd.MessageText) != ""
-}
-
-// ComposeForwardedText puts the forwarded text first and the sender's own comment after it, like X does.
-func ComposeForwardedText(fwdText string, fwdEntities *types.Entities, text string, entities *types.Entities) (string, *types.Entities) {
-	if fwdText == "" {
-		return text, entities
-	} else if text == "" {
-		return fwdText, fwdEntities
-	}
-	prefix := fwdText + "\n\n"
-	offset := utf8.RuneCountInString(prefix)
-	combined := &types.Entities{}
-	for _, src := range []*types.Entities{fwdEntities, entities} {
-		if src == nil {
-			continue
-		}
-		shift := 0
-		if src == entities {
-			shift = offset
-		}
-		for _, url := range src.URLs {
-			url.Indices = shiftIndices(url.Indices, shift)
-			combined.URLs = append(combined.URLs, url)
-		}
-		for _, mention := range src.UserMentions {
-			mention.Indices = shiftIndices(mention.Indices, shift)
-			combined.UserMentions = append(combined.UserMentions, mention)
-		}
-		combined.Hashtags = append(combined.Hashtags, shiftIndexedEntities(src.Hashtags, shift)...)
-		combined.Symbols = append(combined.Symbols, shiftIndexedEntities(src.Symbols, shift)...)
-		combined.Media = append(combined.Media, src.Media...)
-	}
-	return prefix + text, combined
-}
-
-func shiftIndices(indices []int, shift int) []int {
-	shifted := make([]int, len(indices))
-	for i, idx := range indices {
-		shifted[i] = idx + shift
-	}
-	return shifted
-}
-
-func shiftIndexedEntities(entities []any, shift int) []any {
-	shifted := make([]any, 0, len(entities))
-	for _, entity := range entities {
-		if m, ok := entity.(map[string]any); ok {
-			if indices, ok := m["indices"].([]int); ok {
-				copied := make(map[string]any, len(m))
-				for k, v := range m {
-					copied[k] = v
-				}
-				copied["indices"] = shiftIndices(indices, shift)
-				entity = copied
-			}
-		}
-		shifted = append(shifted, entity)
-	}
-	return shifted
 }

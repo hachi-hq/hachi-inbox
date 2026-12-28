@@ -125,10 +125,6 @@ export function decodeMergeCursor(raw: string, scope: string, store?: MergeCurso
   }
 }
 
-export function isMergeCursor(raw: unknown): boolean {
-  return typeof raw === "string" && raw.startsWith(PREFIX);
-}
-
 type Lane<T> = { src: MergeSource<T>; page: SourcePage<T> | null; error: ErrorBody | null; eff: number[]; skip: number; idx: number };
 
 /** Order: newer first, then lower rank, then key hash. Negative when a comes first. */

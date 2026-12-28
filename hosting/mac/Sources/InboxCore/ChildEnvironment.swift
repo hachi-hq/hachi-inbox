@@ -48,7 +48,8 @@ public enum ChildEnvironment {
       // ("chat-login-mac-window.v1") while the file is there.
       "HACHI_SIGNIN_WINDOW": programs.deletingLastPathComponent().appendingPathComponent(signinWindow).path,
       "HACHI_CLOUD_URL": settings.cloudURL.absoluteString,
-      "PATH": path,
+      // The app's own programs first: hachi-bridged looks for lottie2webp (animated stickers) on its PATH.
+      "PATH": programs.path + ":" + path,
     ]) { _, new in new }
     return env
   }

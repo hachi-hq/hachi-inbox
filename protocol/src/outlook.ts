@@ -2,7 +2,7 @@
 // Graph IDs are opaque, case-sensitive and sometimes longer than the wire allows. The connector
 // keeps the mapping to the original IDs and uses mailbox-scoped SHA-256 prefixes on the wire.
 import { hashToken } from "./pairing.ts";
-import { GMAIL_NETWORK, isGmailID, parseGmailChatID, gmailAccountID } from "./gmail.ts";
+import { isGmailID, parseGmailChatID, gmailAccountID } from "./gmail.ts";
 import { MAX_OUTLOOK_ACCOUNTS } from "./limits.ts";
 import { integer, object, optional, string, type Infer } from "./schema.ts";
 
@@ -10,7 +10,6 @@ import { integer, object, optional, string, type Infer } from "./schema.ts";
 export const OUTLOOK_SETUP_CAPABILITY = "outlook-setup.v1";
 /** Page-only: both the Worker and the connector accept outlookDraftKey. */
 export const OUTLOOK_SAVE_CAPABILITY = "outlook-save.v1";
-export const OUTLOOK_NETWORK = "Outlook";
 export const MICROSOFT_PATHS = {
   start: "/auth/microsoft/start", callback: "/auth/microsoft/callback", finish: "/auth/microsoft/finish",
   token: "/microsoft/token", authorizeSend: "/microsoft/authorize-send",
@@ -19,7 +18,7 @@ export const MICROSOFT_GRAPH_SCOPES = ["User.Read", "Mail.ReadWrite", "Mail.Send
 export const MICROSOFT_SCOPE = ["openid", "profile", "offline_access", ...MICROSOFT_GRAPH_SCOPES].join(" ");
 export const OUTLOOK_CONNECT_ERRORS = [
   "offline", "update", "refused", "denied", "scope", "state", "microsoft", "rate_limited", "unavailable", "temporary",
-  "unconfirmed", "plan", "admin", "policy", "mailbox", "wrong_account", "limit",
+  "unconfirmed", "admin", "policy", "mailbox", "wrong_account", "limit",
   // Task:#542: the mailbox is connected in another of the person's spaces already (one space each).
   "other_space",
 ] as const;
@@ -51,7 +50,6 @@ export function parseOutlookAccountID(id: unknown): string | null {
 /** Even malformed IDs in this namespace never go to a chat service. */
 export const isOutlookID = (id: unknown): boolean => typeof id === "string" && /^outlook:/i.test(id);
 export const isMailID = (id: unknown): boolean => isGmailID(id) || isOutlookID(id);
-export const isMailNetwork = (network: unknown): boolean => network === GMAIL_NETWORK || network === OUTLOOK_NETWORK;
 
 export function outlookChatID(accountID: string, thread: string): string {
   if (!parseOutlookAccountID(accountID) || !/^[0-9a-f]{32}$/.test(thread)) throw new Error("Invalid Outlook conversation");

@@ -104,11 +104,11 @@ async function provision(ctx: Ctx): Promise<HostResult> {
   } catch (e) {
     return { ok: false, error: "INTERNAL", message: (e as Error).message };
   }
-  const engine = hostedEngine(ctx.deps.env); // not bridged: refused before anything is written
+  hostedEngine(ctx.deps.env); // not bridged: refused before anything is written
   mkdirSync(ctx.paths.configDir, { recursive: true, mode: 0o700 });
   await ctx.secrets.set("device-token", input.value.deviceToken);
   const config = loadConfig(ctx.paths);
-  saveConfig(ctx.paths, { ...config, cloudURL, deviceID: input.value.deviceID, beeperURL: bridgedURL(ctx.deps.env), engine, deviceName: HOSTED_DEVICE_NAME });
+  saveConfig(ctx.paths, { ...config, cloudURL, deviceID: input.value.deviceID, beeperURL: bridgedURL(ctx.deps.env), deviceName: HOSTED_DEVICE_NAME });
   ctx.audit.lifecycle("paired");
   // Legacy (protocol hostResult): `beeper: "ready"` as connectors before 2026-11-14 said it, so that a Worker
   // from before then (a rollback) goes on to building. The Fleet of today ignores it. Remove after every
@@ -134,12 +134,15 @@ type EnginePlan = { engine: ChildSpec; dataDir: string; connectorEnv: Record<str
 
 /** Where hachi-bridged takes the proxy Messenger, Instagram, LinkedIn and X go out through (bridged/internal/bridges/proxy.go, tasks #160, #167). */
 export const META_PROXY_ENV = "HACHI_META_PROXY";
+/** The address hachi-bridged moves to by itself when that one dies (task #590, bridged/internal/egress). */
+export const META_PROXY_BACKUP_ENV = "HACHI_META_PROXY_BACKUP";
 
 /**
  * Task #161: the tenant's proxy, as hostd wrote it (CONTAINER.proxyFile, memory only): null when it has none.
- * One that is not a proxy URL is refused (an error naming the file, never its content).
+ * One that is not a proxy URL is refused (an error naming the file, never its content). The backup (task #590,
+ * CONTAINER.proxyBackupFile) is read the same way, and an empty file means there is none.
  */
-export function readProxy(file: string): string | null {
+export function readProxy(file: string, emptyIsNone = false): string | null {
   if (!file) return null;
   let raw: string;
   try {
@@ -149,6 +152,7 @@ export function readProxy(file: string): string | null {
     throw new Error(`the proxy at ${file} cannot be read`);
   }
   const url = raw.trim();
+  if (!url && emptyIsNone) return null;
   if (!parse(proxyURL, url).ok) throw new Error(`the proxy at ${file} is not an http, https or socks5 URL with a port`);
   return url;
 }
@@ -159,7 +163,7 @@ export function readProxy(file: string): string | null {
  * environment only: never argv, a file or a log. Its restarts keep it; a new container start makes another.
  * A setting that is not right (HACHI_ENGINE=server among them) throws.
  */
-export function enginePlan(env: Record<string, string | undefined>, newToken: () => string = () => randomBytes(32).toString("base64url"), proxy: string | null = null): EnginePlan {
+export function enginePlan(env: Record<string, string | undefined>, newToken: () => string = () => randomBytes(32).toString("base64url"), proxy: string | null = null, proxyBackup: string | null = null): EnginePlan {
   hostedEngine(env);
   const bin = env.HACHI_BRIDGED_BIN || BRIDGED_BIN;
   if (!bin.startsWith("/")) throw new Error("HACHI_BRIDGED_BIN must be an absolute path.");
@@ -172,13 +176,14 @@ export function enginePlan(env: Record<string, string | undefined>, newToken: ()
   const withToken: Record<string, string | undefined> = { ...env, [BRIDGED_TOKEN_ENV]: token };
   // The proxy (with its password) is the host's word only: one in the image's own environment is not used.
   delete withToken[META_PROXY_ENV];
-  const engineEnv = proxy ? { ...withToken, [META_PROXY_ENV]: proxy } : withToken;
+  delete withToken[META_PROXY_BACKUP_ENV];
+  const proxies = { ...(proxy && { [META_PROXY_ENV]: proxy }), ...(proxy && proxyBackup && { [META_PROXY_BACKUP_ENV]: proxyBackup }) };
   return {
-    engine: { name: "bridged", cmd: [bin, "--listen", `127.0.0.1:${port}`, "--data", dataDir, "--networks", networks], env: engineEnv },
+    engine: { name: "bridged", cmd: [bin, "--listen", `127.0.0.1:${port}`, "--data", dataDir, "--networks", networks], env: { ...withToken, ...proxies } },
     dataDir,
     connectorEnv: withToken,
     token,
-    secrets: proxy ? [token, proxy] : [token],
+    secrets: [token, ...Object.values(proxies)],
   };
 }
 
@@ -234,8 +239,15 @@ async function supervise(ctx: Ctx, log: (line: string) => void): Promise<number>
   let plan: EnginePlan;
   try {
     const proxy = readProxy(paths.proxyFile);
-    plan = enginePlan(deps.env, undefined, proxy);
+    let backup: string | null = null;
+    try {
+      backup = readProxy(paths.proxyBackupFile, true);
+    } catch (e) {
+      log(`j-inbox hosted: going without a backup proxy: ${(e as Error).message}`); // it must not be what stops an inbox
+    }
+    plan = enginePlan(deps.env, undefined, proxy, backup);
     if (proxy) log(`j-inbox hosted: Messenger, Instagram, LinkedIn and X go out through ${proxyHost(proxy)}`);
+    if (proxy && backup) log("j-inbox hosted: they have a backup proxy");
   } catch (e) {
     log(`j-inbox hosted: ${(e as Error).message}`);
     return 1;
@@ -256,7 +268,7 @@ async function supervise(ctx: Ctx, log: (line: string) => void): Promise<number>
   const execve = runOverrides.execve !== undefined ? runOverrides.execve : runOverrides.spawn ? null : realExecve;
   if (execve && deps.env.HACHI_SUPERVISOR !== "bun") {
     // hachi-supervise gives every child its own environment: the proxy goes to both, and out of every line.
-    const spec = { children: [{ name: plan.engine.name, cmd: plan.engine.cmd }, { name: connector.name, cmd: connector.cmd, waitsOn: connector.waitsOn }], redactEnv: [BRIDGED_TOKEN_ENV, META_PROXY_ENV] };
+    const spec = { children: [{ name: plan.engine.name, cmd: plan.engine.cmd }, { name: connector.name, cmd: connector.cmd, waitsOn: connector.waitsOn }], redactEnv: [BRIDGED_TOKEN_ENV, META_PROXY_ENV, ...(plan.engine.env?.[META_PROXY_BACKUP_ENV] ? [META_PROXY_BACKUP_ENV] : [])] };
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(plan.engine.env ?? plan.connectorEnv)) if (v !== undefined && k !== SUPERVISE_SPEC_ENV) env[k] = v;
     env[SUPERVISE_SPEC_ENV] = JSON.stringify(spec);

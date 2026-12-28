@@ -5,7 +5,8 @@ same three programs as the Docker image (`hosting/image/Dockerfile`), built for 
 
 - `j-inbox`: the connector (`bun build --compile`). The app runs `j-inbox hosted run`, the image's entrypoint.
 - `hachi-supervise`: `hosted run` hands over to it (same pid); it keeps the two below running.
-- `hachi-bridged`: the chat bridges (mautrix, AGPL-3.0).
+- `hachi-bridged`: the chat bridges (mautrix, AGPL-3.0). It runs `lottie2webp`, next to it, to draw animated stickers
+  (`bridged/cmd/lottie2webp/build.sh`); HEIC photos for Instagram go through macOS's own `sips`.
 
 The app gives `hosted run` the container's environment (its `ENV` lines), with folders on the Mac in place of `/data`:
 
@@ -60,6 +61,28 @@ The app's log is `~/Library/Logs/Hachi Inbox/inbox.log` (everything the programs
   Mac's own network: no iPhone, and no request through one. The X Chat
   passcode is asked next, in the page, as before. The iPhone stays the other way ("Sign in on your iPhone instead").
   Needs a build with this change (0.3.5 or later); an older app gets the iPhone's way, as before.
+- **iMessage** (task #586, `bridged/internal/networks/imessage`): **Connect iMessage** in the window (once linked) or the
+  menu. No Apple Account sign-in: hachi-bridged reads the database Messages keeps on this Mac and asks Messages to send.
+  The button writes `<data>/bridged/imessage-on`, opens System Settings and waits (`InboxCore/Messages.swift`); once
+  macOS lets the app read `~/Library/Messages/chat.db`, the account connects by itself. Removing the account in Hachi
+  removes the file. What macOS asks:
+  - **Reading Messages**, by hand: there is no API to ask for it or to read its state, so the app tries to open the file
+    and its folder. Up to macOS 27.2 the button opens Full Disk Access and the app is in its list. macOS 27.3 dropped that
+    link and the list entry: the button opens Files & Folders, and the window says to add the app with + and to give it
+    the Messages folder only. The names in Contacts come with Full Disk Access;
+    with the folder alone macOS asks once for Contacts, and the app hands the names to hachi-bridged
+    (`InboxCore/Names.swift`): macOS 27.3 keeps the Contacts files closed even then.
+  - **Automation > Messages**, one Allow: asked right after, while the owner is at the Mac, not at the first message,
+    which may come from their phone.
+  - **Working Messages' window**, for what AppleScript has no command for: answering one message, reactions, editing,
+    unsending, a new chat, marking read or unread, a link's preview, and a file that is only in iCloud. Up to macOS 27.2
+    that is Accessibility; since 27.3 it is System & App Protection Override (the same link), for Messages alone, set to Always. The owner
+    may say Not Now: messages still come and go. `hachi-messages` does it (`messages/`, on Beeper's platform-imessage,
+    MIT), started by hachi-bridged when it is first needed (`bridged/internal/networks/imessage/helper.go`).
+  Every start asks macOS again what is allowed and shows only the step that is missing; the macOS version decides only
+  which words are shown. macOS may quit the app when Full Disk Access is turned on: the app opens itself again.
+  `hachi-messages` needs Swift 6.1 or newer and `git-lfs` (`brew install git-lfs`) to build. On a Mac
+  without them, run `messages/build.sh <folder>` on another Mac, copy the folder, and set `HACHI_MESSAGES_BUILT=<folder>` for `build.sh`.
 - **Start at login** (`SMAppService.mainApp`): on by default. The first launch from Applications (or any folder that
   is not the DMG or Gatekeeper's temporary copy) turns it on and remembers that it did (`StartAtLoginDefaultApplied`
   in the app's defaults), so an owner who turns it off keeps it off. macOS shows its usual "login item added"
@@ -143,7 +166,9 @@ Everything is signed with the hardened runtime, nested code first, the app last:
 - `hachi-bridged`, `hachi-supervise`: no entitlements.
 - `Contents/Helpers/Hachi Sign-in.app` (the sign-in window): no entitlements (WebKit's own processes do the web view's work).
 - Sparkle.framework's XPC services, Autoupdate, Updater.app, then the framework (Sparkle's documented order).
-- The app: no entitlements with a Developer ID. **Ad-hoc only**, the app gets
+- The app: `com.apple.security.automation.apple-events` (`Resources/app.entitlements`), for iMessage. macOS looks for it, and for
+  Info.plist's `NSAppleEventsUsageDescription`, on the app that started hachi-bridged; without either it refuses with no question.
+  `build.sh` checks both. **Ad-hoc only**, the app also gets
   `com.apple.security.cs.disable-library-validation` (`Resources/adhoc-app.entitlements`): ad-hoc code has no Team ID,
   so library validation refuses the ad-hoc Sparkle.framework otherwise ("different Team IDs").
 
@@ -215,7 +240,7 @@ media all work. Hachi's apps do not record voice notes today, so the main case i
 to WhatsApp, which then fails with an error for that message.
 
 The choice: **degrade gracefully, and use the owner's own ffmpeg when there is one**. The app does not bundle
-ffmpeg; it puts Homebrew's folders first on the programs' `PATH` (`/opt/homebrew/bin`, `/usr/local/bin`), so
+ffmpeg; it puts Homebrew's folders, after the app's own, first on the programs' `PATH` (`/opt/homebrew/bin`, `/usr/local/bin`), so
 `brew install ffmpeg` turns the conversions on (picked up at the next start of the inbox). Why not bundle an LGPL
 build: an LGPL ffmpeg cannot include x264 (GPL), so its H.264 would come from VideoToolbox; it would have to be built
 from source with libopus for every release (no trusted prebuilt LGPL arm64 build), adds about 20-30 MB and a licence

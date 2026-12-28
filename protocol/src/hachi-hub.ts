@@ -149,7 +149,6 @@ export function daemonKeyAgent(key: unknown): string | null {
 /** The key route's body and answers (HACHI_DAEMON_PATHS.key). */
 export const hachiDaemonKeyBody = object({ revoke: optional(literal(true)) });
 export const hachiDaemonKeyIssued = object({ key: daemonKey, url: string({ min: 8, max: 2048, pattern: /^wss?:\/\/[^\s]+$/, format: "ws-url" }) });
-export const hachiDaemonKeyRevoked = object({ revoked: literal(true) });
 export type HachiDaemonKeyIssued = Infer<typeof hachiDaemonKeyIssued>;
 
 // ---------- limits ----------

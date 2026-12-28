@@ -18,6 +18,7 @@ package connector
 
 import (
 	"context"
+	"errors"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -71,6 +72,13 @@ func (l *LinkedInClient) FetchMessages(ctx context.Context, fetchParams bridgev2
 		resp.Cursor = networkid.PaginationCursor(msgs.Metadata.PrevCursor)
 	}
 
+	messages, err = untilAnchor(ctx, messages, fetchParams, string(resp.Cursor), func(cursor string) (*messagePage, error) {
+		return l.client.GetMessagesWithPrevCursor(ctx, convURN, cursor, fetchParams.Count)
+	})
+	if err != nil {
+		return nil, err
+	}
+
 	var stopAt time.Time
 	if fetchParams.AnchorMessage != nil {
 		stopAt = fetchParams.AnchorMessage.Timestamp
@@ -81,7 +89,6 @@ func (l *LinkedInClient) FetchMessages(ctx context.Context, fetchParams bridgev2
 	lastRead := l.conversationLastRead[convURN]
 	l.conversationStateLock.Unlock()
 
-	var skippedRecalled bool
 	for _, msg := range messages {
 		log := log.With().Stringer("entity_urn", msg.EntityURN).Logger()
 		ctx := log.WithContext(ctx)
@@ -101,7 +108,6 @@ func (l *LinkedInClient) FetchMessages(ctx context.Context, fetchParams bridgev2
 		}
 
 		if msg.MessageBodyRenderFormat == linkedingo.MessageBodyRenderFormatRecalled {
-			skippedRecalled = true
 			continue
 		}
 
@@ -112,7 +118,9 @@ func (l *LinkedInClient) FetchMessages(ctx context.Context, fetchParams bridgev2
 			continue
 		}
 		converted, err := l.convertToMatrix(ctx, portal, intent, msg)
-		if err != nil {
+		if errors.Is(err, bridgev2.ErrIgnoringRemoteEvent) {
+			continue
+		} else if err != nil {
 			return nil, err
 		}
 
@@ -146,7 +154,7 @@ func (l *LinkedInClient) FetchMessages(ctx context.Context, fetchParams bridgev2
 		}
 	}
 
-	resp.HasMore = len(resp.Messages) > 0 || (skippedRecalled && resp.Cursor != "" && resp.Cursor != fetchParams.Cursor)
+	resp.HasMore = len(resp.Messages) > 0 || (resp.Cursor != "" && resp.Cursor != fetchParams.Cursor)
 	if !resp.MarkRead && !lastRead.Time.IsZero() {
 		resp.ReadUpTo = lastRead.Time
 	}

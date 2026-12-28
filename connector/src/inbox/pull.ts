@@ -27,6 +27,7 @@
 import { randomBytes } from "node:crypto";
 import { MAX_SYNC_CHANGES, MAX_SYNC_SNAPSHOT_CHATS, makeError, type ChatSummary, type ErrorBody, type MessageItem, type SyncChange, type SyncPullParams, type SyncPullResult, type SyncSnapshotChat } from "@j-inbox/protocol";
 import type { InboxDB, SnapshotRow } from "./db.ts";
+import { contentURLs } from "../beeper-map.ts";
 import { FRAME_BUDGET_BYTES, jsonBytes } from "./window.ts";
 
 /** The most a snapshot being read keeps of the chats as they were at its head. */
@@ -59,6 +60,8 @@ export function urlsOf(x: ChatSummary | MessageItem): string[] {
   const msg = (m: MessageItem | null | undefined) => {
     if (m?.senderAvatarURL) out.push(m.senderAvatarURL);
     for (const a of m?.attachments ?? []) if (a.url) out.push(a.url);
+    if (m?.linkPreview?.image) out.push(m.linkPreview.image.url);
+    out.push(...contentURLs(m?.content));
   };
   if ("avatarURL" in x && x.avatarURL) out.push(x.avatarURL);
   if ("memberAvatarURLs" in x) out.push(...(x.memberAvatarURLs ?? []));

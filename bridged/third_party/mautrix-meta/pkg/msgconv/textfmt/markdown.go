@@ -26,9 +26,9 @@ import (
 	"maunium.net/go/mautrix/event"
 )
 
-func metaFormatToHTML(text string) string {
+func metaFormatToHTML(text string, rules []formatRule) string {
 	text = strings.ReplaceAll(text, "\r", "")
-	ranges := parseMetaFormatting(text)
+	ranges := parseMetaFormatting(text, rules)
 	if len(ranges) == 0 {
 		return event.TextToHTML(text)
 	}
@@ -69,27 +69,34 @@ type metaFormatRange struct {
 	language string
 }
 
-var metaFormatRules = []func(string) []metaFormatRange{
-	findMetaCodeBlocks,
-	findMetaBlockQuotes,
-	findMetaInlineQuotes,
-	func(text string) []metaFormatRange {
-		return findMetaInlineDelimited(text, metaFormatInlineCode, '`', "*_~'\"(", "word*_~,.;:!?'\")", true)
-	},
-	func(text string) []metaFormatRange {
-		return findMetaInlineDelimited(text, metaFormatBold, '*', "_~'\"(", "_~,.;:!?'\")", false)
-	},
-	func(text string) []metaFormatRange {
-		return findMetaInlineDelimited(text, metaFormatItalic, '_', "*~'\"(", "*~,.;:!?'\")", false)
-	},
-	func(text string) []metaFormatRange {
-		return findMetaInlineDelimited(text, metaFormatStrikethrough, '~', "*_'\"(", "*_,.;:!?'\")", false)
-	},
+type formatRule = func(string) []metaFormatRange
+
+// Hachi patch: Instagram counts a star and a tilde only when doubled, and shows single ones as they are.
+var metaFormatRules, igFormatRules = formatRules("*", "~"), formatRules("**", "~~")
+
+func formatRules(bold, strike string) []formatRule {
+	return []formatRule{
+		findMetaCodeBlocks,
+		findMetaBlockQuotes,
+		findMetaInlineQuotes,
+		func(text string) []metaFormatRange {
+			return findMetaInlineDelimited(text, metaFormatInlineCode, "`", "*_~'\"(", "word*_~,.;:!?'\")", true)
+		},
+		func(text string) []metaFormatRange {
+			return findMetaInlineDelimited(text, metaFormatBold, bold, "_~'\"(", "_~,.;:!?'\")", false)
+		},
+		func(text string) []metaFormatRange {
+			return findMetaInlineDelimited(text, metaFormatItalic, "_", "*~'\"(", "*~,.;:!?'\")", false)
+		},
+		func(text string) []metaFormatRange {
+			return findMetaInlineDelimited(text, metaFormatStrikethrough, strike, "*_'\"(", "*_,.;:!?'\")", false)
+		},
+	}
 }
 
-func parseMetaFormatting(text string) []metaFormatRange {
+func parseMetaFormatting(text string, rules []formatRule) []metaFormatRange {
 	var ranges []metaFormatRange
-	for _, ruleMatches := range metaFormatRules {
+	for _, ruleMatches := range rules {
 		for _, match := range ruleMatches(text) {
 			if match.start >= match.end || overlapsMetaFormatting(ranges, match) {
 				continue
@@ -140,10 +147,10 @@ func renderMetaFormattingRange(formatRange metaFormatRange) string {
 	}
 }
 
-func findMetaInlineDelimited(text string, format metaTextFormat, delimiter byte, prefixChars, suffixChars string, code bool) []metaFormatRange {
+func findMetaInlineDelimited(text string, format metaTextFormat, delimiter string, prefixChars, suffixChars string, code bool) []metaFormatRange {
 	matches := make([]metaFormatRange, 0)
 	for offset := 0; offset < len(text); {
-		openRel := strings.IndexByte(text[offset:], delimiter)
+		openRel := strings.Index(text[offset:], delimiter)
 		if openRel < 0 {
 			break
 		}
@@ -152,23 +159,31 @@ func findMetaInlineDelimited(text string, format metaTextFormat, delimiter byte,
 			offset = open + 1
 			continue
 		}
-		searchEnd := findMetaLineEnd(text, open+1)
+		start := open + len(delimiter)
+		searchEnd := findMetaLineEnd(text, start)
 		found := false
-		for closeSearch := open + 1; closeSearch < searchEnd; {
-			closeRel := strings.IndexByte(text[closeSearch:searchEnd], delimiter)
+		for closeSearch := start; closeSearch < searchEnd; {
+			closeRel := strings.Index(text[closeSearch:searchEnd], delimiter)
 			if closeRel < 0 {
 				break
 			}
 			close := closeSearch + closeRel
-			content := text[open+1 : close]
-			if isValidMetaInlineContent(content, code) && hasMetaFormattingSuffix(text, close+1, suffixChars) {
+			end := close + len(delimiter)
+			content := text[start:close]
+			if isValidMetaInlineContent(content, code) && hasMetaFormattingSuffix(text, end, suffixChars) {
+				// Hachi patch: **x** and ~~x~~ are one mark. (__x__ stays: a name in code has these.)
+				if inner, ok := strings.CutPrefix(content, delimiter); ok && len(delimiter) == 1 && delimiter != "_" && !code {
+					if inner, ok = strings.CutSuffix(inner, delimiter); ok && isValidMetaInlineContent(inner, code) {
+						content = inner
+					}
+				}
 				matches = append(matches, metaFormatRange{
 					format: format,
 					start:  open,
-					end:    close + 1,
+					end:    end,
 					text:   content,
 				})
-				offset = close + 1
+				offset = end
 				found = true
 				break
 			}
@@ -186,7 +201,13 @@ func hasMetaFormattingPrefix(text string, offset int, prefixChars string) bool {
 		return true
 	}
 	prev, _ := utf8.DecodeLastRuneInString(text[:offset])
-	return unicode.IsSpace(prev) || strings.ContainsRune(prefixChars, prev)
+	return unicode.IsSpace(prev) || strings.ContainsRune(prefixChars, prev) || isWide(prev)
+}
+
+// isWide (Hachi patch): Chinese, Japanese and Korean put no space between words, so a sign may stand right beside one.
+func isWide(char rune) bool {
+	return unicode.In(char, unicode.Han, unicode.Hangul) || 0x3000 <= char && char <= 0x30ff || 0xff00 <= char && char <= 0xffef ||
+		strings.ContainsRune("\u201c\u201d\u2018\u2019\u2014\u2026", char)
 }
 
 func hasMetaFormattingSuffix(text string, offset int, suffixChars string) bool {
@@ -194,7 +215,7 @@ func hasMetaFormattingSuffix(text string, offset int, suffixChars string) bool {
 		return true
 	}
 	next, _ := utf8.DecodeRuneInString(text[offset:])
-	if unicode.IsSpace(next) || strings.ContainsRune(suffixChars, next) {
+	if unicode.IsSpace(next) || strings.ContainsRune(suffixChars, next) || isWide(next) {
 		return true
 	}
 	return strings.HasPrefix(suffixChars, "word") && isASCIIWord(next)

@@ -64,6 +64,22 @@ export function errorAfterDispatch(action: string, code: ErrorCode): ErrorCode {
   return write && LOST_ANSWER.has(code) ? "UNKNOWN_OUTCOME" : code;
 }
 
+/**
+ * Task #561: the codes whose message the cloud writes as a sentence for the person who asked, on what the owner asks of an
+ * agent (asking for a draft, a task, its test, its webhook, ...): the pages show it as it is. A refusal with nothing to say
+ * to a person has its code as its message, and the pages say it in general words. Of every other code (INTERNAL above all)
+ * the message is never shown.
+ */
+const OWNER_SENTENCE_CODES = new Set<string>(["NOT_ALLOWED", "NOT_FOUND", "CONFLICT", "RATE_LIMITED", "NOT_SUPPORTED", "OFFLINE", "UPSTREAM_DOWN"]);
+export function ownerSentence(code: string, message: string): string | null {
+  return OWNER_SENTENCE_CODES.has(code) && message.trim() && message !== code ? message : null;
+}
+
+/** A write the chat's own network refused: the message starts so, then the network's words as they are. The page says it in its own language (web status.ts whyNot). */
+export const APP_REFUSED_PREFIX = "The chat app refused it: ";
+/** A write to a chat app that is signed out or not connected: the page has its own words for it. */
+export const APP_DISCONNECTED_MESSAGE = "This chat app is not connected.";
+
 /** Builds a valid error body, clamping the message to the protocol limit. */
 export function makeError(code: ErrorCode, message: string): ErrorBody {
   const clean = sanitizeLine(message, MAX_ERROR_MESSAGE_LENGTH * 2) || code;

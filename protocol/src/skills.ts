@@ -11,6 +11,7 @@
 // in the same views when the client asks (get_skills `custom: true`).
 import { array, boolean, enumOf, object, optional, string, type Infer } from "./schema.ts";
 import { en, m } from "./i18n/skills.ts";
+import { wordsFrom } from "./i18n.ts";
 import { CUSTOM_SKILLS_MAX, customSkillView } from "./custom-skills.ts";
 import { SKILL_QUESTION_PREFIX } from "./shapes.ts";
 
@@ -32,14 +33,15 @@ function inWords(entries: readonly SkillEntry[]): readonly SkillEntry[] {
   return entries.map((e) => ({ ...e, name: w[`${camel(e.id)}Name`]!, sentence: w[`${camel(e.id)}Sentence`]! }));
 }
 
-export const SKILLS: readonly SkillEntry[] = /* @__PURE__ */ inWords([
+// Task #557: wordsFrom, so the iPhone app's names follow the language Settings chose.
+export const SKILLS: readonly SkillEntry[] = /* @__PURE__ */ wordsFrom(() => inWords([
   { id: "expense-report", name: "Expense report", sentence: "Turns receipts and invoices into one expense sheet (xlsx)." },
   { id: "meeting-notes", name: "Meeting notes", sentence: "Turns a chat or a transcript into the decisions and the to-dos." },
   { id: "fill-form", name: "Fill a form", sentence: "Fills a PDF form from what Hachi knows about you." },
   { id: "invoice", name: "Invoice", sentence: "Makes one PDF invoice from a few words." },
   { id: "find-time", name: "Find a time", sentence: "Reads your calendar, offers three times and writes the reply." },
   { id: "hachi-help", name: "How Hachi works", sentence: "Explains how Hachi works when you ask how to do something in it." },
-]);
+]));
 export const skillEntry = (id: SkillID): SkillEntry => SKILLS.find((s) => s.id === id)!;
 export const isSkillID = (v: unknown): v is SkillID => typeof v === "string" && (SKILL_IDS as readonly string[]).includes(v);
 

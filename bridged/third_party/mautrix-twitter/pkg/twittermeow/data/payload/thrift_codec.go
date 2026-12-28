@@ -260,6 +260,7 @@ func readStruct(ctx context.Context, proto thrift.TProtocol, v reflect.Value) er
 		fieldIndex, ok := fieldsByID[fieldID]
 		if !ok {
 			// Unknown field, skip it
+			sawNewField(t.Name(), fieldID, fieldType) // Hachi
 			if err := proto.Skip(ctx, fieldType); err != nil {
 				return err
 			}

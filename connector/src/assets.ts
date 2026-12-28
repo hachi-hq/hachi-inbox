@@ -1,6 +1,4 @@
-// The get_media allowlist: asset URLs this connector put into a result. Beeper's
-// /v1/assets/serve streams any file:// path it is given, so the cloud (or anyone who reaches it)
-// must not be able to name arbitrary local files. Only SHA-256 hashes are kept, in memory and
+// The get_media allowlist: asset URLs this connector put into a result, so that nobody can name another file. Only SHA-256 hashes are kept, in memory and
 // optionally on disk (so images keep loading after a restart), bounded by count and age. What
 // inbox.db holds is added again daily (inbox/index.ts allowKept): a page shows a kept chat from its
 // replica for longer than the age here, with no new result.
@@ -13,16 +11,6 @@ export type AssetAllowlistOptions = { max?: number; ttlMs?: number; now?: () => 
 
 const HASH_RE = /^[0-9a-f]{64}$/;
 const MAX_FILE_BYTES = 8 * 1024 * 1024;
-
-/** file:// URLs are compared after percent-decoding, so encoding variants of one path match. */
-function canonical(url: string): string {
-  if (!url.startsWith("file://")) return url;
-  try {
-    return "file://" + decodeURIComponent(url.slice(7));
-  } catch {
-    return url;
-  }
-}
 
 export class AssetAllowlist {
   private entries = new Map<string, number>();
@@ -44,7 +32,7 @@ export class AssetAllowlist {
 
   private key(url: unknown): string | null {
     if (typeof url !== "string" || url.length < 1 || url.length > MAX_URL_LENGTH) return null;
-    return createHash("sha256").update(canonical(url)).digest("hex");
+    return createHash("sha256").update(url).digest("hex");
   }
 
   add(url: string): void {

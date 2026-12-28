@@ -36,7 +36,7 @@ func naiveUnread(t *testing.T, s *Store) (unread, mentions map[string]int, marke
 	}
 	rows.Close()
 	unread, mentions = map[string]int{}, map[string]int{}
-	rows, err = s.db.QueryContext(ctx, `SELECT room_id, sort_key, is_sender, hidden, deleted, mentions_me FROM events NOT INDEXED`)
+	rows, err = s.db.QueryContext(ctx, `SELECT room_id, sort_key, is_sender, hidden, deleted OR type = 'NOTICE', mentions_me FROM events NOT INDEXED`)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -142,8 +142,8 @@ func seedUnread(t *testing.T, s *Store, rnd *rand.Rand, rooms int) map[string][]
 			if r%7 == 0 {
 				flags &= 8 // a room of plain messages from others, some of them mentions
 			}
-			exec(`INSERT INTO events (event_id, room_id, sender, sort_key, ts_ms, type, text, is_sender, hidden, deleted, mentions_me) VALUES (?, ?, '@a:x', ?, ?, 'TEXT', 'x', ?, ?, ?, ?)`,
-				fmt.Sprintf("$e%d", n), id, key, 1000+e*10, flags&1, flags>>1&1, flags>>2&1, flags>>3&1)
+			exec(`INSERT INTO events (event_id, room_id, sender, sort_key, ts_ms, type, text, is_sender, hidden, deleted, mentions_me) VALUES (?, ?, '@a:x', ?, ?, iif(? % 5 = 0, 'NOTICE', 'TEXT'), 'x', ?, ?, ?, ?)`,
+				fmt.Sprintf("$e%d", n), id, key, 1000+e*10, n, flags&1, flags>>1&1, flags>>2&1, flags>>3&1)
 			keys[id] = append(keys[id], key)
 		}
 		// The read marker: nothing read, before everything, exactly on a message, just before and just after one, on
@@ -356,7 +356,7 @@ func TestUnreadIndexesAddedToAnOlderStore(t *testing.T) {
 	// Each index holds exactly the old messages it is of.
 	for index, n := range map[string]int{"events_unread": 26, "events_unread_mentions": 2} {
 		var got int
-		where := "is_sender = 0 AND hidden = 0 AND deleted = 0"
+		where := "is_sender = 0 AND hidden = 0 AND deleted = 0 AND type <> 'NOTICE'"
 		if index == "events_unread_mentions" {
 			where += " AND mentions_me = 1"
 		}

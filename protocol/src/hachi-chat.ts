@@ -33,7 +33,7 @@ import { isSkillID, skillEntry, skillIDShape } from "./skills.ts";
 import { ASK_FILES_MAX, ASK_FILE_MAX_BYTES } from "./stories.ts";
 import { mimeType } from "./model.ts";
 import { MAX_UPLOAD_BYTES, fileName, uploadID } from "./uploads.ts";
-import { AVATAR_CODE_MAX, avatarCode, isPupID, isSessionOwnerID, pupID, pupName, sessionOwnerID } from "./pup-ref.ts";
+import { AVATAR_CODE_MAX, avatarCode, isSessionOwnerID, pupID, pupName, sessionOwnerID } from "./pup-ref.ts";
 import { pupTemplateRef } from "./pup-library.ts";
 import { DOCUSIGN_TURN_PREFIX, ROUTINE_TURN_PREFIX, SHEETS_TURN_PREFIX } from "./docusign.ts";
 
@@ -77,7 +77,6 @@ export const HACHI_CHAT_FOLD_MAX = 30;
 /** A turn's time: it ends as failed after this (a question gives it the wait a question gives any request). */
 export const HACHI_CHAT_TURN_MS = 20 * 60_000;
 
-export const hachiChatText = text({ min: 1, max: HACHI_CHAT_MESSAGE_MAX });
 /** send_hachi_chat's words: none when files go with the message (the room refuses a message with neither). */
 export const hachiChatTextOrNone = text({ min: 0, max: HACHI_CHAT_MESSAGE_MAX });
 

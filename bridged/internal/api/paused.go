@@ -12,17 +12,16 @@ import (
 	"maunium.net/go/mautrix/bridgev2"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/send"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/store"
 )
 
 // PausedStatusText is what a paused account's status says.
 const PausedStatusText = "Paused: over your plan's limit"
 
-func pausedKey(bridgeID, loginID string) string { return "paused:" + bridgeID + "/" + loginID }
-
 // IsPaused says whether the owner's plan paused this login.
 func (a *API) IsPaused(ctx context.Context, bridgeID, loginID string) bool {
-	return a.Store.Meta(ctx, pausedKey(bridgeID, loginID)) == "1"
+	return a.Store.Meta(ctx, send.PausedKey(bridgeID, loginID)) == "1"
 }
 
 func (a *API) setPaused(ctx context.Context, bridgeID, loginID string, on bool) error {
@@ -30,7 +29,7 @@ func (a *API) setPaused(ctx context.Context, bridgeID, loginID string, on bool) 
 	if on {
 		v = "1"
 	}
-	return a.Store.SetMeta(ctx, pausedKey(bridgeID, loginID), v)
+	return a.Store.SetMeta(ctx, send.PausedKey(bridgeID, loginID), v)
 }
 
 func pausedErr() *HTTPError {

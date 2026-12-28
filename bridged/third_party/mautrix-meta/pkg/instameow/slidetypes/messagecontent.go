@@ -205,6 +205,7 @@ type XMAContent struct {
 	Favicon                any              `json:"favicon"`
 	EyebrowText            string           `json:"eyebrow_text"`
 	CollapsibleID          any              `json:"collapsible_id"`
+	IsQuoted               any              `json:"is_quoted"`
 
 	Unrecognized map[string]any `json:",unknown"`
 }
@@ -277,6 +278,8 @@ type MessageContentWrapper struct {
 	TypeName              string         `json:"__typename"`
 	IsSlideMessageContent string         `json:"__isSlideMessageContent"`
 	Content               MessageContent `json:"-"`
+	// NewFields (Hachi patch) are the names and JSON types of a card's fields that these structs do not have.
+	NewFields []string `json:"-"`
 }
 
 type marshalableContent MessageContentWrapper
@@ -311,7 +314,7 @@ func (mc *MessageContentWrapper) UnmarshalJSON(data []byte) (err error) {
 		"SlideMessageAIStickerXMAContent":
 		mc.Content = &MessageContentSticker{}
 	case "SlideMessageXMAContent":
-		mc.Content = &MessageContentXMA{}
+		mc.Content, mc.NewFields = &MessageContentXMA{}, newCardFields(data)
 	case "SlideMessageMusicStickerXMAContent":
 		mc.Content = &MessageContentMusicSticker{}
 	case "SlideMessageGenAIRichResponseXMAContent":

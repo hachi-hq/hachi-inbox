@@ -18,7 +18,12 @@
 //   - Unsubscribe: RFC 8058 one-click (an https POST, when List-Unsubscribe-Post says List-Unsubscribe=One-Click), else
 //     an https link the owner opens, else a mailto: the computer sends. Never http: or javascript:, never an address on
 //     the owner's own network (an IP literal, localhost, .local and the like).
+import { GMAIL_NETWORK } from "./gmail.ts";
 import { array, enumOf, record, string, type Infer } from "./schema.ts";
+
+/** `network` of an Outlook chat or account. Here and not in outlook.ts, whose imports lead back to agent.ts and so to voice.ts. */
+export const OUTLOOK_NETWORK = "Outlook";
+export const isMailNetwork = (network: unknown): boolean => network === GMAIL_NETWORK || network === OUTLOOK_NETWORK;
 
 export const MAIL_CATEGORIES = ["primary", "updates", "promotions", "social", "forums"] as const;
 export type MailCategory = (typeof MAIL_CATEGORIES)[number];
@@ -48,8 +53,6 @@ export type MailFolder = (typeof MAIL_FOLDERS)[number];
  */
 export const MAIL_LABEL_OPS = ["star", "unstar", "trash", "untrash", "spam", "not_spam", "inbox"] as const;
 export type MailLabelOp = (typeof MAIL_LABEL_OPS)[number];
-/** The op that undoes each one (Undo on the page). Move to Inbox is undone by putting it back where it was: the page knows. */
-export const MAIL_LABEL_UNDO: Readonly<Record<Exclude<MailLabelOp, "inbox">, MailLabelOp>> = { star: "unstar", unstar: "star", trash: "untrash", untrash: "trash", spam: "not_spam", not_spam: "spam" };
 
 /** An address's Inbox setting: the categories shown besides Primary. */
 export const mailInboxShown = array(enumOf(MAIL_INBOX_CATEGORIES), { max: MAIL_INBOX_CATEGORIES.length });

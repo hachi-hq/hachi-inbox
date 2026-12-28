@@ -14,7 +14,7 @@ import {
   MAX_EMAIL_RECIPIENTS,
   MAX_EMAIL_SUBJECT_LENGTH,
   MAX_EMAIL_TEXT_LENGTH,
-  MAX_MEDIA_BYTES,
+  MAX_UPLOAD_BYTES,
   MIME_RE,
   gmailAccountID,
   gmailChatID,
@@ -26,6 +26,7 @@ import {
   makeError,
   MAX_SEND_TEXT_LENGTH,
   cleanMimeType,
+  DRAFT_GONE_MESSAGE,
   emailRecipient,
   mailFileRefOf,
   parse,
@@ -51,7 +52,6 @@ import {
 import { lookup } from "node:dns/promises";
 import { isIP } from "node:net";
 import { createHash } from "node:crypto";
-import { contactName } from "../contacts.ts";
 import { SourceFailure, type MergeItem, type SourcePage } from "../merge.ts";
 import { CursorTooLong, RequestAborted } from "../pager.ts";
 import { WALK_PAGE_MORE_MS, type RequestContext } from "../actions.ts";
@@ -281,7 +281,7 @@ export const SIGNATURE_FRESH_MS = 60_000;
 /** Task #356: the Markdown of the drafts saved from here, by draft id (the plain part Gmail keeps is its words without the marks). */
 const DRAFT_WORDS_KEPT = 200;
 /** The files of the drafts saved from here, kept for their next save (saveDraft): at most this many bytes, all drafts together (one draft's most)... */
-const DRAFT_FILES_KEPT_BYTES = MAX_MEDIA_BYTES;
+const DRAFT_FILES_KEPT_BYTES = MAX_UPLOAD_BYTES;
 /** ...and for this long after a save (an autosave comes 1.5 s after each pause in typing). */
 const DRAFT_FILES_KEPT_MS = 10 * 60_000;
 /** Task #356: an agent draft's mirror's place in Gmail, asked at most this often (draft_store_get with mail). */
@@ -291,8 +291,6 @@ export const MIRROR_CHECK_MS = 5_000;
  * email the owner sent in its thread this recently counts as that draft gone out.
  */
 const DRAFT_GONE_LOOKBACK_MS = 15 * 60_000;
-/** Task #356 review: what a send of a draft no longer in Gmail says (sources.ts; the page offers to send it as a new email). */
-export const DRAFT_GONE_MESSAGE = "This draft is no longer in Gmail (it was sent or deleted there), so nothing was sent. Look in Sent before sending it again.";
 /** Task #356: recipient suggestions' list of the owner's correspondents, made again at most this often. */
 const CORRESPONDENTS_MS = 60_000;
 
@@ -929,7 +927,7 @@ export function createGmailSource(o: {
     const { to, cc } = replyRecipients(target.payload);
     const mailbox = to[0];
     if (!mailbox || mailbox.address === email.toLowerCase()) return unavailable;
-    const first = contactName(mailbox.address) ?? mailbox.name;
+    const first = mailbox.name;
     if (!first || first === threadId || first === target.id || !isDraftRecipientName(first)) return unavailable;
     const others = to.length + cc.length - 1;
     const recipient = others ? `${first} +${others}` : first;
@@ -1020,7 +1018,7 @@ export function createGmailSource(o: {
 
   /**
    * Task #181: forward one message of a thread as a new email (a new thread): "Fwd: <subject>", the note, the forwarded
-   * message's head and its text, and its files (with `extra`, at most MAX_MEDIA_BYTES all together).
+   * message's head and its text, and its files (with `extra`, at most MAX_UPLOAD_BYTES all together).
    */
   async function forward(threadId: string, messageId: string, p: { to: string[]; cc?: string[]; bcc?: string[]; text?: string }, ctx: RequestContext, extra?: OutgoingFile, more: OutgoingFile[] = []): Promise<Out<{ id: string; threadId: string }>> {
     const m = await client.get(client.path(["messages", messageId], { format: "full" }), opts(ctx));
@@ -1032,11 +1030,11 @@ export function createGmailSource(o: {
     let total = (extra?.bytes.length ?? 0) + more.reduce((n, f) => n + f.bytes.length, 0);
     for (const part of forwardParts(msg.payload)) {
       const size = typeof part.body?.size === "number" ? part.body.size : 0;
-      if (total + size > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `This email's files are larger than an email may carry (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB all together). Forward it without them from Gmail.`);
+      if (total + size > MAX_UPLOAD_BYTES) return fail("TOO_LARGE", `This email's files are larger than an email may carry (${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB all together). Forward it without them from Gmail.`);
       const bytes = await partBytes(messageId, part, ctx);
       if (!bytes) return fail("UPSTREAM_DOWN", "Gmail sent an unreadable attachment. Try again.");
       total += bytes.length;
-      if (total > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `This email's files are larger than an email may carry (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB all together). Forward it without them from Gmail.`);
+      if (total > MAX_UPLOAD_BYTES) return fail("TOO_LARGE", `This email's files are larger than an email may carry (${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB all together). Forward it without them from Gmail.`);
       const type = String(part.mimeType ?? "").toLowerCase();
       files.push({ fileName: headerText(part.filename, 255) || "file", mimeType: MIME_RE.test(type) ? type : "application/octet-stream", bytes });
     }
@@ -1080,12 +1078,12 @@ export function createGmailSource(o: {
       if (!m.ok) return m;
       found = partOf(m.body as GMessage);
     }
-    if (found && typeof found.body?.size === "number" && found.body.size > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `This file is larger than J-Inbox relays (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB).`);
+    if (found && typeof found.body?.size === "number" && found.body.size > MAX_UPLOAD_BYTES) return fail("TOO_LARGE", `This file is larger than J-Inbox relays (${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB).`);
     const a = await client.get(client.path(["messages", messageId, "attachments", attachmentId]), { ...opts(ctx), download: true });
     if (!a.ok) return a;
     const bytes = typeof a.body?.data === "string" ? b64urlToBytes(a.body.data) : null;
     if (!bytes) return fail("UPSTREAM_DOWN", "Gmail sent an unreadable attachment.");
-    if (bytes.length > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `This file is larger than J-Inbox relays (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB).`);
+    if (bytes.length > MAX_UPLOAD_BYTES) return fail("TOO_LARGE", `This file is larger than J-Inbox relays (${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB).`);
     const declared = String(found?.mimeType ?? "").toLowerCase();
     let mimeType = declared.length >= 3 && declared.length <= 255 && MIME_RE.test(declared) ? declared : "application/octet-stream";
     if (mimeType === "application/octet-stream") mimeType = sniffImageType(bytes) ?? mimeType;
@@ -1355,10 +1353,9 @@ export function createGmailSource(o: {
     return out;
   }
 
-  /** New files as a draft's (their refs), after `before` ones: the same name, type and size count on from them. */
-  async function newFileRefs(files: OutgoingFile[], before: MailDraftFile[]): Promise<MailDraftFile[]> {
+  /** The files of a draft just written, each with the ref it is read back with (draftFilesOf). */
+  async function fileRefs(files: OutgoingFile[]): Promise<MailDraftFile[]> {
     const seen = new Map<string, number>();
-    for (const f of before) seen.set(`${f.fileName}\u0000${f.mimeType}\u0000${f.size}`, (seen.get(`${f.fileName}\u0000${f.mimeType}\u0000${f.size}`) ?? 0) + 1);
     const out: MailDraftFile[] = [];
     for (const f of files) {
       const fileName = sanitizeFileName(f.fileName) || "file";
@@ -1383,8 +1380,9 @@ export function createGmailSource(o: {
   /**
    * email_draft_save, and a send of a draft (sendDraftAs): the draft made (users.drafts.create) or brought up to date
    * (users.drafts.update) with `c`. It keeps its own files but `c.drop`, and takes `c.files` (a file already on it, the same
-   * name, type and size, is not put on twice: an agent's file on its mirrored draft). All files together at most
-   * MAX_MEDIA_BYTES. A new email's draft is a thread of its own, which Gmail may number anew with each save.
+   * name, type and bytes, is not put on twice: an agent's file on its mirrored draft; one with other bytes is another file,
+   * task #605). All files together at most
+   * MAX_UPLOAD_BYTES. A new email's draft is a thread of its own, which Gmail may number anew with each save.
    */
   async function saveDraft(c: DraftContent, ctx: RequestContext, sig = ""): Promise<Out<MailDraftView & { messageId: string }>> {
     let kept: { file: MailDraftFile; bytes: Uint8Array }[] = [];
@@ -1400,17 +1398,17 @@ export function createGmailSource(o: {
       for (const f of await draftFilesOf(d.data.payload)) {
         if (drop.has(f.file.ref)) continue;
         total += f.file.size;
-        if (total > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `This draft's files are larger than an email may carry (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB all together).`);
+        if (total > MAX_UPLOAD_BYTES) return fail("TOO_LARGE", `This draft's files are larger than an email may carry (${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB all together).`);
         checkTime(ctx);
         const bytes = had?.get(f.file.ref) ?? (await partBytes(d.data.id!, f.part, ctx));
         if (!bytes) return fail("UPSTREAM_DOWN", "Gmail sent an unreadable attachment. Try again.");
         kept.push({ file: { ...f.file, size: bytes.length }, bytes });
       }
     }
-    const same = (f: OutgoingFile) => kept.some((k) => k.file.fileName === (sanitizeFileName(f.fileName) || "file") && k.file.mimeType === cleanMimeType(f.mimeType) && k.file.size === f.bytes.length);
+    const same = (f: OutgoingFile) => kept.some((k) => k.file.fileName === (sanitizeFileName(f.fileName) || "file") && k.file.mimeType === cleanMimeType(f.mimeType) && Buffer.from(k.bytes).equals(f.bytes));
     const added = (c.files ?? []).filter((f) => !same(f));
     const files: OutgoingFile[] = [...kept.map((k) => ({ fileName: k.file.fileName, mimeType: k.file.mimeType, bytes: k.bytes })), ...added];
-    if (files.reduce((n, f) => n + f.bytes.length, 0) > MAX_MEDIA_BYTES) return fail("TOO_LARGE", `These files are larger than an email may carry (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB all together).`);
+    if (files.reduce((n, f) => n + f.bytes.length, 0) > MAX_UPLOAD_BYTES) return fail("TOO_LARGE", `These files are larger than an email may carry (${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB all together).`);
     let raw: string;
     let head: { targetId?: string; subject: string; to: string[]; cc: string[] };
     if (threadId) {
@@ -1434,8 +1432,9 @@ export function createGmailSource(o: {
     if (typeof draftId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(draftId) || typeof msg?.id !== "string" || !GMAIL_ID_RE.test(msg.id) || typeof msg?.threadId !== "string" || !GMAIL_ID_RE.test(msg.threadId))
       return fail("UNKNOWN_OUTCOME", "Gmail took the draft but its answer was unreadable. Look in Drafts before saving again.");
     keepWords(draftId, c.text);
-    // By the refs the next save reads off this message (draftFilesOf: in order, counted from none).
-    const refs = await newFileRefs(files, []);
+    // By the refs the next save reads off this message (draftFilesOf: in order, counted from none). Task #605: the answer says
+    // them too, not the kept files' of before: with the first of two alike files taken off, the other is the first now.
+    const refs = await fileRefs(files);
     keepFiles(draftId, msg.id, files.map((f, i) => ({ ref: refs[i]!.ref, bytes: f.bytes })));
     return {
       ok: true,
@@ -1449,7 +1448,7 @@ export function createGmailSource(o: {
         bcc: c.bcc ?? [],
         subject: headerText(head.subject, MAX_EMAIL_SUBJECT_LENGTH),
         text: c.text,
-        files: [...kept.map((k) => k.file), ...(await newFileRefs(added, kept.map((k) => k.file)))],
+        files: refs,
         updatedAt: new Date(now()).toISOString(),
         messageId: msg.id,
       },

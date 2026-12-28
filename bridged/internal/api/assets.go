@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net/http"
@@ -10,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"go.mau.fi/mautrix-meta/pkg/msgconv/mediadl"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/mediaproxy"
@@ -135,8 +137,8 @@ func sniff(path string) string {
 	return http.DetectContentType(buf[:n])
 }
 
-// serveAsset is GET /v1/assets/serve?url=mxc://hachi.local/<id>. Only our own media are served
-// (never a file:// path), with Range support.
+// serveAsset is GET /v1/assets/serve?url=mxc://hachi.local/<id>, with mediacache.JPEG after it for the picture as a JPEG.
+// Only our own media are served (never a file:// path), with Range support.
 func (a *API) serveAsset(w http.ResponseWriter, r *http.Request) error {
 	raw := r.URL.Query().Get("url")
 	if raw == "" {
@@ -145,8 +147,9 @@ func (a *API) serveAsset(w http.ResponseWriter, r *http.Request) error {
 	if !strings.HasPrefix(raw, "mxc://"+ids.ServerName+"/") {
 		return notFound("Asset")
 	}
+	raw, jpeg := strings.CutSuffix(raw, mediacache.JPEG)
 	if localmatrix.IsDirect(raw) {
-		return a.serveDirect(w, r, raw)
+		return a.serveDirect(w, r, raw, jpeg)
 	}
 	m, err := a.Store.GetMedia(r.Context(), raw)
 	if errors.Is(err, store.ErrNotFound) {
@@ -158,7 +161,20 @@ func (a *API) serveAsset(w http.ResponseWriter, r *http.Request) error {
 	if m.Path == "" {
 		return mediaGone()
 	}
-	return serveFile(w, r, m.Path, m.Mime)
+	if !jpeg || a.Media == nil {
+		return serveFile(w, r, m.Path, m.Mime)
+	}
+	f, mime, err := a.Media.OpenJPEG(r.Context(), raw, func(context.Context) (*os.File, string, error) {
+		f, err := os.Open(m.Path)
+		return f, m.Mime, err
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return notFound("Asset")
+	} else if err != nil {
+		return err
+	}
+	defer f.Close()
+	return serveOpen(w, r, f, mime)
 }
 
 // mediaGone: the network no longer gives this media (or it was removed for the media budget). The connector
@@ -169,13 +185,27 @@ func mediaGone() error {
 
 // serveDirect serves a network's media by reference: the media cache's file, fetched from the network the
 // first time it is shown (internal/mediacache).
-func (a *API) serveDirect(w http.ResponseWriter, r *http.Request, uri string) error {
+func (a *API) serveDirect(w http.ResponseWriter, r *http.Request, uri string, jpeg bool) error {
 	b := a.directBridge(uri)
 	if b == nil || a.Media == nil {
 		return notFound("Asset")
 	}
 	// Opened inside the cache's coordination: a file evicted between finding and opening it is fetched again.
-	f, e, err := a.Media.Open(r.Context(), uri, func(ctx context.Context) (mediaproxy.GetMediaResponse, error) { return b.Matrix.Download(ctx, uri) })
+	open := func(ctx context.Context) (*os.File, string, error) {
+		f, e, err := a.Media.Open(ctx, uri, func(ctx context.Context) (mediaproxy.GetMediaResponse, error) { return b.Matrix.Download(ctx, uri) })
+		if err != nil {
+			return nil, "", err
+		}
+		return f, e.Mime, nil
+	}
+	var f *os.File
+	var mime string
+	var err error
+	if jpeg {
+		f, mime, err = a.Media.OpenJPEG(r.Context(), uri, open)
+	} else {
+		f, mime, err = open(r.Context())
+	}
 	if err != nil {
 		out := directError(err)
 		var he *HTTPError
@@ -185,7 +215,7 @@ func (a *API) serveDirect(w http.ResponseWriter, r *http.Request, uri string) er
 		return out
 	}
 	defer f.Close()
-	return serveOpen(w, r, f, e.Mime)
+	return serveOpen(w, r, f, mime)
 }
 
 // ForgetMedia removes a network's cached media (an account of it removed or logged out: a reference does not
@@ -194,8 +224,11 @@ func (a *API) ForgetMedia(ctx context.Context, b *bridges.Bridge) {
 	if a.Media == nil {
 		return
 	}
-	if _, err := a.Media.Forget(ctx, localmatrix.DirectPrefixOf(b.Net.Name)); err != nil {
-		b.Log.Err(err).Msg("Failed to remove the media of a removed account")
+	// The JPEGs of saved files too ("m": MediaURI), of whichever account: they are made again when shown.
+	for _, prefix := range []string{localmatrix.DirectPrefixOf(b.Net.Name), "mxc://" + ids.ServerName + "/m"} {
+		if _, err := a.Media.Forget(ctx, prefix); err != nil {
+			b.Log.Err(err).Msg("Failed to remove the media of a removed account")
+		}
 	}
 }
 
@@ -220,8 +253,8 @@ func directError(err error) error {
 		return notFound("Asset")
 	case errors.Is(err, mediacache.ErrUnavailable):
 		return &HTTPError{http.StatusServiceUnavailable, "MEDIA_CACHE_UNAVAILABLE", "The media cache could not start"}
-	case errors.Is(err, mediacache.ErrTooLarge):
-		return &HTTPError{http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", "This media is too large (max 25 MiB)"}
+	case errors.Is(err, mediacache.ErrTooLarge), errors.Is(err, mediadl.ErrTooLargeFile):
+		return &HTTPError{http.StatusRequestEntityTooLarge, "PAYLOAD_TOO_LARGE", fmt.Sprintf("This media is too large (max %d MiB)", MaxMedia>>20)}
 	case errors.As(err, &re) && (re.ErrCode == mautrix.MNotFound.ErrCode || re.ErrCode == "COM.BEEPER.MEDIA_RELOAD_NEEDED"):
 		return mediaGone()
 	case errors.Is(err, bridgev2.ErrNotLoggedIn), errors.Is(err, mediacache.ErrForgotten):

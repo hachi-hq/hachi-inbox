@@ -17,6 +17,8 @@ import (
 
 	"go.mau.fi/mautrix-meta/pkg/connector"
 	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
+	"go.mau.fi/mautrix-meta/pkg/messagix/table"
+	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 
@@ -40,10 +42,22 @@ func Network() bridges.Network {
 		// (thread_backfill), and each chat's messages through the backfill queue after that.
 		FirstSyncQuiet: 45 * time.Second,
 		FirstSyncMax:   10 * time.Minute,
+		MetaProxy:      true,
 		// A reconnect as another account adds it and leaves the old one as it was (task #570).
 		KeepOverridden: true,
 		LoginError:     loginError,
+		ChatKind:       chatKind,
 	}
+}
+
+func chatKind(p *database.Portal) (string, int) {
+	if meta, ok := p.Metadata.(*metaid.PortalMetadata); ok {
+		switch meta.ThreadType {
+		case table.COMMUNITY_BROADCAST_JOINED_THREAD, table.DISCOVERABLE_PUBLIC_BROADCAST_CHAT:
+			return "channel", meta.MemberCount
+		}
+	}
+	return "", 0
 }
 
 // Refused is what a sign-in shows when Facebook turns it down without saying why (mautrix-meta's
@@ -172,6 +186,11 @@ func newConnector() (bridgev2.NetworkConnector, error) {
 	// Most Messenger chats are end-to-end encrypted: ask for the secure storage PIN at the login (it can
 	// be left empty) so their history comes in too, not only what arrives after.
 	cfg.E2EEBackfill = true
+	// Who has no name gets a blank here, which the store keeps as none: the page has its own word for that, in the reader's
+	// language. Not "": mautrix-meta then asks Facebook for the name again at each message, receipt and typing of theirs.
+	cfg.DisplaynameTemplate = `{{or .DisplayName .Username " "}}`
+	// A view-once picture is opened in Messenger only.
+	cfg.DisableViewOnce = true
 	// The chat list beyond the inbox's first page, as Instagram's: 5 more pages, 2 s apart.
 	cfg.ThreadBackfill.BatchCount = 5
 	cfg.ThreadBackfill.BatchDelay = 2 * time.Second

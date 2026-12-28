@@ -1,4 +1,4 @@
-import { MAX_MEDIA_BYTES } from "@j-inbox/protocol";
+import { MAX_UPLOAD_BYTES } from "@j-inbox/protocol";
 import type { OutgoingFile } from "../gmail/mime.ts";
 import { SourceFailure } from "../merge.ts";
 import { cappedBytes, fail, GraphError, uploadOrigin, type GraphClient } from "./graph.ts";
@@ -103,7 +103,7 @@ export async function readFile(
   const type = file["@odata.type"];
   if (type && type !== FILE && type !== "#microsoft.graph.itemAttachment") fail("NOT_SUPPORTED");
   if (!validID(file.id)) fail("BAD_PARAMS");
-  if ((file.size ?? 0) > MAX_MEDIA_BYTES) fail("TOO_LARGE");
+  if ((file.size ?? 0) > MAX_UPLOAD_BYTES) fail("TOO_LARGE");
   return graph.bytes(attachments(immutableId) + "/" + encodeURIComponent(file.id) + "/$value", signal);
 }
 
@@ -301,7 +301,7 @@ export async function addFile(
 ): Promise<GraphAttachment> {
   if (signal?.aborted) fail("TIMEOUT");
   const size = file.bytes.length;
-  if (size > MAX_MEDIA_BYTES) fail("TOO_LARGE");
+  if (size > MAX_UPLOAD_BYTES) fail("TOO_LARGE");
   const path = attachments(immutableId);
   const attrs = { name: file.fileName, contentType: file.mimeType };
   const trace: Trace = { step: size < DIRECT_LIMIT ? "direct POST" : "create session" };

@@ -111,6 +111,47 @@ func TestLiveEventsSortByArrival(t *testing.T) {
 	}
 }
 
+// What comes days late from iCloud (:#586) stands at its date, does not move the chat up and is not unread.
+func TestALateMessageStandsAtItsDate(t *testing.T) {
+	s, ctx, min := open(t), context.Background(), int64(60_000)
+	now := time.Now().UnixMilli()
+	room(t, s, "!r", "l1", "R", true)
+	msg(t, s, "!r", "$old", now-600*min, "old", false)
+	msg(t, s, "!r", "$mine", now-20*min, "mine", true)
+	add := func(e *Event) {
+		e.RoomID, e.Sender, e.Type, e.Text, e.ByDate = "!r", "@a:b", "TEXT", "late", true
+		if ok, err := s.InsertEvent(ctx, e); !ok || err != nil {
+			t.Fatal(ok, err)
+		}
+	}
+	before, _ := s.GetRoom(ctx, "!r")
+	for _, e := range []*Event{{ID: "$late2", TSMS: now - 300*min}, {ID: "$late1", TSMS: now - 400*min}, {ID: "$late1b", TSMS: now - 400*min}} {
+		add(e)
+	}
+	after, _ := s.GetRoom(ctx, "!r")
+	if after.LastActivityMS != before.LastActivityMS || after.Unread != 0 {
+		t.Fatalf("activity %d, was %d; unread %d, want 0", after.LastActivityMS, before.LastActivityMS, after.Unread)
+	}
+	add(&Event{ID: "$slow", TSMS: now - 25*min}) // minutes, not days: new
+	if after, _ = s.GetRoom(ctx, "!r"); after.Unread != 1 {
+		t.Fatalf("unread %d, want 1", after.Unread)
+	}
+	rows, err := s.db.QueryContext(ctx, `SELECT event_id FROM events ORDER BY sort_key`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var got string
+	for rows.Next() {
+		var id string
+		_ = rows.Scan(&id)
+		got += id
+	}
+	if want := "$old$late1$late1b$late2$mine$slow"; got != want {
+		t.Fatalf("order %s, want %s", got, want)
+	}
+}
+
 func TestConcurrentSortKeysUnique(t *testing.T) {
 	s := open(t)
 	room(t, s, "!r", "l1", "R", false)
@@ -162,15 +203,6 @@ func TestUnreadReadAndInbox(t *testing.T) {
 	_ = s.MarkRead(ctx, "!r", e2.SortKey, false)
 	if r2, _ := s.GetRoom(ctx, "!r"); r2.LastReadSort != r.LastReadSort {
 		t.Fatal("read marker moved back")
-	}
-	if err := s.SetDraft(ctx, "!r", "x"); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SetDraft(ctx, "!r", "y"); !errors.Is(err, ErrDraftExists) {
-		t.Fatalf("draft over draft: %v", err)
-	}
-	if err := s.SetDraft(ctx, "!r", ""); err != nil {
-		t.Fatal(err)
 	}
 }
 
@@ -372,32 +404,6 @@ func TestSearchEvents(t *testing.T) {
 	}
 }
 
-func TestOutboxIdempotency(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	if err := s.AddOutbox(ctx, OutboxEntry{EventID: "$1", RoomID: "!r", IdemKey: "k"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AddOutbox(ctx, OutboxEntry{EventID: "$2", RoomID: "!r", IdemKey: "k"}); !errors.Is(err, ErrDuplicate) {
-		t.Fatalf("duplicate key: %v", err)
-	}
-	// The same key in another chat is another message.
-	if err := s.AddOutbox(ctx, OutboxEntry{EventID: "$3", RoomID: "!other", IdemKey: "k"}); err != nil {
-		t.Fatal(err)
-	}
-	if moved, _ := s.SetOutbox(ctx, "$1", OutboxSent, "", ""); !moved {
-		t.Fatal("pending → sent")
-	}
-	// A late status cannot move a finished send.
-	if moved, _ := s.SetOutbox(ctx, "$1", OutboxFailed, "X", ""); moved {
-		t.Fatal("sent → failed")
-	}
-	pending, _ := s.PendingOutbox(ctx)
-	if len(pending) != 1 || pending[0].EventID != "$3" {
-		t.Fatalf("pending: %v", pending)
-	}
-}
-
 func TestWSLogSeqSurvivesReset(t *testing.T) {
 	s := open(t)
 	ctx := context.Background()
@@ -468,73 +474,5 @@ func TestCollectUnsignedRefs(t *testing.T) {
 	}
 	if n, err = s.CollectUnsignedRefs(ctx); err != nil || n != 0 {
 		t.Fatalf("second run: %d %v", n, err)
-	}
-}
-
-// Task #544: a send's outcome moves its outbox entry and its visible message together. An X echo timeout that has
-// already marked the outbox failed cannot overwrite the message after the echo's confirmation: the confirmation
-// waits for the timeout's transaction, then moves both to sent.
-func TestSettleOutboxIsAtomic(t *testing.T) {
-	s := open(t)
-	ctx := context.Background()
-	if _, err := s.CreateRoom(ctx, Room{ID: "!r", BridgeID: "local-twitter"}); err != nil {
-		t.Fatal(err)
-	}
-	if err := s.AddOutbox(ctx, OutboxEntry{EventID: "$1", RoomID: "!r"}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.InsertEvent(ctx, &Event{ID: "$1", RoomID: "!r", Sender: "@me:hachi.local", TSMS: 1, Type: "TEXT", IsSender: true, SendStatus: "PENDING"}); err != nil {
-		t.Fatal(err)
-	}
-	paused, release := make(chan struct{}), make(chan struct{})
-	var once sync.Once
-	settleHook = func(eventID, state string) {
-		if eventID == "$1" && state == OutboxFailed {
-			once.Do(func() {
-				close(paused)
-				<-release
-			})
-		}
-	}
-	t.Cleanup(func() { settleHook = nil })
-	timedOut := make(chan bool)
-	go func() {
-		moved, _ := s.SettleOutbox(ctx, "$1", OutboxFailed, "UNKNOWN_OUTCOME", "timeout", "FAIL_PERMANENT", "")
-		timedOut <- moved
-	}()
-	<-paused // the timeout has moved the outbox, not yet the message
-	confirmed := make(chan bool)
-	go func() {
-		moved, _ := s.SettleOutbox(ctx, "$1", OutboxSent, "", "", "SUCCESS", "UNKNOWN_OUTCOME")
-		confirmed <- moved
-	}()
-	select {
-	case <-confirmed:
-		t.Fatal("the confirmation ran inside the timeout's update")
-	case <-time.After(100 * time.Millisecond):
-	}
-	close(release)
-	if !<-timedOut || !<-confirmed {
-		t.Fatal("both outcomes should apply, in turn")
-	}
-	o, _ := s.OutboxByEvent(ctx, "$1")
-	e, _ := s.GetEvent(ctx, "$1")
-	if o.State != OutboxSent || e.SendStatus != "SUCCESS" || e.SendReason != "" {
-		t.Fatalf("outbox %s, message %s %s", o.State, e.SendStatus, e.SendReason)
-	}
-	// The other order: a timeout after the confirmation changes neither record.
-	if moved, _ := s.SettleOutbox(ctx, "$1", OutboxFailed, "UNKNOWN_OUTCOME", "timeout", "FAIL_PERMANENT", ""); moved {
-		t.Fatal("a stale timeout moved a sent message")
-	}
-	if e, _ = s.GetEvent(ctx, "$1"); e.SendStatus != "SUCCESS" {
-		t.Fatalf("stale timeout overwrote the message: %s", e.SendStatus)
-	}
-	// Without the unknown reason (any network but X), a failed send stays failed.
-	if err := s.AddOutbox(ctx, OutboxEntry{EventID: "$2", RoomID: "!r"}); err != nil {
-		t.Fatal(err)
-	}
-	_, _ = s.SettleOutbox(ctx, "$2", OutboxFailed, "UNKNOWN_OUTCOME", "restart", "FAIL_PERMANENT", "")
-	if moved, _ := s.SettleOutbox(ctx, "$2", OutboxSent, "", "", "SUCCESS", ""); moved {
-		t.Fatal("a late success resurrected a send without the X rule")
 	}
 }

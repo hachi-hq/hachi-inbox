@@ -11,14 +11,19 @@ import (
 	"strings"
 	"time"
 
+	"go.mau.fi/util/variationselector"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/ids"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/store"
 )
+
+// maxPrefetch is the largest picture that is fetched by itself (a person may open one up to api.MaxMedia).
+const maxPrefetch = 25 << 20
 
 // Intent is one user acting in rooms: a ghost (someone on the network), the bridge bot, or Me
 // (double puppet).
@@ -55,6 +60,7 @@ type item struct {
 	reaction *store.Reaction
 	edit     *store.Event // ID is the target; Text, Content, Type are the new values
 	redacts  string
+	ranOut   bool // what is redacted disappeared after its time
 }
 
 // convert turns a Matrix event into a store change (nothing for events we do not show).
@@ -69,53 +75,53 @@ func (in *Intent) convert(ctx context.Context, roomID id.RoomID, evtType event.T
 		if !ok {
 			return item{}, nil
 		}
+		// The bridge library writes 👍 with a variation selector, which emoji have only where they need one (❤️): without this
+		// the owner's own 👍 from their phone is not the 👍 they press here to take it back.
 		return item{reaction: &store.Reaction{EventID: string(eventID), RoomID: string(roomID), TargetID: string(rc.RelatesTo.EventID),
-			Sender: string(in.user), Key: rc.RelatesTo.Key, TSMS: tsMS}}, nil
+			Sender: string(in.user), Key: variationselector.FullyQualify(rc.RelatesTo.Key), TSMS: tsMS}}, nil
 	case event.EventRedaction:
-		target := ""
+		it := item{}
 		if rc, ok := content.Parsed.(*event.RedactionEventContent); ok {
-			target = string(rc.Redacts)
+			// bridgev2 says it so. A picture that was opened once is another matter: that one stays, as deleted.
+			opened, _ := content.Raw["com.beeper.view_limited"].(bool)
+			it = item{redacts: string(rc.Redacts), ranOut: rc.Reason == "Message disappeared" && !opened}
 		}
-		return item{redacts: target}, nil
+		return it, nil
 	case event.EventMessage, event.EventSticker, event.EventUnstablePollStart:
 	default:
 		return item{}, nil
 	}
+	// The whole content is kept, with the extras a connector put beside it: Read reads them there.
 	raw, err := json.Marshal(content)
 	if err != nil {
 		return item{}, err
 	}
-	e := &store.Event{ID: string(eventID), RoomID: string(roomID), Sender: string(in.user), TSMS: tsMS, Content: string(raw), IsSender: in.double}
+	said := Read(evtType, raw)
+	e := &store.Event{ID: string(eventID), RoomID: string(roomID), Sender: string(in.user), TSMS: tsMS, Content: string(raw), IsSender: in.double, Type: said.Type, Text: said.Text}
+	e.ByDate, _ = content.Raw[ByDate].(bool)
 	switch c := content.Parsed.(type) {
 	case *event.MessageEventContent:
 		if target := c.RelatesTo.GetReplaceID(); target != "" {
-			newContent := c.NewContent
-			if newContent == nil {
-				newContent = c
+			var edit struct {
+				New json.RawMessage `json:"m.new_content"`
 			}
-			rawNew, _ := json.Marshal(newContent)
-			typ, text := Describe(evtType, newContent)
-			if text == "" && sharesLink(content) {
-				text = newContent.Body
+			if _ = json.Unmarshal(raw, &edit); len(edit.New) > 0 {
+				raw = edit.New
 			}
+			said := Read(evtType, raw)
 			// The media of a share fetched whole in place of its preview (bridgev2's resolve media) is
 			// no edit the owner made or sees: the message keeps its edited time.
 			if quiet, _ := content.Raw["com.beeper.dont_render_edited"].(bool); quiet {
 				tsMS = 0
 			}
-			return item{edit: &store.Event{ID: string(target), Text: text, Type: typ, Content: string(rawNew), TSMS: tsMS}}, nil
-		}
-		e.Type, e.Text = Describe(evtType, c)
-		if e.Text == "" && sharesLink(content) {
-			e.Text = c.Body
+			return item{edit: &store.Event{ID: string(target), Text: said.Text, Type: said.Type, Content: string(raw), TSMS: tsMS}}, nil
 		}
 		e.ReplyTo = string(c.RelatesTo.GetReplyTo())
 		if c.Mentions != nil && (c.Mentions.Room || c.Mentions.Has(Me)) {
 			e.MentionsMe = true
 		}
-	case *event.PollStartEventContent:
-		e.Type, e.Text = "TEXT", c.PollStart.Question.Text
-	default:
+	}
+	if e.Type == "" {
 		e.Type = "TEXT"
 	}
 	return item{event: e}, nil
@@ -141,57 +147,15 @@ func (in *Intent) apply(ctx context.Context, it item) error {
 			return err
 		}
 		err := st.RedactEvent(ctx, it.redacts)
+		if err == nil && it.ranOut {
+			err = st.HideEvent(ctx, it.redacts)
+		}
 		if errors.Is(err, store.ErrNotFound) {
 			return nil
 		}
 		return err
 	}
 	return nil
-}
-
-// sharesLink tells Meta's share of a post or reel (external_url beside the content, or beside the
-// new content of an edit): its body is the link even on the media fetched whole, where Matrix would
-// have the file name (mautrix-meta puts the link in body and leaves filename empty).
-func sharesLink(content *event.Content) bool {
-	if u, _ := content.Raw["external_url"].(string); u != "" {
-		return true
-	}
-	nc, _ := content.Raw["m.new_content"].(map[string]any)
-	u, _ := nc["external_url"].(string)
-	return u != ""
-}
-
-// Describe is the Beeper message type and the text a message shows. Media keep only a caption
-// (Matrix puts the file name in body when there is none).
-func Describe(evtType event.Type, c *event.MessageEventContent) (typ, text string) {
-	text = c.Body
-	if evtType == event.EventSticker {
-		return "STICKER", ""
-	}
-	isMedia := true
-	switch c.MsgType {
-	case event.MsgImage:
-		typ = "IMAGE"
-	case event.MsgVideo:
-		typ = "VIDEO"
-	case event.MsgAudio:
-		typ = "AUDIO"
-		if c.MSC3245Voice != nil {
-			typ = "VOICE"
-		}
-	case event.MsgFile:
-		typ = "FILE"
-	case event.MsgNotice:
-		typ, isMedia = "NOTICE", false
-	case event.MsgLocation:
-		typ, isMedia = "LOCATION", false
-	default:
-		typ, isMedia = "TEXT", false
-	}
-	if isMedia && (c.FileName == "" || c.FileName == c.Body) {
-		text = ""
-	}
-	return typ, text
 }
 
 func (in *Intent) SendMessage(ctx context.Context, roomID id.RoomID, evtType event.Type, content *event.Content, extra *bridgev2.MatrixSendExtra) (*mautrix.RespSendEvent, error) {
@@ -230,9 +194,9 @@ func (in *Intent) SendMessage(ctx context.Context, roomID id.RoomID, evtType eve
 		in.typing(roomID, 0)
 	}
 	// A picture or a sticker that came now (not history: that is BatchSend) is fetched at once, so it shows
-	// without a wait; videos, voice notes and files wait to be opened.
+	// without a wait; videos, voice notes, files and a picture as big as those wait to be opened.
 	if it.event != nil && (it.event.Type == "IMAGE" || it.event.Type == "STICKER") && in.m.Hooks.Prefetch != nil {
-		if c, ok := content.Parsed.(*event.MessageEventContent); ok {
+		if c, ok := content.Parsed.(*event.MessageEventContent); ok && c.GetInfo().Size <= maxPrefetch {
 			uri := string(c.URL)
 			if uri == "" && c.File != nil {
 				uri = string(c.File.URL)
@@ -250,9 +214,8 @@ func (in *Intent) SendState(ctx context.Context, roomID id.RoomID, evtType event
 	return &mautrix.RespSendEvent{EventID: id.EventID(ids.Random("$"))}, nil
 }
 
-// applyState keeps the state the API shows: name, topic, avatar, members, power levels and, with MessageRequests,
-// whether the chat is a message request (bridgev2's bridge info, m.bridge and uk.half-shot.bridge alike: the room's
-// creation and every UpdateBridgeInfo, which bridgev2 calls when a request is accepted, by a reply or on the network).
+// applyState keeps the state the API shows: name, topic, avatar, members, power levels and what the bridge info says
+// (keepPortal; m.bridge and uk.half-shot.bridge alike: the room's creation and every UpdateBridgeInfo).
 func (m *Matrix) applyState(ctx context.Context, roomID id.RoomID, evtType event.Type, stateKey string, content *event.Content) {
 	evtType.Class = event.StateEventType
 	parse(content, evtType)
@@ -280,9 +243,13 @@ func (m *Matrix) applyState(ctx context.Context, roomID id.RoomID, evtType event
 		_ = m.Store.SetRoomField(ctx, room, "power_levels", string(raw))
 		_ = m.Store.SetRoomField(ctx, room, "read_only", readOnly(c))
 	case *event.BridgeEventContent:
-		if m.MessageRequests {
-			_ = m.Store.SetRoomField(ctx, room, "message_request", c.Channel.MessageRequest)
+		var p *database.Portal
+		if key, ok := m.portalKey(ctx, roomID); ok && m.Br != nil {
+			if portal, _ := m.Br.GetExistingPortalByKey(ctx, key); portal != nil {
+				p = portal.Portal
+			}
 		}
+		m.keepPortal(ctx, room, c.BeeperRoomTypeV2 == string(database.RoomTypeSpace), c.Channel.MessageRequest, p)
 	}
 }
 
@@ -531,9 +498,6 @@ func (in *Intent) CreateRoom(ctx context.Context, req *mautrix.ReqCreateRoom) (i
 	if key, ok := in.m.portalKey(ctx, roomID); ok {
 		r.PortalID, r.Receiver = string(key.ID), string(key.Receiver)
 	}
-	if t, _ := req.CreationContent["type"].(string); t == string(event.RoomTypeSpace) {
-		r.IsSpace = true
-	}
 	if _, err := in.m.Store.CreateRoom(ctx, r); err != nil {
 		return "", err
 	}
@@ -580,14 +544,11 @@ func (in *Intent) TagRoom(ctx context.Context, roomID id.RoomID, tag event.RoomT
 	if !in.double {
 		return nil
 	}
-	switch tag {
-	case event.RoomTagFavourite:
-		return in.m.Store.SetInbox(ctx, string(roomID), "pinned", isTagged, false)
-	case event.RoomTagLowPriority:
-		// Beeper's archive is the m.lowpriority tag.
-		return in.m.Store.SetInbox(ctx, string(roomID), "archived", isTagged, false)
+	// A chat has one tag or none ("" untags it). Beeper's archive is the m.lowpriority tag.
+	if err := in.m.Store.SetInboxFromNetwork(ctx, string(roomID), "pinned", isTagged && tag == event.RoomTagFavourite); err != nil {
+		return err
 	}
-	return nil
+	return in.m.Store.SetInboxFromNetwork(ctx, string(roomID), "archived", isTagged && tag == event.RoomTagLowPriority)
 }
 
 func (in *Intent) MuteRoom(ctx context.Context, roomID id.RoomID, until time.Time) error {
@@ -601,7 +562,7 @@ func (in *Intent) MuteRoom(ctx context.Context, roomID id.RoomID, until time.Tim
 			ms = 1<<62 - 1
 		}
 	}
-	return in.m.Store.SetInbox(ctx, string(roomID), "muted_until_ms", ms, false)
+	return in.m.Store.SetInboxFromNetwork(ctx, string(roomID), "muted_until_ms", ms)
 }
 
 func (in *Intent) GetEvent(ctx context.Context, roomID id.RoomID, eventID id.EventID) (*event.Event, error) {

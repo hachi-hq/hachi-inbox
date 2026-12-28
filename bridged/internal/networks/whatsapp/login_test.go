@@ -3,6 +3,7 @@ package whatsapp
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"strings"
 	"sync"
@@ -13,6 +14,7 @@ import (
 	"go.mau.fi/mautrix-whatsapp/pkg/connector"
 	"go.mau.fi/whatsmeow"
 	"go.mau.fi/whatsmeow/types/events"
+	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
 	"maunium.net/go/mautrix/bridgev2/database"
 )
@@ -72,9 +74,17 @@ func shown(id string, typ bridgev2.LoginDisplayType, data string) *bridgev2.Logi
 
 func (f *fake) name() string { return string(rune('0' + f.n)) }
 
+// failed is how the connector gives a request to WhatsApp that failed: under a Matrix error of its own words.
+func failed(err error) error {
+	if codeOf(err) != "" {
+		return err
+	}
+	return fmt.Errorf("%w: %w", bridgev2.RespError(mautrix.MUnknown.WithMessage("Request to WhatsApp failed")), err)
+}
+
 func (f *fake) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 	if f.start != nil {
-		return nil, f.start
+		return nil, failed(f.start)
 	}
 	if f.phone {
 		return &bridgev2.LoginStep{Type: bridgev2.LoginStepTypeUserInput, StepID: connector.LoginStepIDPhoneNumber}, nil
@@ -86,11 +96,11 @@ func (f *fake) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 // As the connector's: it connects at each submit, and a second one on the same process is refused.
 func (f *fake) SubmitUserInput(ctx context.Context, in map[string]string) (*bridgev2.LoginStep, error) {
 	if f.connected {
-		return nil, whatsmeow.ErrAlreadyConnected
+		return nil, failed(whatsmeow.ErrAlreadyConnected)
 	}
 	f.connected = true
 	if f.submit != nil {
-		return nil, f.submit
+		return nil, failed(f.submit)
 	}
 	return shown(connector.LoginStepIDCode, bridgev2.LoginDisplayTypeCode, "code-"+f.name()+"-"+in["phone_number"]), nil
 }

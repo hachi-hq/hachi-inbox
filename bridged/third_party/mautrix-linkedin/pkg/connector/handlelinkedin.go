@@ -155,14 +155,12 @@ func (l *LinkedInClient) onRealtimeMessage(ctx context.Context, msg linkedingo.M
 		ConvertEditFunc:    l.convertEditToMatrix,
 	}
 	switch msg.MessageBodyRenderFormat {
-	case linkedingo.MessageBodyRenderFormatDefault:
+	case linkedingo.MessageBodyRenderFormatDefault, linkedingo.MessageBodyRenderFormatSystem:
 		evt.EventMeta = meta.WithType(bridgev2.RemoteEventMessage)
 	case linkedingo.MessageBodyRenderFormatEdited:
 		evt.EventMeta = meta.WithType(bridgev2.RemoteEventEdit)
-	case linkedingo.MessageBodyRenderFormatSystem:
-		log.Info().Msg("Ignoring system message")
-		return
-	default:
+	default: // Hachi patch: shown, not dropped
+		evt.EventMeta = meta.WithType(bridgev2.RemoteEventMessage)
 		log.Warn().Str("message_body_render_format", string(msg.MessageBodyRenderFormat)).Msg("Unknown render format")
 	}
 	l.main.Bridge.QueueRemoteEvent(l.userLogin, &evt)

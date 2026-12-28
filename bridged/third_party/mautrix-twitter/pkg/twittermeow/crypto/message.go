@@ -351,6 +351,7 @@ type MessageBuilder struct {
 	text           string
 	attachments    []*payload.MessageAttachment
 	replyTo        *payload.ReplyingToPreview
+	quickReply     *payload.QuickReply // Hachi (task #602)
 	entities       []*payload.RichTextEntity
 	reactionAdd    *payload.MessageReactionAdd
 	reactionRemove *payload.MessageReactionRemove
@@ -460,6 +461,12 @@ func (b *MessageBuilder) SetReplyTo(reply *payload.ReplyingToPreview) *MessageBu
 	return b
 }
 
+// SetQuickReply (Hachi, task #602) says which of a message's choices this answer is.
+func (b *MessageBuilder) SetQuickReply(answer *payload.QuickReply) *MessageBuilder {
+	b.quickReply = answer
+	return b
+}
+
 // SetEntities sets rich text entities.
 func (b *MessageBuilder) SetEntities(entities []*payload.RichTextEntity) *MessageBuilder {
 	b.entities = entities
@@ -532,6 +539,7 @@ func (b *MessageBuilder) Build(ctx context.Context) (*payload.MessageEvent, erro
 			Attachments:       b.attachments,
 			Entities:          b.entities,
 			ReplyingToPreview: b.replyTo,
+			QuickReply:        b.quickReply,
 		}
 
 		// Ensure SentFrom is set (default to 1)
@@ -650,6 +658,7 @@ func (b *MessageBuilder) BuildContentsOnly(ctx context.Context) (contentsHex, ke
 		Attachments:       b.attachments,
 		Entities:          b.entities,
 		ReplyingToPreview: b.replyTo,
+		QuickReply:        b.quickReply,
 	}
 
 	contentsHex, err = EncryptMessageContents(contents, convKey)

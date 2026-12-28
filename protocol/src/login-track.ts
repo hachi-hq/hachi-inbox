@@ -26,7 +26,7 @@ export const WHATSAPP_LOGIN_SCREENS = [
 /** Telegram's: the ids of the states in bridged/internal/networks/telegram/login_states.json, one to one. */
 export const TELEGRAM_LOGIN_SCREENS = [
   "start", "reconnect", "preparing", "inbox-getting-ready", "start-refused", "start-conflict", "hachi-problem", "page-outdated",
-  "plan-limit", "account-gone", "self-hosted", "qr", "qr-renewed", "qr-failed", "phone-number", "number-short", "number-sent",
+  "account-gone", "self-hosted", "qr", "qr-renewed", "qr-failed", "phone-number", "number-short", "number-sent",
   "number-refused", "number-banned", "not-registered", "email-required", "code-not-sent", "code-flood", "code-app", "code-sms",
   "code-call", "code-email", "code-fragment", "code-word", "code-options", "code-checking", "wrong-code", "code-expired",
   "password", "password-checking", "wrong-password", "password-forgot", "password-not-checked", "finishing",
@@ -86,7 +86,7 @@ export const X_LOGIN_SCREENS = [
   "passcode-phone-left", "connected", "phone-connected", "connected-load-fails", "reconnect-passcode-only",
   "reconnect-minute-wait", "reconnect-other-account", "second-account", "account-gone", "mac-window", "mac-window-closed",
   "mac-window-missing", "ext-offer", "ext-finish-on-x", "ext-cannot-read", "network-lost", "inbox-offline", "check-failing",
-  "start-refused", "start-conflict", "inbox-restarting", "no-secure-connection", "page-outdated", "plan-limit", "not-offered",
+  "start-refused", "start-conflict", "inbox-restarting", "no-secure-connection", "page-outdated", "not-offered",
   "old-app", "expired", "replaced", "cancelled", "page-closed", "never-seen",
 ] as const;
 

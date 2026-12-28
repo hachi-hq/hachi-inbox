@@ -103,7 +103,12 @@ func (h *harness) must(method, path string, body any, out any, headers ...string
 
 func eventually(t *testing.T, what string, fn func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	within(t, 5*time.Second, what, fn)
+}
+
+func within(t *testing.T, d time.Duration, what string, fn func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(d)
 	for !fn() {
 		if time.Now().After(deadline) {
 			t.Fatalf("timed out waiting for %s", what)
@@ -129,6 +134,7 @@ func (h *harness) ws(since *int64) *wsConn {
 	if err != nil {
 		h.t.Fatal(err)
 	}
+	c.SetReadLimit(-1) // a burst of messages is one event, over the default 32 KiB
 	w := &wsConn{t: h.t, c: c, msgs: make(chan obj, 1000)}
 	go func() {
 		for {
@@ -507,16 +513,6 @@ func TestEndToEnd(t *testing.T) {
 		t.Fatalf("search dateAfter: %+v", found.Items)
 	}
 
-	// Draft: refused over a non-empty one.
-	h.must("PATCH", "/v1/chats/"+esc(chatID), obj{"draft": obj{"text": "half typed"}}, nil)
-	if st := h.do("PATCH", "/v1/chats/"+esc(chatID), obj{"draft": obj{"text": "agent draft"}}, nil); st != 409 {
-		t.Fatalf("draft over draft: %d", st)
-	}
-	h.must("PATCH", "/v1/chats/"+esc(chatID), obj{"draft": nil}, &c)
-	if c["draft"] != nil {
-		t.Fatalf("draft cleared: %v", c)
-	}
-
 	// Attachments both ways. An empty file is refused (a network would send media that cannot open).
 	if st, code := h.uploadStatus("empty.png", "image/png", nil); st != 400 || code != "VALIDATION_ERROR" {
 		t.Fatalf("empty upload: %d %s", st, code)
@@ -550,12 +546,13 @@ func TestEndToEnd(t *testing.T) {
 	}
 
 	// A refused send fails (FAIL_PERMANENT) instead of hanging pending.
-	h.must("POST", "/v1/chats/"+esc(chatID)+"/messages", obj{"text": fakenet.FailText}, &sent)
-	eventually(t, "send failure", func() bool {
-		h.must("GET", "/v1/chats/"+esc(chatID)+"/messages/"+esc(sent["pendingMessageID"].(string)), nil, &m)
-		ss, _ := m["sendStatus"].(obj)
-		return ss != nil && ss["status"] == "FAIL_PERMANENT"
-	})
+	if st := h.do("POST", "/v1/chats/"+esc(chatID)+"/messages", obj{"text": fakenet.FailText}, &sent); st != 403 || sent["code"] != "NOT_SENT" {
+		t.Fatalf("refused send: %d %v", st, sent)
+	}
+	h.must("GET", "/v1/chats/"+esc(chatID)+"/messages", nil, &msgs)
+	if ss, _ := msgs.Items[0]["sendStatus"].(obj); ss["status"] != "FAIL_PERMANENT" {
+		t.Fatalf("refused send: %v", msgs.Items[0])
+	}
 
 	// Replay: a new socket asking for everything since seq 0 gets the history again.
 	zero := int64(0)

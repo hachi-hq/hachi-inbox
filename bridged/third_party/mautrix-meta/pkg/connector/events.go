@@ -20,6 +20,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
+	"github.com/hachi-hq/hachi-inbox/bridged/msgpart"
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/methods"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -294,7 +295,7 @@ func (evt *FBEditEvent) GetTargetMessage() networkid.MessageID {
 }
 
 func (evt *FBEditEvent) ConvertEdit(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, existing []*database.Message) (*bridgev2.ConvertedEdit, error) {
-	textPart := existing[0] // TODO: Figure out a better way to get the text part, esp. if there are attachments etc.
+	textPart := wordsPart(existing)
 	converted := evt.m.Main.mergeEditedCaption(ctx, portal, textPart, &bridgev2.ConvertedMessagePart{
 		Type:    event.EventMessage,
 		Content: evt.m.Main.MsgConv.MetaToMatrixText(ctx, evt.Text, nil),
@@ -600,17 +601,15 @@ func (evt *WAMessageEvent) HandleExisting(ctx context.Context, portal *bridgev2.
 }
 
 func (evt *WAMessageEvent) ConvertEdit(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI, existing []*database.Message) (*bridgev2.ConvertedEdit, error) {
-	if len(existing) > 1 {
-		zerolog.Ctx(ctx).Warn().Msg("Got edit to message with multiple parts")
-	}
 	switch typedMsg := evt.Message.(type) {
 	case *waConsumerApplication.ConsumerApplication:
 		editMsg := typedMsg.GetPayload().GetContent().GetEditMessage()
-		if existing[0].Metadata.(*metaid.MessageMetadata).EditTimestamp >= editMsg.GetTimestampMS() {
+		if wordsPart(existing).Metadata.(*metaid.MessageMetadata).EditTimestamp >= editMsg.GetTimestampMS() {
 			return nil, fmt.Errorf("%w: duplicate edit", bridgev2.ErrIgnoringRemoteEvent)
 		}
-		converted := evt.m.Main.mergeEditedCaption(ctx, portal, existing[0], evt.m.Main.MsgConv.WhatsAppTextToMatrix(ctx, editMsg.GetMessage()))
-		editPart := converted.ToEditPart(existing[0])
+		target := wordsPart(existing)
+		converted := evt.m.Main.mergeEditedCaption(ctx, portal, target, evt.m.Main.MsgConv.WhatsAppTextToMatrix(ctx, editMsg.GetMessage()))
+		editPart := converted.ToEditPart(target)
 		editPart.Part.Metadata.(*metaid.MessageMetadata).EditTimestamp = editMsg.GetTimestampMS()
 		return &bridgev2.ConvertedEdit{
 			ModifiedParts: []*bridgev2.ConvertedEditPart{editPart},
@@ -935,18 +934,10 @@ func (evt *WAUndecryptableMessage) GetStreamOrder() int64 {
 }
 
 func (evt *WAUndecryptableMessage) ConvertMessage(ctx context.Context, portal *bridgev2.Portal, intent bridgev2.MatrixAPI) (*bridgev2.ConvertedMessage, error) {
+	part := msgpart.Of(msgpart.Unreadable, "")
+	part.DBMetadata = &metaid.MessageMetadata{DecryptionFailed: true}
 	return &bridgev2.ConvertedMessage{
-		Parts: []*bridgev2.ConvertedMessagePart{{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgNotice,
-				Body:    "Decrypting message failed, waiting for sender to re-send...",
-			},
-			Extra: map[string]any{
-				"fi.mau.meta.undecryptable": true,
-			},
-			DBMetadata: &metaid.MessageMetadata{DecryptionFailed: true},
-		}},
+		Parts:     []*bridgev2.ConvertedMessagePart{part},
 		Disappear: portal.Disappear,
 	}, nil
 }

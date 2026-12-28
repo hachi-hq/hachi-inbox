@@ -8,6 +8,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/rs/zerolog"
@@ -492,7 +493,6 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 	result.keyStoreFailedCount = missingKeyStoreFailedCount
 
 	var keyChangeEventCount, nonMessageEventCount, convertFailedCount int
-	skipReasonCounts := make(map[string]int)
 
 	events := make([]*payload.MessageEvent, 0, len(page.EncodedMessageEvents))
 	for _, enc := range page.EncodedMessageEvents {
@@ -518,39 +518,28 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 		events = append(events, evt)
 	}
 
+	askForKeys := sync.OnceValue(func() error { return tc.client.RefreshConversationKeys(ctx, conversationID) })
 	for _, evt := range events {
-		if evt.Detail.MessageCreateEvent == nil {
+		// Hachi (task #602): the live events' reader.
+		if !twittermeow.StandsInChat(evt.Detail) {
 			nonMessageEventCount++
 			continue
 		}
-
-		msg, ts, streamOrder, skipReason := tc.decodeXChatMessageCreateForBackfill(ctx, conversationID, evt)
-		if skipReason == xchatSkipReasonNewEncryption {
-			skipReasonCounts[skipReason]++
-			seqID := ptr.Val(evt.SequenceId)
-			ts = methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec))
-			if seqID == "" || anchor != nil && (MakeMessageID(seqID) == anchor.ID || ts.Before(anchor.Timestamp)) {
-				continue
-			}
-			result.messages = append(result.messages, &bridgev2.BackfillMessage{
-				ConvertedMessage: unsupportedEncryptionNotice(),
-				Sender:           tc.MakeEventSender(ptr.Val(evt.SenderId)),
-				ID:               MakeMessageID(seqID),
-				TxnID:            networkid.TransactionID(seqID),
-				Timestamp:        ts,
-				StreamOrder:      methods.ParseSnowflakeInt(seqID),
+		msg, _, err := tc.client.DecodeChatEvent(ctx, evt, askForKeys)
+		if errors.Is(err, crypto.ErrKeyNotFound) && result.keyStoreFailedCount == 0 {
+			// Neither the page nor X itself has the key for us.
+			msg, err = twittermeow.Unreadable(evt), nil
+		}
+		if err != nil {
+			result.unconvertedMessages = append(result.unconvertedMessages, xchatUnconvertedMessage{
+				timestamp: methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec)),
 			})
 			continue
 		} else if msg == nil {
-			skipReasonCounts[skipReason]++
-			if isCriticalXChatBackfillSkip(skipReason) {
-				result.unconvertedMessages = append(result.unconvertedMessages, xchatUnconvertedMessage{
-					timestamp: methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec)),
-				})
-			}
+			nonMessageEventCount++
 			continue
 		}
-
+		ts := methods.ParseMsecTimestamp(msg.Time)
 		originalTS := ts
 		msgID := msg.SequenceID
 		if msgID == "" {
@@ -582,17 +571,13 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 			continue
 		}
 
-		if streamOrder == 0 && msgID != "" {
-			streamOrder = methods.ParseSnowflakeInt(msgID)
-		}
-
 		result.messages = append(result.messages, &bridgev2.BackfillMessage{
 			ConvertedMessage: converted,
 			Sender:           tc.MakeEventSender(msg.MessageData.SenderID),
 			ID:               MakeMessageID(msgID),
 			TxnID:            tc.backfillTransactionID(ctx, portal.PortalKey, forward, msg.MessageData.SenderID, msg.RequestID, msgID, ts),
 			Timestamp:        ts,
-			StreamOrder:      streamOrder,
+			StreamOrder:      methods.ParseSnowflakeInt(msgID),
 		})
 
 		if ptr.Val(evt.SequenceId) == "" {
@@ -612,7 +597,7 @@ func (tc *TwitterClient) fetchXChatPage(ctx context.Context, portal *bridgev2.Po
 		Int("decode_failed_count", result.decodeFailedCount).
 		Int("key_change_event_count", keyChangeEventCount).
 		Int("non_message_event_count", nonMessageEventCount).
-		Interface("message_skip_reason_counts", skipReasonCounts).
+		Int("unconverted_message_count", len(result.unconvertedMessages)).
 		Int("convert_failed_count", convertFailedCount).
 		Int("converted_message_count", len(result.messages)).
 		Str("next_cursor", result.nextCursor).
@@ -628,124 +613,6 @@ func ensureRESTFallbackCursor(resp *bridgev2.FetchMessagesResponse) *bridgev2.Fe
 	}
 	resp.Cursor = networkid.PaginationCursor(restPaginationCursorPrefix + string(resp.Cursor))
 	return resp
-}
-
-const (
-	xchatSkipReasonEmptyContents = "empty_contents"
-	xchatSkipReasonUserMetadata  = "user_metadata"
-	xchatSkipReasonKeyMissing    = "key_missing"
-	xchatSkipReasonKeyLoadFailed = "key_load_failed"
-	xchatSkipReasonDecryptFailed = "decrypt_failed"
-	xchatSkipReasonUndecryptable = "undecryptable"
-	xchatSkipReasonParseFailed   = "parse_failed"
-	xchatSkipReasonEmptyEntry    = "empty_entry"
-	xchatSkipReasonNoContent     = "no_content"
-	xchatSkipReasonConvertFailed = "convert_failed"
-	xchatSkipReasonNewEncryption = "unsupported_encryption"
-)
-
-func isCriticalXChatBackfillSkip(reason string) bool {
-	switch reason {
-	case xchatSkipReasonKeyLoadFailed,
-		xchatSkipReasonDecryptFailed,
-		xchatSkipReasonParseFailed,
-		xchatSkipReasonConvertFailed:
-		return true
-	default:
-		return false
-	}
-}
-
-func isEncryptedXChatBackfillMessage(mce *payload.MessageCreateEvent) bool {
-	return mce != nil && ptr.Val(mce.ConversationKeyVersion) != ""
-}
-
-func (tc *TwitterClient) decodeXChatMessageCreateForBackfill(ctx context.Context, conversationID string, evt *payload.MessageEvent) (*types.Message, time.Time, int64, string) {
-	mce := evt.Detail.MessageCreateEvent
-	keyVersion := ptr.Val(mce.ConversationKeyVersion)
-	contentsBytes := mce.Contents
-	isUserMetadata := isEncryptedXChatBackfillMessage(mce) && mce.IsUserMetadata()
-
-	if !crypto.SupportsContentsEncryption(mce) {
-		if isUserMetadata {
-			return nil, time.Time{}, 0, xchatSkipReasonUserMetadata
-		}
-		return nil, time.Time{}, 0, xchatSkipReasonNewEncryption
-	}
-	if len(contentsBytes) == 0 {
-		if isUserMetadata {
-			return nil, time.Time{}, 0, xchatSkipReasonDecryptFailed
-		}
-		return nil, time.Time{}, 0, xchatSkipReasonEmptyContents
-	}
-
-	var entry *payload.MessageEntryContents
-
-	if isEncryptedXChatBackfillMessage(mce) {
-		km := tc.client.GetKeyManager()
-		convKey, err := km.GetConversationKey(ctx, conversationID, keyVersion)
-		if errors.Is(err, crypto.ErrKeyNotFound) || (err == nil && (convKey == nil || len(convKey.Key) == 0)) {
-			return nil, time.Time{}, 0, xchatSkipReasonKeyMissing
-		} else if err != nil {
-			return nil, time.Time{}, 0, xchatSkipReasonKeyLoadFailed
-		}
-
-		debugLog := zerolog.Ctx(ctx).With().
-			Str("component", "xchat_backfill_decrypt").
-			Str("conversation_id", conversationID).
-			Str("key_version", keyVersion).
-			Int16("contents_encryption_version", ptr.Val(mce.ContentsEncryptionVersion)).
-			Logger()
-
-		contentsKey, err := crypto.MessageContentsKey(convKey.Key, evt, mce)
-		if err != nil {
-			return nil, time.Time{}, 0, xchatSkipReasonUndecryptable
-		}
-		if isUserMetadata {
-			err = crypto.DecryptUserMetadataBytes(contentsBytes, contentsKey)
-			if errors.Is(err, crypto.ErrDecryptFailed) {
-				return nil, time.Time{}, 0, xchatSkipReasonUndecryptable
-			} else if err != nil {
-				return nil, time.Time{}, 0, xchatSkipReasonDecryptFailed
-			}
-			return nil, time.Time{}, 0, xchatSkipReasonUserMetadata
-		}
-
-		decrypted, err := crypto.DecryptMessageEntryContentsBytesDebug(contentsBytes, contentsKey, &debugLog)
-		if errors.Is(err, crypto.ErrDecryptFailed) {
-			return nil, time.Time{}, 0, xchatSkipReasonUndecryptable
-		} else if err != nil {
-			return nil, time.Time{}, 0, xchatSkipReasonDecryptFailed
-		}
-		entry = decrypted
-	} else {
-		parsed, err := crypto.ParseMessageEntryContentsBytes(contentsBytes)
-		if err != nil {
-			return nil, time.Time{}, 0, xchatSkipReasonParseFailed
-		}
-		entry = parsed
-	}
-	if entry == nil || entry.Message == nil {
-		return nil, time.Time{}, 0, xchatSkipReasonEmptyEntry
-	}
-
-	if entry.Message.MessageText == nil && len(entry.Message.Attachments) == 0 && !twittermeow.HasForwardedText(entry.Message.ForwardedMessage) {
-		return nil, time.Time{}, 0, xchatSkipReasonNoContent
-	}
-
-	msg := twittermeow.ConvertXChatMessageContentsToMessage(evt, entry.Message, keyVersion)
-	if msg == nil {
-		return nil, time.Time{}, 0, xchatSkipReasonConvertFailed
-	}
-
-	msgID := msg.SequenceID
-	if msgID == "" {
-		msgID = msg.ID
-	}
-
-	ts := methods.ParseMsecTimestamp(msg.Time)
-	streamOrder := methods.ParseSnowflakeInt(msgID)
-	return msg, ts, streamOrder, ""
 }
 
 func (tc *TwitterClient) storeConversationKeyFromChangeEvent(ctx context.Context, evt *payload.MessageEvent, ckce *payload.ConversationKeyChangeEvent) error {

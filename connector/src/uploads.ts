@@ -4,7 +4,7 @@
 // (send_message / compose_email attachmentId), kept with an agent's draft (draft_store_set_text) or with an agent's
 // compose_email approval until the owner decides (upload_store_hold).
 // One .bin file per upload and an index.json (name, type, size, owner tag, times), each 0600 in a
-// 0700 directory; bounded in count and bytes. An upload is forgotten once it is sent, discarded or
+// 0700 directory; bounded in count and bytes. An upload is forgotten once an email took it, or it is discarded or
 // handled with its draft, UPLOAD_TTL_MS (1 h) after it began unless it is on a draft, and with its
 // draft at the latest DRAFT_KEEP_MS (7 days) after that was made. The owner can read a finished one
 // back to preview it (upload_store_read, "upload-read.v1"): a read changes nothing, not even its time.
@@ -27,7 +27,7 @@ import {
 } from "@j-inbox/protocol";
 import { writeAtomic } from "./config.ts";
 
-type Entry = UploadInfo & { owner: string; received: number; next: number; ready: boolean; createdAt: number; expiresAt: number; draftId?: string };
+type Entry = UploadInfo & { owner: string; received: number; next: number; ready: boolean; createdAt: number; expiresAt: number; draftId?: string; sent?: true };
 
 const MAX_INDEX_BYTES = 1024 * 1024;
 
@@ -108,11 +108,11 @@ export class UploadStore {
       if (!j || j.v !== 1 || !Array.isArray(j.entries)) return;
       for (const e of j.entries.slice(-this.max)) {
         if (!e || typeof e !== "object") continue;
-        const { owner, received, next, ready, createdAt, expiresAt, draftId, ...info } = e as Record<string, unknown>;
+        const { owner, received, next, ready, createdAt, expiresAt, draftId, sent, ...info } = e as Record<string, unknown>;
         const i = parse(uploadInfo, info);
         const nums = [received, next, createdAt, expiresAt].every((t) => Number.isSafeInteger(t) && (t as number) >= 0);
         if (!i.ok || !nums || !parse(uploadOwner, owner).ok || typeof ready !== "boolean" || (draftId !== undefined && typeof draftId !== "string")) continue;
-        this.entries.set(i.value.uploadId, { ...i.value, owner: owner as string, received: received as number, next: next as number, ready, createdAt: createdAt as number, expiresAt: expiresAt as number, ...(draftId ? { draftId: draftId as string } : {}) });
+        this.entries.set(i.value.uploadId, { ...i.value, owner: owner as string, received: received as number, next: next as number, ready, createdAt: createdAt as number, expiresAt: expiresAt as number, ...(draftId ? { draftId: draftId as string } : {}), ...(sent === true ? { sent } : {}) });
       }
     } catch {
       // An unreadable index is ignored (and replaced on the next write); purge() removes the orphaned files.
@@ -157,13 +157,27 @@ export class UploadStore {
     return changed;
   }
 
+  private held(): number {
+    return [...this.entries.values()].reduce((n, e) => n + e.size, 0);
+  }
+
+  /** A chat message took it. It stays until its time runs out: the same send, asked again after a lost answer, names it again. */
+  sent(id: string) {
+    const e = this.entries.get(id);
+    if (e) e.sent = true;
+    this.saveQuietly();
+  }
+
   /** upload_store_begin: a new, empty upload. */
   begin(p: { uploadId: string; owner: string; fileName: string; mimeType: string; size: number }): void {
     this.purge();
     if (this.entries.has(p.uploadId) || this.blocked.has(p.uploadId)) throw refuse("CONFLICT", "This upload exists already.");
+    // One a chat message has taken stays only for the same send asked again: it gives way first, the oldest before the others.
+    const full = () => this.entries.size >= this.max || this.held() + p.size > this.maxBytes;
+    const sent = [...this.entries.values()].filter((e) => e.sent);
+    while (full() && sent.length) this.delete([sent.shift()!.uploadId]);
     if (this.entries.size >= this.max) throw refuse("TOO_LARGE", "Too many files are waiting to be sent from this computer. Send or discard some first.");
-    const total = [...this.entries.values()].reduce((n, e) => n + e.size, 0);
-    if (total + p.size > this.maxBytes) throw refuse("TOO_LARGE", "The files waiting to be sent from this computer are too large together. Send or discard some first.");
+    if (this.held() + p.size > this.maxBytes) throw refuse("TOO_LARGE", "The files waiting to be sent from this computer are too large together. Send or discard some first.");
     const now = this.now();
     const e: Entry = { uploadId: p.uploadId, fileName: p.fileName, mimeType: p.mimeType, size: p.size, owner: p.owner, received: 0, next: 0, ready: false, createdAt: now, expiresAt: now + this.ttl };
     if (this.o.dir) {

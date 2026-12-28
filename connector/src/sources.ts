@@ -12,7 +12,7 @@ import {
   OUTLOOK_NETWORK, isOutlookID, isMailID, parseOutlookChatID,
   GMAIL_NETWORK,
   MAX_MAIL_SIGNATURE_TEXT,
-  MAX_MEDIA_BYTES,
+  MAX_UPLOAD_BYTES,
   READ_CHAT_DEFAULT_LIMIT,
   gmailAccountID,
   gmailChatID,
@@ -242,7 +242,7 @@ export function createRouter(o: RouterOptions) {
       const parts = await Promise.all([
         (async () => {
           try {
-            const r = await b.internals.unreadCollect(limit, ctx, p.skipReadUpTo);
+            const r = await b.internals.unreadCollect(ctx, p.skipReadUpTo);
             return { rank: 0, items: r.all.map((x) => ({ value: x.value, time: activityMs(x.value), key: x.value.id, urls: x.urls })), truncated: r.hasMore };
           } catch (e) {
             if (e instanceof RequestAborted) throw e;
@@ -352,7 +352,7 @@ export function createRouter(o: RouterOptions) {
     return { ok: true, data: { fileName: f.fileName, mimeType: f.mimeType, bytes: f.bytes } };
   }
 
-  /** Task #356: several files of one email (attachmentIds) from the upload store, all together at most MAX_MEDIA_BYTES. */
+  /** Task #356: several files of one email (attachmentIds) from the upload store, all together at most MAX_UPLOAD_BYTES. */
   function emailFiles(ids: readonly string[] | undefined): Outcome<OutgoingFile[]> {
     if (!ids?.length) return { ok: true, data: [] };
     if (!o.uploads) return err("NOT_SUPPORTED", "This connector cannot send files.");
@@ -361,7 +361,7 @@ export function createRouter(o: RouterOptions) {
     for (const id of new Set(ids)) {
       const f = o.uploads.read(id);
       total += f.bytes.length;
-      if (total > MAX_MEDIA_BYTES) return err("TOO_LARGE", `These files are larger than an email may carry (${MAX_MEDIA_BYTES / (1024 * 1024)} MiB all together).`);
+      if (total > MAX_UPLOAD_BYTES) return err("TOO_LARGE", `These files are larger than an email may carry (${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB all together).`);
       out.push({ fileName: f.fileName, mimeType: f.mimeType, bytes: f.bytes });
     }
     return { ok: true, data: out };
@@ -472,7 +472,7 @@ export function createRouter(o: RouterOptions) {
       await s.drafts.save({ chatID: p.chatID, replyToMessageID: messageID, text: p.text }, ctx);
       return { chatID: p.chatID, draftSet: true as const };
     });
-    if (!isMailID(p.chatID)) return b.draft_reply(p, ctx);
+    if (!isMailID(p.chatID)) return err("NOT_SUPPORTED", "A chat has no draft on this computer. Drafts for chats are kept in Hachi.");
     const g = gmailChat(p.chatID, true);
     if ("ok" in g) return g;
     return guarded(async () => {
@@ -533,6 +533,21 @@ export function createRouter(o: RouterOptions) {
   async function react(p: ActionParams<"react">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"react">>> {
     if (!isMailID(p.chatID)) return b.react(p, ctx);
     return err("NOT_SUPPORTED", "Email has no reactions. Reply instead.");
+  }
+
+  async function edit_message(p: ActionParams<"edit_message">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"edit_message">>> {
+    if (!isMailID(p.chatID)) return b.edit_message(p, ctx);
+    return err("NOT_SUPPORTED", "A sent email cannot be edited.");
+  }
+
+  async function unsend_message(p: Parameters<typeof b.unsend_message>[0], ctx: RequestContext = {}): Promise<Outcome<ActionResult<"unsend_message">>> {
+    if (!isMailID(p.chatID)) return b.unsend_message(p, ctx);
+    return err("NOT_SUPPORTED", "A sent email cannot be taken back.");
+  }
+
+  async function start_chat(p: ActionParams<"start_chat">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"start_chat">>> {
+    if (!isMailID(p.accountID)) return b.start_chat(p, ctx);
+    return err("NOT_SUPPORTED", "Write a new email with compose_email.");
   }
 
   async function resolve_media(p: ActionParams<"resolve_media">, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"resolve_media">>> {
@@ -756,7 +771,7 @@ export function createRouter(o: RouterOptions) {
     return { ok: true, data: { ...r.data, accounts: [...r.data.accounts.slice(0, 50 - extra.length), ...extra], networks: networks.slice(0, 50) } };
   }
 
-  return { status, list_chats, unread_summary, read_chat, search_messages, draft_reply, draft_recipient_preview, send_message, react, resolve_media, reel_stream, mark_read, archive, pin_chat, email_label, email_unsubscribe, email_draft_save, email_draft_get, email_draft_delete, mail_recipients, mail_signature, remove_account, set_account_paused, compose_email, forward_email, gmail_connect, outlook_connect, outlook_prepare, outlook_move, outlook_folders };
+  return { status, list_chats, unread_summary, read_chat, search_messages, draft_reply, draft_recipient_preview, send_message, react, edit_message, unsend_message, start_chat, resolve_media, reel_stream, mark_read, archive, pin_chat, email_label, email_unsubscribe, email_draft_save, email_draft_get, email_draft_delete, mail_recipients, mail_signature, remove_account, set_account_paused, compose_email, forward_email, gmail_connect, outlook_connect, outlook_prepare, outlook_move, outlook_folders };
 }
 
 export type Router = ReturnType<typeof createRouter>;

@@ -260,6 +260,14 @@ func (m *MetaClient) wrapChatInfo(tbl table.ThreadInfo) *bridgev2.ChatInfo {
 	dtit, ok := tbl.(*table.LSDeleteThenInsertThread)
 	if ok {
 		chatInfo.Members.TotalMemberCount = int(dtit.MemberCount)
+		chatInfo.ExtraUpdates = bridgev2.MergeExtraUpdaters(chatInfo.ExtraUpdates, func(_ context.Context, portal *bridgev2.Portal) bool { // Hachi patch
+			meta, count := portal.Metadata.(*metaid.PortalMetadata), int(dtit.MemberCount)
+			if count <= 0 || meta.MemberCount == count {
+				return false
+			}
+			meta.MemberCount = count
+			return true
+		})
 		if dtit.MuteExpireTimeMs < 0 {
 			chatInfo.UserLocal.MutedUntil = ptr.Ptr(event.MutedForever)
 		} else if dtit.MuteExpireTimeMs > 0 {

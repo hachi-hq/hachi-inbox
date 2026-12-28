@@ -137,9 +137,11 @@ func (n *notes) listen(p bridgev2.LoginProcess) {
 	}
 }
 
+// codeOf is the sign-in code err carries, if any. A Matrix code (M_UNKNOWN: the connector puts one on every request to
+// WhatsApp that failed) is none: it does not say what to tell the owner.
 func codeOf(err error) string {
 	var re bridgev2.RespError
-	if errors.As(err, &re) {
+	if errors.As(err, &re) && !strings.HasPrefix(re.ErrCode, "M_") {
 		return re.ErrCode
 	}
 	return ""

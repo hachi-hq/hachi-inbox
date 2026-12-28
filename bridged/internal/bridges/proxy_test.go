@@ -25,6 +25,15 @@ func TestMetaProxy(t *testing.T) {
 		if (err != nil) != c.bad || got != c.want {
 			t.Errorf("%q: got %q, %v", c.in, got, err)
 		}
+		// The backup address is written the same way, and is not taken for the first one.
+		t.Setenv(MetaProxyEnv, "")
+		t.Setenv(MetaProxyBackupEnv, c.in)
+		if got, err = MetaProxyBackup(); (err != nil) != c.bad || got != c.want {
+			t.Errorf("backup %q: got %q, %v", c.in, got, err)
+		}
+		if got, err = MetaProxy(); got != "" || err != nil {
+			t.Errorf("only a backup %q: got %q, %v", c.in, got, err)
+		}
 	}
 }
 

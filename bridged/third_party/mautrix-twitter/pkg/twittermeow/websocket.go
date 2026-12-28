@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"runtime/debug"
@@ -92,6 +94,12 @@ func (c *Client) StartXChatWebsocket(ctx context.Context) error {
 	return c.xchat.start(ctx)
 }
 
+// XChatDown says whether the live socket was started and has no connection (Hachi patch: nothing else tells while its
+// loop fails to connect).
+func (c *Client) XChatDown() bool {
+	return c != nil && c.xchat != nil && c.xchat.shouldStop.Load() != nil && c.xchat.conn.Load() == nil
+}
+
 func (c *Client) SendXChatPayload(ctx context.Context, msg *payload.Message) error {
 	if c.xchat == nil {
 		return errors.New("xchat websocket not initialized")
@@ -132,6 +140,13 @@ func (xc *xchatWebsocketClient) start(ctx context.Context) error {
 			maximumRetryDelay = maxReconnectDelay
 		}
 		forceRefresh := false
+		linkLost := false // Hachi (task #602)
+		sayIfLost := func(err error) {
+			if isNetworkError(err) && !linkLost && ctx.Err() == nil {
+				linkLost = true
+				xc.client.tellXChatLink(true)
+			}
+		}
 		for {
 			// Check if we should stop before attempting connection
 			if ctx.Err() != nil {
@@ -150,6 +165,7 @@ func (xc *xchatWebsocketClient) start(ctx context.Context) error {
 						Bool("force_refresh", forceRefresh).
 						Dur("retry_in", reconnectDelay).
 						Msg("Failed to get XChat token, will retry")
+					sayIfLost(err)
 					if !waitForXChatReconnect(ctx, reconnectDelay) {
 						log.Debug().Msg("XChat websocket stopping during reconnect wait")
 						return
@@ -173,6 +189,10 @@ func (xc *xchatWebsocketClient) start(ctx context.Context) error {
 					}
 					log.Info().Msg("Finished XChat socket handoff catch-up")
 				}
+				if linkLost {
+					linkLost = false
+					xc.client.tellXChatLink(false)
+				}
 				readyThisAttempt = true
 				connectedAt = time.Now()
 				readyOnce.Do(func() {
@@ -186,6 +206,8 @@ func (xc *xchatWebsocketClient) start(ctx context.Context) error {
 				log.Debug().Msg("XChat websocket stopped (context cancelled)")
 				return
 			}
+
+			sayIfLost(err)
 
 			// A successful handshake followed by an immediate close is not a
 			// healthy connection. Only reset backoff after a stable live period.
@@ -248,6 +270,13 @@ func (xc *xchatWebsocketClient) getToken(ctx context.Context, forceRefresh bool)
 		return xc.client.refreshXChatToken(ctx)
 	}
 	return xc.client.GetXChatToken(ctx)
+}
+
+// isNetworkError (Hachi, task #602) says that err is about the way to X, not an answer of X. Canceled: our own ping got through
+// no more (runConnection).
+func isNetworkError(err error) bool {
+	var netErr net.Error
+	return websocket.CloseStatus(err) == -1 && (errors.As(err, &netErr) || errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.Canceled))
 }
 
 func waitForXChatReconnect(ctx context.Context, delay time.Duration) bool {

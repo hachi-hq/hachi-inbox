@@ -20,6 +20,7 @@ import (
 	"context"
 	"html"
 	"slices"
+	"unicode/utf16"
 
 	"github.com/rs/zerolog"
 	"golang.org/x/exp/maps"
@@ -63,7 +64,7 @@ func Parse(ctx context.Context, message string, attributes []linkedingo.Attribut
 
 	lrt := &LinkedRangeTree{}
 	mentions := map[id.UserID]struct{}{}
-	charArr := []rune(message)
+	charArr := utf16.Encode([]rune(message)) // Hachi patch: LinkedIn counts UTF-16 units
 	maxLength := len(charArr)
 	slices.SortFunc(attributes, func(l, r linkedingo.Attribute) int {
 		if l.Start-r.Start == 0 {
@@ -97,7 +98,7 @@ func Parse(ctx context.Context, message string, attributes []linkedingo.Attribut
 					Msg("Failed to get user info for mention")
 				continue // Skip this mention
 			}
-			userInfo.Name = string(charArr[br.Start+1 : br.End()])
+			userInfo.Name = string(utf16.Decode(charArr[br.Start+1 : br.End()]))
 			mentions[userInfo.MXID] = struct{}{}
 			br.Value = Mention{userInfo, networkid.UserID(urn.ID())}
 		case a.AttributeKind.Hyperlink != nil:

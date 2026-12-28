@@ -22,6 +22,7 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/accounts"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/api"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/egress"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/login"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/mediacache"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/send"
@@ -49,6 +50,8 @@ type Options struct {
 	// TrimOldMedia counts the message files saved before direct media in the budget (removing them first when over
 	// it); off, they are kept.
 	TrimOldMedia bool
+	// Egress (optional) moves the proxied networks to a backup address (the caller closes it, after the App).
+	Egress *egress.Forwarder
 }
 
 // DefaultMediaCacheBytes is the media budget when Options gives none.
@@ -83,7 +86,7 @@ func New(opts Options) (*App, error) {
 	a := &App{Opts: opts, Store: st, Log: opts.Log, done: make(chan struct{})}
 	a.Sender = send.New(st, opts.Log.With().Str("component", "send").Logger())
 	a.API = &api.API{Token: opts.Token, Version: opts.Version, BaseURL: "http://" + opts.Listen, Store: st, Sender: a.Sender,
-		Log: opts.Log.With().Str("component", "api").Logger()}
+		Egress: opts.Egress, Log: opts.Log.With().Str("component", "api").Logger()}
 	a.API.Views = &views.Views{Store: st, Dir: a.API, Now: time.Now}
 	a.Hub = ws.NewHub(st, a.API, opts.Log.With().Str("component", "ws").Logger())
 	a.API.Hub = a.Hub
@@ -144,7 +147,7 @@ func (a *App) openMedia() error {
 	if budget <= 0 {
 		budget = DefaultMediaCacheBytes
 	}
-	cache, err := mediacache.New(dir, budget, api.MaxUpload, a.Store, a.Log.With().Str("component", "media").Logger())
+	cache, err := mediacache.New(dir, budget, api.MaxMedia, a.Store, a.Log.With().Str("component", "media").Logger())
 	if err != nil {
 		return fmt.Errorf("media cache: %w", err)
 	}
@@ -240,12 +243,12 @@ func (a *App) sendConfirmed(ctx context.Context, eventID string) bool {
 	return false
 }
 
-// StartBridges fails sends a previous run left pending, then connects every bridge.
+// StartBridges makes sends a previous run left pending unknown, connects every bridge, then lets what waits to be sent go.
 func (a *App) StartBridges(ctx context.Context) error {
 	if n, err := a.Sender.Recover(ctx); err != nil {
 		return err
 	} else if n > 0 {
-		a.Log.Warn().Int("count", n).Msg("Marked sends left pending by the last run as failed (UNKNOWN_OUTCOME)")
+		a.Log.Warn().Int("count", n).Msg("Nobody knows whether sends the last run left pending arrived (UNKNOWN_OUTCOME)")
 	}
 	for _, b := range a.Bridges {
 		if c, ok := b.Connector.(sendConfirmer); ok && b.Net.ConfirmsUnknownSends {
@@ -263,9 +266,13 @@ func (a *App) StartBridges(ctx context.Context) error {
 	}
 	// Task #121: a login the owner's plan paused stays disconnected after a restart.
 	a.API.DisconnectPaused(ctx)
+	a.Sender.Start(a.API.Bridge)
 	bg, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	go a.background(bg)
+	if a.Opts.Egress != nil {
+		go a.afterMoves(bg)
+	}
 	// Counting the media and trimming it to the budget may remove many files the first time: not in the way.
 	// A cache that cannot start answers media requests MEDIA_CACHE_UNAVAILABLE and is tried again.
 	go func() {

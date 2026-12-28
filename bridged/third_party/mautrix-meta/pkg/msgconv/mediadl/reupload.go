@@ -68,6 +68,9 @@ func (mrm *MediaRefreshMeta) IsXMA() bool {
 	return mrm != nil && (mrm.XMATargetID != 0 || mrm.XMAShortcode != "" || mrm.StoryMediaID != "")
 }
 
+// FirstPicture (Hachi patch) is the PartIndex of a part's first small picture, above that of any file.
+const FirstPicture = 1000
+
 type DirectMediaMeta struct {
 	MediaRefreshMeta
 	MimeType string `json:"mime_type,omitempty"`
@@ -91,6 +94,7 @@ type ReuploadParams struct {
 	PreviewHeight int
 
 	RefreshMeta *MediaRefreshMeta
+	Picture     int // Hachi patch: which small picture beside the part this is, from 1; 0: the part's own file
 
 	DirectMedia bool
 	MaxFileSize int64
@@ -113,6 +117,8 @@ func ReuploadFileToMatrix(ctx context.Context, params ReuploadParams) (*bridgev2
 		return nil, ErrURLNotFound
 	}
 	needMime := params.MimeType == ""
+	// Hachi patch: a voice note has no name, or one that Meta made.
+	isVoice := params.FileName == "" || strings.HasPrefix(params.FileName, "audioclip")
 	parsedURL, _ := url.Parse(params.URL)
 	if params.MimeType == "" && parsedURL != nil {
 		ext := path.Ext(parsedURL.Path)
@@ -153,7 +159,9 @@ func ReuploadFileToMatrix(ctx context.Context, params ReuploadParams) (*bridgev2
 			content.MsgType = event.MsgFile
 		case table.AttachmentTypeAudio:
 			content.MsgType = event.MsgAudio
-			content.MSC3245Voice = &event.MSC3245Voice{}
+			if isVoice {
+				content.MSC3245Voice = &event.MSC3245Voice{}
+			}
 			content.MSC1767Audio = &event.MSC1767Audio{
 				Duration: params.Duration,
 				Waveform: []int{},
@@ -199,6 +207,10 @@ func ReuploadFileToMatrix(ctx context.Context, params ReuploadParams) (*bridgev2
 			mediaIDType = metaid.DirectMediaTypeMetaXMA
 		}
 		mediaID := metaid.MakeMediaID(mediaIDType, loginID, msgID, partID)
+		if params.Picture > 0 {
+			mediaID = metaid.MakePictureID(loginID, msgID, partID, params.Picture-1)
+			params.RefreshMeta.PartIndex = FirstPicture + params.Picture - 1
+		}
 		var err error
 		content.URL, err = portal.Bridge.Matrix.GenerateContentURI(ctx, mediaID)
 		if err != nil {

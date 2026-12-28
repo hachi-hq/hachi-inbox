@@ -16,6 +16,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"time"
 
@@ -165,12 +166,12 @@ func (s *Store) MessagesChanged(chatID string, ids ...string) {
 }
 
 // schemaVersion 2 added receipts, 3 the media cache, 4 rooms.message_request, 5 the unread indexes (events_unread,
-// events_unread_mentions: speedIndexes). A table or an index added later is created by its CREATE ... IF NOT EXISTS
+// events_unread_mentions: speedIndexes), 6 what a chat is and the network's last words (addedColumns). A table or an index added later is created by its CREATE ... IF NOT EXISTS
 // on the next start, and a column added later by addedColumns, so an older store.db upgrades in place. The number is
 // only a note in meta, never lowered and never checked: a binary from before a version opens a store.db made after it
 // as its own (it leaves the tables, columns and indexes it does not know, and SQLite keeps those indexes up to date
 // for it). It is written before the speed indexes are built and whether or not they could be.
-const schemaVersion = 5
+const schemaVersion = 6
 
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
@@ -189,7 +190,10 @@ var schema = []string{
 		power_levels TEXT NOT NULL DEFAULT '',
 		created_ms INTEGER NOT NULL,
 		last_activity_ms INTEGER NOT NULL,
-		message_request INTEGER NOT NULL DEFAULT 0
+		message_request INTEGER NOT NULL DEFAULT 0,
+		kind TEXT NOT NULL DEFAULT '',
+		member_count INTEGER NOT NULL DEFAULT 0,
+		parent_id TEXT NOT NULL DEFAULT ''
 	)`,
 	`CREATE INDEX IF NOT EXISTS rooms_activity ON rooms (last_activity_ms DESC, room_id)`,
 	`CREATE TABLE IF NOT EXISTS members (
@@ -254,8 +258,11 @@ var schema = []string{
 		low_priority INTEGER NOT NULL DEFAULT 0,
 		pinned INTEGER NOT NULL DEFAULT 0,
 		muted_until_ms INTEGER NOT NULL DEFAULT 0,
-		draft TEXT NOT NULL DEFAULT '',
-		last_read_sort INTEGER NOT NULL DEFAULT 0
+		draft TEXT NOT NULL DEFAULT '', -- not used: an older binary reads it
+		last_read_sort INTEGER NOT NULL DEFAULT 0,
+		net_archived INTEGER,
+		net_pinned INTEGER,
+		net_muted_until_ms INTEGER
 	)`,
 	// room_id: the chat the file belongs to (deleted with it); '' for avatars and uploads not yet sent.
 	`CREATE TABLE IF NOT EXISTS media (
@@ -280,6 +287,8 @@ var schema = []string{
 		event_id TEXT PRIMARY KEY,
 		room_id TEXT NOT NULL,
 		idem_key TEXT NOT NULL DEFAULT '',
+		content_hash TEXT NOT NULL DEFAULT '',
+		retry_key TEXT NOT NULL DEFAULT '',
 		state TEXT NOT NULL,
 		reason TEXT NOT NULL DEFAULT '',
 		message TEXT NOT NULL DEFAULT '',
@@ -339,22 +348,31 @@ var schema = []string{
 var addedColumns = []struct{ table, column, def string }{
 	// Task #371: the chat is a message request on its network (localmatrix, the networks that say so).
 	{"rooms", "message_request", "INTEGER NOT NULL DEFAULT 0"},
+	// Task #602: what the chat is, and the network's last word on archived, pinned and muted (SetInboxFromNetwork).
+	{"rooms", "kind", "TEXT NOT NULL DEFAULT ''"},
+	{"rooms", "member_count", "INTEGER NOT NULL DEFAULT 0"},
+	{"rooms", "parent_id", "TEXT NOT NULL DEFAULT ''"},
+	{"inbox_state", "net_archived", "INTEGER"},
+	{"inbox_state", "net_pinned", "INTEGER"},
+	{"inbox_state", "net_muted_until_ms", "INTEGER"},
+	{"outbox", "content_hash", "TEXT NOT NULL DEFAULT ''"},
+	{"outbox", "retry_key", "TEXT NOT NULL DEFAULT ''"},
 }
 
 // speedIndexes only make reads faster: every query answers the same without them. So, unlike the schema above, one
 // that cannot be built (a full disk while it is written, on a big store.db) does not stop the start: migrate goes on,
 // IndexErrors says which, and the next start tries again (IF NOT EXISTS).
 //
-// Task #508: the messages that can be unread (from someone else, shown, not deleted) by room and position, and those of
+// Task #508: the messages that can be unread (from someone else, shown, not deleted, not a line of the chat itself) by room and position, and those of
 // them that mention the owner. A chat's unread count, its unread mentions and the list's unreadOnly (roomCols,
 // ListRooms) are read from these two alone, never from the messages' own rows: before, every unread message's row was
 // read twice for each chat listed or opened. The queries' WHERE says the index's WHERE term for term, which is what
-// lets SQLite use a partial index. The three flags are in the key (always 0 there, a byte each) so that the index
+// lets SQLite use a partial index. The flags and the type are in the key so that the index
 // holds every column those queries name: SQLite then never opens the row, whatever its version makes of the WHERE.
 // No message text is in either. An older store.db gets them at its next start (migrate), once.
 var speedIndexes = []struct{ name, create string }{
-	{"events_unread", `CREATE INDEX IF NOT EXISTS events_unread ON events (room_id, sort_key, is_sender, hidden, deleted) WHERE is_sender = 0 AND hidden = 0 AND deleted = 0`},
-	{"events_unread_mentions", `CREATE INDEX IF NOT EXISTS events_unread_mentions ON events (room_id, sort_key, is_sender, hidden, deleted, mentions_me) WHERE is_sender = 0 AND hidden = 0 AND deleted = 0 AND mentions_me = 1`},
+	{"events_unread", `CREATE INDEX IF NOT EXISTS events_unread ON events (room_id, sort_key, is_sender, hidden, deleted, type) WHERE is_sender = 0 AND hidden = 0 AND deleted = 0 AND type <> 'NOTICE'`},
+	{"events_unread_mentions", `CREATE INDEX IF NOT EXISTS events_unread_mentions ON events (room_id, sort_key, is_sender, hidden, deleted, type, mentions_me) WHERE is_sender = 0 AND hidden = 0 AND deleted = 0 AND type <> 'NOTICE' AND mentions_me = 1`},
 }
 
 func (s *Store) migrate(ctx context.Context) error {
@@ -375,12 +393,23 @@ func (s *Store) migrate(ctx context.Context) error {
 			return fmt.Errorf("%w (adding %s.%s)", err, c.table, c.column)
 		}
 	}
+	for _, q := range upgradeOutbox {
+		if _, err := s.db.ExecContext(ctx, q); err != nil {
+			return fmt.Errorf("%w (%.60s)", err, q)
+		}
+	}
 	if _, err := s.db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('schema_version', ?)
 		ON CONFLICT (key) DO UPDATE SET value = excluded.value WHERE CAST(value AS INTEGER) < CAST(excluded.value AS INTEGER)`, fmt.Sprint(schemaVersion)); err != nil {
 		return err
 	}
 	// Last, and never an error of the start: the store is whole without them.
 	for _, x := range speedIndexes {
+		// One of the same name with other terms is an older version's: made again.
+		var old int
+		_ = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ? AND sql <> ?`, x.name, strings.Replace(x.create, "IF NOT EXISTS ", "", 1)).Scan(&old)
+		if old > 0 {
+			_, _ = s.db.ExecContext(ctx, "DROP INDEX "+x.name)
+		}
 		if _, err := s.db.ExecContext(ctx, x.create); err != nil {
 			s.indexErrs = append(s.indexErrs, fmt.Errorf("index %s: %w", x.name, err))
 		}

@@ -12,7 +12,7 @@ public struct InboxSettings: Equatable {
   /// The local port hachi-bridged listens on when it is free (another one is picked when it is not).
   public var bridgedPort: Int
 
-  public static let defaultNetworks = "whatsapp,instagram,linkedin,messenger,twitter"
+  public static let defaultNetworks = "whatsapp,instagram,linkedin,messenger,twitter,imessage"
   public static let defaultBridgedPort = 23375
 
   public init(cloudURL: URL, folderName: String, networks: String = InboxSettings.defaultNetworks, bridgedPort: Int = InboxSettings.defaultBridgedPort) {
@@ -77,6 +77,11 @@ public struct InboxPaths: Equatable {
   public var connector: URL { data.appendingPathComponent("connector", isDirectory: true) }
   /// /data/bridged: the chat apps' sign-ins and messages.
   public var bridged: URL { data.appendingPathComponent("bridged", isDirectory: true) }
+  /// Turns iMessage on: hachi-bridged looks for it (bridged/internal/networks/imessage, MarkerFile) and removes it when the
+  /// owner removes the account in Hachi.
+  public var messagesOn: URL { bridged.appendingPathComponent("imessage-on") }
+  /// The owner's Contacts for hachi-bridged, when macOS answers only this app (Names.swift).
+  public var messagesNames: URL { bridged.appendingPathComponent("imessage-names.json") }
   public var home: URL { data.appendingPathComponent("home", isDirectory: true) }
   public var tmp: URL { data.appendingPathComponent("tmp", isDirectory: true) }
   public var configFile: URL { connector.appendingPathComponent("config.json") }

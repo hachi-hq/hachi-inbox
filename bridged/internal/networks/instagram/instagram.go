@@ -7,7 +7,9 @@ import (
 	"time"
 
 	"go.mau.fi/mautrix-meta/pkg/igconnector"
+	"go.mau.fi/mautrix-meta/pkg/metaid"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 )
@@ -30,10 +32,20 @@ func Network() bridges.Network {
 		// (thread_backfill), and each chat's messages through the backfill queue after that.
 		FirstSyncQuiet: 45 * time.Second,
 		FirstSyncMax:   10 * time.Minute,
+		MetaProxy:      true,
 		// A reconnect as another account adds it and leaves the old one as it was (task #570).
 		KeepOverridden: true,
 		ReelStream:     reelStream,
+		ChatKind:       chatKind,
 	}
+}
+
+// chatKind: Instagram gives a channel's own people alone, not how many follow it.
+func chatKind(p *database.Portal) (string, int) {
+	if meta, ok := p.Metadata.(*metaid.PortalMetadata); ok && meta.IsChannel {
+		return "channel", 0
+	}
+	return "", 0
 }
 
 // Connector is igconnector's connector with its login flows in FlowOrder. Every other method
@@ -69,6 +81,8 @@ func newConnector() (bridgev2.NetworkConnector, error) {
 	}
 	cfg.Proxy, cfg.GetProxyFrom = proxy, ""
 	cfg.ProxyMedia, cfg.ProxyOther = true, true
+	// A view-once picture is opened in Instagram only.
+	cfg.DisableViewOnce = true
 	// The chat list beyond the inbox's first page, as WhatsApp's history: 5 more pages, 2 s apart
 	// (Instagram limits how fast a new login may page through it). Messages come from the backfill queue.
 	cfg.ThreadBackfill.BatchCount = 5

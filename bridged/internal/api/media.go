@@ -11,6 +11,7 @@ import (
 
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 	"maunium.net/go/mautrix/bridgev2/provisionutil"
 	"maunium.net/go/mautrix/id"
 
@@ -49,6 +50,14 @@ func (a *API) resolveMedia(w http.ResponseWriter, r *http.Request) error {
 			return err
 		}
 		if e, err = a.message(ctx, room, e.ID); err != nil {
+			return err
+		}
+	}
+	if b, err := a.roomBridge(room); err == nil && !e.Deleted {
+		// iMessage: a file Messages keeps in iCloud only. It is then where the message's own link looks for it.
+		if _, err := a.act(ctx, b, room, e, func(ctx context.Context, n bridges.Actor, ul *bridgev2.UserLogin, m *database.Message) error {
+			return n.FetchFile(ctx, ul, m)
+		}); err != nil {
 			return err
 		}
 	}
@@ -136,7 +145,7 @@ func (a *API) reelStream(w http.ResponseWriter, r *http.Request) error {
 	if at, ok := a.fetchFailed.Load("reel:" + e.ID); ok && time.Since(at.(time.Time)) < fetchRetryAfter {
 		return &HTTPError{http.StatusBadGateway, "MEDIA_UNAVAILABLE", "Instagram did not give this reel"}
 	}
-	b := a.bridge(room.BridgeID)
+	b := a.Bridge(room.BridgeID)
 	if b == nil || b.Net.ReelStream == nil || e.Deleted {
 		return notReel
 	}

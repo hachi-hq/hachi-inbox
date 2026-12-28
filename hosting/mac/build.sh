@@ -28,9 +28,11 @@
 #   SPARKLE_KEY_FILE sign the appcast entry with this private key file instead ("-": stdin), e.g. a test key.
 #   GO_VERSION       the Go of hosting/image/Dockerfile's Go image, e.g. go1.26.11 (default: asked from the image with
 #                    Docker). Go downloads that exact version when this Mac's go is another one.
+#   HACHI_MESSAGES_BUILT  a folder messages/build.sh made on another Mac: for one whose Swift is older than 6.1.
 #
 # Needs: macOS on Apple silicon, Xcode (swift, codesign, notarytool), the Dockerfile's Bun (ARG BUN), Go, Docker
-# (or GO_VERSION), and uv for the DMG's window (dmgbuild; a test build without it gets a plain DMG).
+# (or GO_VERSION), git-lfs (for hachi-messages, unless HACHI_MESSAGES_BUILT is set), and uv for the DMG's
+# window (dmgbuild; a test build without it gets a plain DMG).
 set -euo pipefail
 
 here=$(cd "$(dirname "$0")" && pwd)
@@ -44,7 +46,7 @@ for a in "$@"; do
     --dev) dev=1 ;;
     --appcast) appcast=1 ;;
     --reuse-programs) reuse=1 ;;
-    -h | --help) sed -n '2,32p' "$0"; exit 0 ;;
+    -h | --help) sed -n '2,35p' "$0"; exit 0 ;;
     *) echo "build.sh: unknown option $a (see --help)" >&2; exit 2 ;;
   esac
 done
@@ -57,6 +59,9 @@ die() { printf 'build.sh: %s\n' "$*" >&2; exit 1; }
 for t in bun go swift swiftc codesign hdiutil plutil sips iconutil ditto shasum git xmllint; do
   command -v "$t" >/dev/null 2>&1 || die "$t is missing."
 done
+# Swift refuses the platform-imessage package of hachi-messages without it.
+[ -n "${HACHI_MESSAGES_BUILT:-}" ] || command -v git-lfs >/dev/null 2>&1 ||
+  die "git-lfs is missing (brew install git-lfs): hachi-messages needs it to build."
 
 # ---- the toolchain: hosting/image/Dockerfile's Bun and Go, so that the programs are built as the image's ----
 dockerfile="$root/hosting/image/Dockerfile"
@@ -162,7 +167,7 @@ say "$name $version ($build_number), $connector_version, cloud $cloud, identity 
 
 # ---- 1. the programs (hosting/image/Dockerfile's two build stages, for darwin-arm64) ----
 programs="$work/programs"
-if [ "$reuse" = 1 ] && [ -x "$programs/j-inbox" ] && [ -x "$programs/hachi-bridged" ] && [ -x "$programs/hachi-supervise" ]; then
+if [ "$reuse" = 1 ] && [ -x "$programs/j-inbox" ] && [ -x "$programs/hachi-bridged" ] && [ -x "$programs/hachi-supervise" ] && [ -x "$programs/lottie2webp" ]; then
   say "reusing the programs in $programs"
 else
   rm -rf "$programs"
@@ -179,6 +184,8 @@ else
     go build -trimpath -tags "goolm sqlite_fts5" -ldflags "-s -w" -o "$programs/hachi-bridged" ./cmd/hachi-bridged)
   (cd "$root/bridged" && CGO_ENABLED=0 GOOS=darwin GOARCH=arm64 \
     go build -trimpath -ldflags "-s -w" -o "$programs/hachi-supervise" ./cmd/hachi-supervise)
+  say "lottie2webp (clang)"
+  "$root/bridged/cmd/lottie2webp/build.sh" darwin-arm64 "$programs"
 fi
 [ "$("$programs/j-inbox" --version)" = "$connector_version" ] || [ "$reuse" = 1 ] || die "j-inbox does not say $connector_version."
 
@@ -200,12 +207,33 @@ rm -rf "$work/signin"
 mkdir -p "$work/signin"
 swiftc -O -target arm64-apple-macos13.0 "$root/connector/signin-helper/main.swift" -framework WebKit -framework AppKit -o "$signin_bin"
 
+# Task #586: hachi-messages, which works Messages' own window for hachi-bridged (messages/Package.swift).
+helper="$work/messages"
+rm -rf "$helper"
+if [ -n "${HACHI_MESSAGES_BUILT:-}" ]; then
+  say "hachi-messages from $HACHI_MESSAGES_BUILT"
+  cp -R "$HACHI_MESSAGES_BUILT" "$helper"
+else
+  say "hachi-messages (messages/build.sh)"
+  case $(swift --version 2>/dev/null | sed -n 's/.*Swift version \([0-9]*\.[0-9]*\).*/\1/p' | head -1) in
+    "" | [0-5].* | 6.0) die "hachi-messages needs Swift 6.1 or newer: build it on another Mac (messages/build.sh) and set HACHI_MESSAGES_BUILT." ;;
+  esac
+  "$here/messages/build.sh" "$helper" "$work/messages-build"
+fi
+for f in hachi-messages libswiftCompatibilitySpan.dylib hachi-messages-LICENSES.txt; do [ -s "$helper/$f" ] || die "$helper has no $f."; done
+[ "$(lipo -archs "$helper/hachi-messages")" = arm64 ] || die "hachi-messages is not built for Apple silicon."
+
 say "assembling $app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Frameworks" "$app/Contents/Resources/Licenses"
 cp "$bin_dir/HachiInbox" "$app/Contents/MacOS/$name"
 # The programs sit next to the app's own executable: `hosted run` is told where (HACHI_BRIDGED_BIN, HACHI_SUPERVISE_BIN).
-cp "$programs/j-inbox" "$programs/hachi-bridged" "$programs/hachi-supervise" "$app/Contents/MacOS/"
+# hachi-bridged finds lottie2webp there on its PATH.
+cp "$programs/j-inbox" "$programs/hachi-bridged" "$programs/hachi-supervise" "$programs/lottie2webp" "$app/Contents/MacOS/"
+# hachi-bridged looks for it next to itself.
+cp "$helper/hachi-messages" "$app/Contents/MacOS/"
+cp "$helper/libswiftCompatibilitySpan.dylib" "$app/Contents/Frameworks/"
+cp "$helper/hachi-messages-LICENSES.txt" "$app/Contents/Resources/Licenses/"
 ditto --arch arm64 "$sparkle_fw" "$app/Contents/Frameworks/Sparkle.framework"
 cp -R "$here/Resources/en.lproj" "$app/Contents/Resources/"
 cp "$here/Resources/NOTICE.txt" "$app/Contents/Resources/Licenses/NOTICE.txt"
@@ -216,6 +244,7 @@ if [ -f "$root/bridged/NOTICE.md" ]; then cp "$root/bridged/NOTICE.md" "$app/Con
 cp "$root/protocol/node_modules/marked/LICENSE.md" "$app/Contents/Resources/Licenses/marked-LICENSE.txt"
 cp "$go_licence" "$app/Contents/Resources/Licenses/go-LICENSE.txt"
 cp "$sparkle_dir/LICENSE" "$app/Contents/Resources/Licenses/Sparkle-LICENSE.txt"
+cp -R "$programs/lottie2webp-licenses" "$app/Contents/Resources/Licenses/lottie2webp"
 # Everything third-party in the three programs, with every licence text (scripts/release/third-party-notices.sh).
 cp "$root/THIRD_PARTY_NOTICES.md" "$app/Contents/Resources/Licenses/THIRD_PARTY_NOTICES.md"
 
@@ -276,6 +305,13 @@ sign() { codesign --force --options runtime "$ts" ${keychain[@]+"${keychain[@]}"
 sign --identifier "$bundle_id.j-inbox" --entitlements "$here/Resources/j-inbox.entitlements" "$app/Contents/MacOS/j-inbox"
 sign --identifier "$bundle_id.hachi-bridged" "$app/Contents/MacOS/hachi-bridged"
 sign --identifier "$bundle_id.hachi-supervise" "$app/Contents/MacOS/hachi-supervise"
+sign "$app/Contents/Frameworks/libswiftCompatibilitySpan.dylib"
+if [ "$identity" = "-" ]; then
+  sign --identifier "$bundle_id.hachi-messages" --entitlements "$here/Resources/adhoc-app.entitlements" "$app/Contents/MacOS/hachi-messages"
+else
+  sign --identifier "$bundle_id.hachi-messages" --entitlements "$here/Resources/app.entitlements" "$app/Contents/MacOS/hachi-messages"
+fi
+sign --identifier "$bundle_id.lottie2webp" "$app/Contents/MacOS/lottie2webp"
 fw="$app/Contents/Frameworks/Sparkle.framework"
 # Sparkle's own order (its documentation, "Code Signing"): the XPC services, Autoupdate, Updater.app, the framework.
 sign "$fw/Versions/B/XPCServices/Installer.xpc"
@@ -288,13 +324,18 @@ sign --identifier "$bundle_id.signin" "$signin_app"
 if [ "$identity" = "-" ]; then
   # Ad-hoc signatures have no Team ID, and the hardened runtime's library validation refuses a framework whose
   # Team ID is not the app's ("different Team IDs"): an ad-hoc test build may load its own ad-hoc Sparkle.framework.
-  # A Developer ID build signs both with one team and needs no entitlement at all.
+  # A Developer ID build signs both with one team and needs no such entitlement.
   sign --entitlements "$here/Resources/adhoc-app.entitlements" "$app"
 else
-  sign "$app"
+  sign --entitlements "$here/Resources/app.entitlements" "$app"
 fi
+# iMessage: the hardened runtime refuses, without a question, to ask Messages to send when the app that started
+# hachi-bridged (this one) has no Apple Events entitlement or no words for the question.
+codesign -d --entitlements - "$app" 2>/dev/null | grep -q automation.apple-events || die "the app has no Apple Events entitlement: iMessage could not send."
+plutil -extract NSAppleEventsUsageDescription raw "$plist" >/dev/null || die "Info.plist has no NSAppleEventsUsageDescription."
 codesign --verify --deep --strict --verbose=1 "$app"
 codesign -d --entitlements - "$app/Contents/MacOS/j-inbox" 2>/dev/null | grep -q allow-jit || die "j-inbox lost its JIT entitlement."
+printf '{"id":1,"do":"hello"}\n' | "$app/Contents/MacOS/hachi-messages" 2>/dev/null | grep -q '"id":1' || die "hachi-messages does not start."
 [ -x "$signin_app/Contents/MacOS/$signin_name" ] || die "the sign-in window is not at $signin_app."
 
 # notarize FILE: submit and wait; fail unless Apple accepts it.

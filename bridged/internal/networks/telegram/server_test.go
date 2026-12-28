@@ -14,12 +14,14 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/hachi-hq/hachi-inbox/bridged/third_party/mautrix-telegram/pkg/connector"
 	"github.com/rs/zerolog"
-	"go.mau.fi/mautrix-telegram/pkg/connector"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/exchange"
+	"go.mau.fi/mautrix-telegram/pkg/gotd/telegram/updates"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/tg"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/tgerr"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/tgtest"
@@ -42,7 +44,8 @@ type server struct {
 	asked    []string
 	accepted bool            // the phone took the QR code
 	password bool            // the account has two-step verification
-	revoked  bool            // the session is ended once the account is added
+	revoked  string          // the session is ended once the account is added: Telegram's word for it
+	hold     func()          // waited for before the first request for updates is answered
 	waiting  *tgtest.Session // who shows it
 	srv      *tgtest.Server
 }
@@ -137,10 +140,17 @@ func telegramHere(t *testing.T) *server {
 		return srv.SendResult(req, signedIn)
 	})
 	d.HandleFunc(tg.UpdatesGetStateRequestTypeID, func(srv *tgtest.Server, req *tgtest.Request) error {
-		if s.revoked {
-			return tgerr.New(401, "AUTH_KEY_UNREGISTERED")
+		answer := func() error {
+			if s.revoked != "" {
+				return srv.SendErr(req, tgerr.New(401, s.revoked))
+			}
+			return srv.SendResult(req, &tg.UpdatesState{Pts: 1, Qts: 1, Date: 1, Seq: 1})
 		}
-		return srv.SendResult(req, &tg.UpdatesState{Pts: 1, Qts: 1, Date: 1, Seq: 1})
+		if s.hold == nil {
+			return answer()
+		}
+		go func() { s.hold(); _ = answer() }() // the connection's other requests are answered meanwhile
+		return nil
 	})
 	d.Vector(tg.UsersGetUsersRequestTypeID, self)
 	config.NewService(&tg.Config{DCOptions: []tg.DCOption{{ID: 2, IPAddress: "127.0.0.1", Port: 443}}}, &tg.CDNConfig{}).Register(d)
@@ -411,21 +421,121 @@ func TestTwoStepPasswordOnARealConnection(t *testing.T) {
 	b.hasAccount("phone", "+15550177")
 }
 
-// Telegram takes the sign-in, then ends the session as the account first connects: that is not "connected".
-func TestSignedOutRightAwayOnARealConnection(t *testing.T) {
-	srv := telegramHere(t)
-	srv.revoked = true
-	b := bridgedAt(t, srv)
-	b.start(map[string]string{"flowID": "qr"})
-	srv.scan(t)
-	var s session
+// over waits for the sign-in's end, whichever it is.
+func (b *bridged) over() (s session) {
+	b.t.Helper()
 	for end := time.Now().Add(30 * time.Second); time.Now().Before(end); time.Sleep(50 * time.Millisecond) {
 		if b.call("GET", sessions+"/"+b.id, nil, &s); s.Status == "failed" || s.Status == "complete" {
-			break
+			return s
 		}
 	}
-	if s.Status != "failed" || s.Error == nil || s.Error.Code != codeSignedOut {
-		t.Fatalf("%+v %+v", s, s.Error)
+	b.t.Fatalf("not over: %+v", s)
+	return s
+}
+
+// connected waits for the account to be shown connected ("backfilling" once its history is being fetched too).
+func (b *bridged) connected() {
+	for end := time.Now().Add(8 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
+		var accounts []struct{ AccountID, Status string }
+		b.call("GET", "/v1/accounts", nil, &accounts)
+		for _, a := range accounts {
+			if a.AccountID == "local-telegram_4242" && (a.Status == "connected" || a.Status == "backfilling") {
+				return
+			}
+		}
+	}
+	b.t.Error("never shown connected")
+}
+
+// Telegram takes the sign-in, then ends the session as the account first connects: that is not "connected", also when the
+// refusal comes after the account was reported connected.
+func TestSignedOutRightAwayOnARealConnection(t *testing.T) {
+	for name, c := range map[string]struct {
+		revoked   string
+		connected bool // the refusal waits for the account to be reported connected
+		zero      bool // its updates were saved before, at zero: Telegram is asked all the same
+		want      string
+	}{
+		"at once":                       {"AUTH_KEY_UNREGISTERED", false, false, codeSignedOut},
+		"once connected":                {"AUTH_KEY_UNREGISTERED", true, false, codeSignedOut},
+		"deactivated, once connected":   {"USER_DEACTIVATED", true, false, codeDeactivated},
+		"once connected, saved at zero": {"AUTH_KEY_UNREGISTERED", true, true, codeSignedOut},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := telegramHere(t)
+			srv.revoked = c.revoked
+			b := bridgedAt(t, srv)
+			if c.zero {
+				b.saved(updates.State{})
+			}
+			if c.connected {
+				srv.hold = func() {
+					b.connected()
+					time.Sleep(200 * time.Millisecond) // time to be wrong in: "connected" is all there is to hear
+				}
+			}
+			b.start(map[string]string{"flowID": "qr"})
+			srv.scan(t)
+			if s := b.over(); s.Status != "failed" || s.Error == nil || s.Error.Code != c.want {
+				t.Fatalf("%+v %+v", s, s.Error)
+			}
+		})
+	}
+}
+
+// saved puts where the account's updates stand, as an earlier sign-in left it.
+func (b *bridged) saved(at updates.State) {
+	b.t.Helper()
+	store := b.app.Bridges[0].BR.Network.(*Connector).Store.GetScopedStore(4242)
+	if err := store.SetState(b.t.Context(), 4242, at); err != nil {
+		b.t.Fatal(err)
+	}
+}
+
+// Signing in where the account's updates were saved before. From a real place the connector goes on without asking Telegram
+// for one, so being connected is enough; at zero it asks, and that answer is waited for.
+func TestSignInWithUpdatesSavedOnARealConnection(t *testing.T) {
+	for name, c := range map[string]struct {
+		at    updates.State
+		asked int32
+	}{
+		"at zero":      {updates.State{}, 1},
+		"a real place": {updates.State{Pts: 7, Qts: 1, Date: 1, Seq: 1}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := telegramHere(t)
+			var asked atomic.Int32
+			srv.hold = func() { asked.Add(1) }
+			b := bridgedAt(t, srv)
+			b.saved(c.at)
+			b.start(map[string]string{"flowID": "qr"})
+			srv.scan(t)
+			began := time.Now()
+			b.complete()
+			if took := time.Since(began); took > stateLimit/2 || asked.Load() != c.asked {
+				t.Fatalf("took %s, asked %d times", took, asked.Load())
+			}
+			b.hasAccount("qr", "")
+		})
+	}
+}
+
+// Signing in again.
+func TestSignInAgainOnARealConnection(t *testing.T) {
+	srv := telegramHere(t)
+	b := bridgedAt(t, srv)
+	for range 2 {
+		b.start(map[string]string{"flowID": "qr"})
+		srv.scan(t)
+		began := time.Now()
+		b.complete()
+		if took := time.Since(began); took > stateLimit/2 {
+			t.Fatalf("took %s", took)
+		}
+		b.hasAccount("qr", "")
+		srv.mu.Lock()
+		srv.accepted = false
+		srv.mu.Unlock()
 	}
 }
 

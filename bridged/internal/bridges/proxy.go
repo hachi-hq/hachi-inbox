@@ -16,16 +16,25 @@ import (
 // WhatsApp, Telegram and Signal do not use it. Empty: straight out.
 const MetaProxyEnv = "HACHI_META_PROXY"
 
+// MetaProxyBackupEnv names the address, written the same way, that takes over when MetaProxyEnv's dies (package
+// egress). With one, hachi-bridged sets its own MetaProxyEnv to its forwarder's URL at start. Empty: no backup.
+const MetaProxyBackupEnv = "HACHI_META_PROXY_BACKUP"
+
 // MetaProxy is MetaProxyEnv's proxy, or "" when it is not set. A value that is not a proxy URL is an error: the
 // inbox would otherwise reach those networks from the server's own address without anyone noticing.
-func MetaProxy() (string, error) {
-	raw := strings.TrimSpace(os.Getenv(MetaProxyEnv))
+func MetaProxy() (string, error) { return proxyFrom(MetaProxyEnv) }
+
+// MetaProxyBackup is MetaProxyBackupEnv's proxy, read as MetaProxy reads its own.
+func MetaProxyBackup() (string, error) { return proxyFrom(MetaProxyBackupEnv) }
+
+func proxyFrom(env string) (string, error) {
+	raw := strings.TrimSpace(os.Getenv(env))
 	if raw == "" {
 		return "", nil
 	}
 	u, err := url.Parse(raw)
 	if err != nil || u.Host == "" {
-		return "", fmt.Errorf("%s is not a proxy URL", MetaProxyEnv)
+		return "", fmt.Errorf("%s is not a proxy URL", env)
 	}
 	switch u.Scheme {
 	case "http", "https", "socks5":
@@ -36,7 +45,7 @@ func MetaProxy() (string, error) {
 		u.Scheme = "socks5"
 		return u.String(), nil
 	}
-	return "", fmt.Errorf("%s: unsupported proxy scheme %q", MetaProxyEnv, u.Scheme)
+	return "", fmt.Errorf("%s: unsupported proxy scheme %q", env, u.Scheme)
 }
 
 // MetaProxyFile is where, in the data directory, a proxy for MetaProxyEnv may be written by hand for a test (one

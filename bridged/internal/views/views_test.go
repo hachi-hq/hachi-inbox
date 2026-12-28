@@ -14,7 +14,7 @@ type dir struct{}
 
 func (dir) Network(string) string { return "FakeNet" }
 func (dir) Self(string, string) Self {
-	return Self{ID: "@me-id", Name: "Me", RemoteUser: "@fakenet_me:hachi.local"}
+	return Self{ID: "@me-id", Name: "Me", Phone: "+15550100", RemoteUser: "@fakenet_me:hachi.local"}
 }
 
 func setup(t *testing.T, dm bool) (*Views, *store.Store, *store.Room) {

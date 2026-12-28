@@ -14,8 +14,6 @@ import {
   userID,
   type EventFrame,
 } from "@j-inbox/protocol";
-import { idAsName } from "./beeper-map.ts";
-import { contactName } from "./contacts.ts";
 
 /** Every chat, plus app state (needs-login, needs-verification, ready, ...) for the status bar. */
 export const BEEPER_SUBSCRIBE = { type: "subscriptions.set", chatIDs: ["*"], app: { state: true } } as const;
@@ -43,8 +41,8 @@ const valid = (f: unknown): f is EventFrame => parse(eventFrame, f).ok;
 /**
  * message.upserted `entries` (Beeper Message objects) -> `othersAt` for snooze's early return: the
  * newest timestamp among messages someone else sent (never later than now), null when every entry
- * is the owner's (their sends, status updates), a reaction or one Beeper hides (iMessage's tapback as a message of its
- * own; a NOTICE from someone else is their message: bridges send bots' messages that way), undefined when Beeper sent no entries or an entry does not say who
+ * is the owner's (their sends, status updates), a reaction, a line of the chat itself (NOTICE: a call, a timer; nobody's
+ * message) or one the chat service hides, undefined when Beeper sent no entries or an entry does not say who
  * sent it. Only this one timestamp leaves the Mac, never who or what.
  */
 export function othersAtOf(entries: unknown, now: string): string | null | undefined {
@@ -54,7 +52,7 @@ export function othersAtOf(entries: unknown, now: string): string | null | undef
   for (const e of entries) {
     if (typeof e !== "object" || e === null || Array.isArray(e)) return undefined;
     const m = e as Record<string, unknown>;
-    if (m.type === "REACTION" || m.isHidden === true) continue;
+    if (m.type === "REACTION" || m.type === "NOTICE" || m.isHidden === true) continue;
     if (m.isSender === true) continue;
     const at = typeof m.timestamp === "string" ? Date.parse(m.timestamp) : Number.NaN;
     if (m.isSender !== false || !Number.isFinite(at)) {
@@ -69,7 +67,7 @@ export function othersAtOf(entries: unknown, now: string): string | null | undef
 
 /**
  * hachi-bridged's own chat.typing (task #239; Beeper Desktop sends none) -> a `typing` event: who else is typing in the
- * chat, named as their messages are (a name that is only their id left out), until when (cut to TYPING_MAX_MS from now).
+ * chat, named as their messages are, until when (cut to TYPING_MAX_MS from now).
  * None when it cannot be read; someone typing with no until left is nobody.
  */
 export function typingOf(m: Record<string, any>, ts: string): EventFrame[] {
@@ -78,8 +76,7 @@ export function typingOf(m: Record<string, any>, ts: string): EventFrame[] {
   for (const e of m.typing as unknown[]) {
     if (typeof e !== "object" || e === null || !parse(userID, (e as any).id).ok) continue;
     const { id, name: raw } = e as { id: string; name?: unknown };
-    const given = typeof raw === "string" && raw.trim() && !idAsName(raw, id) ? raw : undefined;
-    const name = given ? sanitizeLine(contactName(given) ?? given, MAX_NAME_LENGTH) : "";
+    const name = typeof raw === "string" ? sanitizeLine(raw, MAX_NAME_LENGTH) : "";
     if (!who.some((w) => w.id === id)) who.push(name ? { id, name } : { id });
     if (who.length === MAX_TYPING_PEOPLE) break;
   }

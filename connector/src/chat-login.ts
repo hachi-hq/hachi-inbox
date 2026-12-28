@@ -26,7 +26,6 @@ import {
   SIGNIN_RESPONSE_MAX_BYTES,
   SIGNIN_STEP_IMAGE_MAX,
   chatAppOf,
-  isBeeperOwnAccount,
   makeError,
   parseActionResult,
   sanitizeLine,
@@ -766,7 +765,7 @@ export function createChatLogin(o: ChatLoginOptions) {
         const seen = new Set<string>();
         for (const b of list)
           for (const raw of Array.isArray(b.accounts) ? b.accounts : []) {
-            if (!isObj(raw) || isBeeperOwnAccount(raw)) continue;
+            if (!isObj(raw)) continue;
             const a = appAccount({ ...raw, bridge: isObj(raw.bridge) ? raw.bridge : { id: b.id, type: b.type, provider: b.provider } });
             if (a && !seen.has(a.accountID) && accounts.length < 20) {
               seen.add(a.accountID);
@@ -810,7 +809,7 @@ export function createChatLogin(o: ChatLoginOptions) {
     if (p.accountID) {
       bridge = mine.find((b) => Array.isArray(b.accounts) && b.accounts.some((a: unknown) => isObj(a) && a.accountID === p.accountID)) ?? null;
       const acc = bridge?.accounts.find((a: Raw) => isObj(a) && a.accountID === p.accountID);
-      if (!bridge || !acc || isBeeperOwnAccount(acc)) return err("NOT_FOUND", `That ${CHAT_APP_NAMES[p.app]} account is not connected here any more.`);
+      if (!bridge || !acc) return err("NOT_FOUND", `That ${CHAT_APP_NAMES[p.app]} account is not connected here any more.`);
       body.accountID = p.accountID;
       if (typeof acc.loginID === "string" && acc.loginID) body.loginID = acc.loginID;
     } else {

@@ -64,17 +64,26 @@ RUN --mount=type=cache,target=/go/pkg/mod --mount=type=cache,target=/root/.cache
     CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" -o /out/hachi-supervise ./cmd/hachi-supervise; \
     for f in LICENSE NOTICE.md; do if [ -f "$f" ]; then cp "$f" "/out/doc/$f"; fi; done
 
+# ---- lottie2webp: draws WhatsApp's and Telegram's animated stickers (bridged/cmd/lottie2webp) ----
+# Built on the runtime's own Debian: it links to the libraries installed there.
+FROM ${DEBIAN} AS stickers
+RUN apt-get update && apt-get install -y --no-install-recommends gcc libc6-dev librlottie-dev libwebp-dev
+COPY bridged/cmd/lottie2webp/main.c /src/main.c
+RUN gcc -O2 -Wall -o /lottie2webp /src/main.c -lrlottie -lwebpmux -lwebp -lm
+
 # ---- the runtime ----
 FROM ${DEBIAN} AS runtime
 # ca-certificates: TLS to the chat networks, the cloud and Gmail; ffmpeg: the bridges convert voice notes,
-# videos and stickers with it.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg && rm -rf /var/lib/apt/lists/* \
+# videos and stickers with it; librlottie0-1 and the webp libraries (ffmpeg brings them too): lottie2webp;
+# libheif-examples: heif-convert, which makes an iPhone photo (HEIC) a JPEG for a network that takes no HEIC (Instagram).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates ffmpeg librlottie0-1 libwebp7 libwebpmux3 libheif-examples && rm -rf /var/lib/apt/lists/* \
     && groupadd -g 10001 hachi && useradd -u 10001 -g 10001 -d /data/home -M -s /usr/sbin/nologin hachi \
     && install -d -o 10001 -g 10001 -m 0700 /data
 # /data is the tenant's directory, hostd's mount over this one. Task #293: a self-hosted container's named volume starts as a
 # copy of it, so it is 10001's (the user everything runs as).
 COPY --from=connector /out/j-inbox /usr/local/bin/j-inbox
 COPY --from=bridged /out/hachi-bridged /usr/local/bin/hachi-bridged
+COPY --from=stickers /lottie2webp /usr/local/bin/lottie2webp
 # The process manager `j-inbox hosted run` hands over to (bridged/cmd/hachi-supervise, ~2 MB running).
 COPY --from=bridged /out/hachi-supervise /usr/local/bin/hachi-supervise
 # The licences: hachi-bridged's (AGPL-3.0) with its NOTICE (the mautrix modules it is built on), and the connector's

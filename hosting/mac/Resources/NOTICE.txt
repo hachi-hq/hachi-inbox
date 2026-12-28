@@ -11,6 +11,11 @@ this folder):
   is built on the mautrix bridges and libraries by Tulir Asokan and the mautrix contributors
   (https://github.com/mautrix), with changes by Hachi; the modules, their versions and licences are listed in
   hachi-bridged-NOTICE.md when this build has it, and in the source.
+- hachi-messages (which works the Messages app for iMessage): Hachi Technologies, Inc., under the same licence as this
+  app. It is built on platform-imessage by Beeper (MIT, https://github.com/beeper/platform-imessage) and the Swift
+  packages it uses, listed with their licences in hachi-messages-LICENSES.txt.
+- lottie2webp (draws animated stickers): under the AGPL-3.0-only as hachi-bridged, with rlottie (MIT, parts of it under
+  the other licences its COPYING lists) and libwebp (BSD-3-Clause) in it; their texts are in lottie2webp/.
 - Sparkle (updates): Copyright the Sparkle Project contributors, under its own licence (Sparkle-LICENSE.txt).
 
 j-inbox is compiled with Bun (MIT licence, https://github.com/oven-sh/bun), which includes JavaScriptCore from

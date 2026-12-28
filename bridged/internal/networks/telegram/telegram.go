@@ -11,9 +11,11 @@ import (
 	"sync/atomic"
 	"time"
 
-	"go.mau.fi/mautrix-telegram/pkg/connector"
+	"github.com/hachi-hq/hachi-inbox/bridged/third_party/mautrix-telegram/pkg/connector"
+	"github.com/hachi-hq/hachi-inbox/bridged/third_party/mautrix-telegram/pkg/connector/ids"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/exchange"
 	"maunium.net/go/mautrix/bridgev2"
+	"maunium.net/go/mautrix/bridgev2/database"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 )
@@ -59,7 +61,20 @@ func Network() bridges.Network {
 		FirstSyncMax:   10 * time.Minute,
 		// A reconnect as another account adds it and leaves the old one as it was (task #570).
 		KeepOverridden: true,
+		ChatKind:       chatKind,
 	}
+}
+
+func chatKind(p *database.Portal) (string, int) {
+	peer, _, topic, err := ids.ParsePortalID(p.ID)
+	meta, _ := p.Metadata.(*connector.PortalMetadata)
+	if err != nil || meta == nil {
+		return "", 0
+	}
+	if peer == ids.PeerTypeChannel && topic == 0 && !meta.IsSuperGroup {
+		return "channel", meta.ParticipantsCount
+	}
+	return "", meta.ParticipantsCount
 }
 
 // Connector is mautrix-telegram's connector with only the flows in FlowOrder and HACHI's own sign-in for them (login).
@@ -113,9 +128,13 @@ func newConnector() (bridgev2.NetworkConnector, error) {
 	// How the session shows in Telegram's list of devices (Settings › Devices).
 	cfg.DeviceInfo.DeviceModel = "HACHI"
 	cfg.DeviceInfo.SystemVersion = "Cloud"
-	// Animated stickers stay as they are: converting them needs a tool the image does not have.
+	// Animated stickers come as Lottie; internal/mediacache draws them, one way for WhatsApp's and Telegram's.
 	cfg.AnimatedSticker.Target = "disable"
 	cfg.Sync.CreateLimit = CreateLimit
+	// A view-once picture is opened in Telegram only.
+	cfg.DisableViewOnce = true
+	// A deleted account has no name (the page has the word for it).
+	cfg.DisplaynameTemplate = `{{if not .Deleted}}{{.FullName}}{{end}}`
 	cfg.ProxyConfig.Type = "disabled"
 	if err := cfg.PostProcess(); err != nil {
 		return nil, err

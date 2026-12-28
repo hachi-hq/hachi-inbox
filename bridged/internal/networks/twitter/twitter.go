@@ -45,6 +45,7 @@ func Network() bridges.Network {
 		// through the backfill queue after that.
 		FirstSyncQuiet: 45 * time.Second,
 		FirstSyncMax:   10 * time.Minute,
+		MetaProxy:      true,
 		// A reconnect as another account adds it and leaves the old one as it was (task #570).
 		KeepOverridden: true,
 		// Task #371: a chat that is still a message request says so (X Chat's trust, the connector's chatsync.go), and a

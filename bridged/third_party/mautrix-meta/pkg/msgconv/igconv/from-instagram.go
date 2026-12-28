@@ -19,11 +19,8 @@ package igconv
 import (
 	"cmp"
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
 	"html"
-	"net/url"
 	"strings"
 
 	"github.com/rs/zerolog"
@@ -34,6 +31,7 @@ import (
 	"maunium.net/go/mautrix/format"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/hachi-hq/hachi-inbox/bridged/msgpart"
 	"go.mau.fi/mautrix-meta/pkg/instameow"
 	"go.mau.fi/mautrix-meta/pkg/instameow/slidetypes"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
@@ -82,12 +80,13 @@ func (mc *MessageConverter) ToMatrix(
 			cm.ReplyToLogin = metaid.MakeUserLoginID(msg.RepliedToMessage.SenderFBID)
 		}
 	}
+	logNewFields(ctx, msg) // Hachi patch
 	switch content := msg.Content.Content.(type) {
 	case *slidetypes.MessageContentText:
 		cm.Parts = append(cm.Parts, mc.wrapText(ctx, content.TextBody, msg.Mentions))
 	case *slidetypes.MessageContentAdminText:
 		adminText := mc.wrapAdminText(content.TextFragments, msg.IGDSnippet)
-		mc.mutateWrappedAdminText(adminText, msg)
+		adminText.DontBridge = content.IsReactionActionLog // the reaction is on its message already
 		cm.Parts = append(cm.Parts, adminText)
 	case *slidetypes.MessageContentImage:
 		for i, att := range content.Attachments {
@@ -111,82 +110,45 @@ func (mc *MessageConverter) ToMatrix(
 		}
 	case *slidetypes.MessageContentRavenImage:
 		if (content.Attachment == nil || mc.DisableViewOnce) && content.ViewMode.ViewType() != "" {
-			cm.Parts = append(cm.Parts, mc.makeViewOnceError("image", content.ViewMode.ViewType()))
+			cm.Parts = append(cm.Parts, msgpart.Of(msgpart.ViewOnce, ""))
 		} else {
 			cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "raven image", 0, mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeImage)))
 		}
 	case *slidetypes.MessageContentRavenVideo:
 		if (content.Attachment == nil || mc.DisableViewOnce) && content.ViewMode.ViewType() != "" {
-			cm.Parts = append(cm.Parts, mc.makeViewOnceError("video", content.ViewMode.ViewType()))
+			cm.Parts = append(cm.Parts, msgpart.Of(msgpart.ViewOnce, ""))
 		} else {
 			cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "raven video", 0, mc.attachmentReuploadParams(content.Attachment, table.AttachmentTypeVideo)))
 		}
 	case *slidetypes.MessageContentSticker:
 		cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "sticker", 0, mc.stickerReuploadParams(content)))
 	case *slidetypes.MessageContentMusicSticker:
-		cm.Parts = append(cm.Parts, mc.wrapMedia(ctx, "music sticker", 0, mc.musicStickerReuploadParams(content)))
+		cm.Parts = append(cm.Parts, mc.wrapSong(ctx, content))
 	case *slidetypes.MessageContentXMA:
-		if content.XMATextBody != "" && (content.XMA == nil || content.XMA.TargetID == "") {
-			part := mc.wrapText(ctx, content.XMATextBody, msg.Mentions)
-			preview, dbMeta, err := mc.wrapLinkPreview(ctx, content.XMA)
-			if err != nil {
-				zerolog.Ctx(ctx).Err(err).Msg("Failed to wrap XMA link preview")
-			} else if preview != nil {
-				part.Content.BeeperLinkPreviews = []*event.BeeperLinkPreview{preview}
-				part.DBMetadata = dbMeta
-			} else if content.XMA == nil {
-				// The XMA attachment being nil is unexpected, so add the raw content even though there's some text
-				part.Extra = unsupportedContentToExtra(content)
-			}
-			// Replies to instants don't have any media on web, but do have the quote text
-			if content.XMA != nil && content.XMA.EyebrowText != "" {
-				part.Content.FormattedBody = fmt.Sprintf(
-					"<blockquote>%s</blockquote>%s",
-					html.EscapeString(content.XMA.EyebrowText),
-					part.Content.FormattedBody,
-				)
-			}
-			cm.Parts = append(cm.Parts, part)
-		} else if xmaPart := mc.wrapXMA(ctx, content.XMA); xmaPart != nil {
-			cm.Parts = append(cm.Parts, xmaPart)
-			if content.XMATextBody != "" {
-				textPart := mc.wrapText(ctx, content.XMATextBody, msg.Mentions)
-				textPart.ID = "xma-text-body"
-				cm.Parts = append(cm.Parts, textPart)
-			}
-		} else {
-			unrecognizedPart := mc.wrapUnsupportedContent(content)
-			unrecognizedPart.DontBridge = xmaLooksLikeWhatsAppButton(content.XMA)
-			cm.Parts = append(cm.Parts, unrecognizedPart)
-		}
+		cm.Parts = append(cm.Parts, mc.wrapXMA(ctx, content, msg)...)
 	case *slidetypes.MessageContentAIRichResponse:
 		// TODO the AI types haven't been observed in the wild to confirm the schema
 		cm.Parts = append(cm.Parts, mc.wrapText(ctx, content.UnifiedResponse, nil))
+		msgpart.Say(cm.Parts[0], msgpart.Content{Kind: msgpart.AIReply})
 	case *slidetypes.MessageContentAISearchResponse:
-		cm.Parts = append(cm.Parts, mc.wrapText(ctx, content.MessageTextBody, nil))
+		answer := mc.wrapText(ctx, content.MessageTextBody, nil)
+		for _, source := range content.SearchSources {
+			msgpart.AddLine(answer.Content, cmp.Or(source.SourceTitle, source.SourceURL), textfmt.WebLink(source.SourceURL))
+		}
+		msgpart.Say(answer, msgpart.Content{Kind: msgpart.AIReply})
+		cm.Parts = append(cm.Parts, answer)
 	case slidetypes.MessageContentUnknown:
-		cm.Parts = append(cm.Parts, mc.wrapUnsupportedContent(content))
+		cm.Parts = append(cm.Parts, mc.wrapUnknown(ctx, content, msg)...)
 	default:
 		// This shouldn't happen since all the structs are defined in our code
 		zerolog.Ctx(ctx).Warn().Type("content_struct", content).Msg("Unrecognized content struct in message")
-		cm.Parts = append(cm.Parts, mc.wrapUnsupportedContent(content))
+		cm.Parts = append(cm.Parts, unknown(content, msg.ContentType))
 	}
-	return cm
+	return tellAll(cm, msg)
 }
 
 func (mc *MessageConverter) MetaToMatrixText(ctx context.Context, text string, mentions slidetypes.MentionList) *event.MessageEventContent {
-	return textfmt.MetaToMatrixText(ctx, text, mentions.ToSocket(), mc.getBasicUserInfo)
-}
-
-func (mc *MessageConverter) makeViewOnceError(mediaType, viewed string) *bridgev2.ConvertedMessagePart {
-	body := fmt.Sprintf("This %s can only be %s once. Use the Instagram app to view.", mediaType, viewed)
-	return &bridgev2.ConvertedMessagePart{
-		Type: event.EventMessage,
-		Content: &event.MessageEventContent{
-			MsgType: event.MsgNotice,
-			Body:    body,
-		},
-	}
+	return textfmt.IGToMatrixText(ctx, text, mentions.ToSocket(), mc.getBasicUserInfo)
 }
 
 func (mc *MessageConverter) wrapText(ctx context.Context, text string, mentions slidetypes.MentionList) *bridgev2.ConvertedMessagePart {
@@ -196,29 +158,14 @@ func (mc *MessageConverter) wrapText(ctx context.Context, text string, mentions 
 	}
 }
 
-func (mc *MessageConverter) mutateWrappedAdminText(part *bridgev2.ConvertedMessagePart, msg *slidetypes.Message) {
-	switch msg.ContentType {
-	case "IG_VIDEO_CALL_XMAT":
-		// TODO include call metadata if possible
-	default:
-		part.DontBridge = true
-	}
-}
-
 func (mc *MessageConverter) wrapAdminText(fragments []slidetypes.TextFragment, snippet string) *bridgev2.ConvertedMessagePart {
-	if len(fragments) == 0 {
-		return &bridgev2.ConvertedMessagePart{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgNotice,
-				Body:    snippet,
-			},
-		}
-	}
 	var buf strings.Builder
 	for _, f := range fragments {
 		htmlText := event.TextToHTML(f.Plaintext)
 		uri := ptr.Val(f.LinkFragment).URI
+		if strings.HasPrefix(uri, "instagram://thread/") {
+			continue // a button of the app ("Customize chat")
+		}
 		// TODO convert instagram://user?username=... links into mentions?
 		if strings.HasPrefix(uri, "http") {
 			_, _ = buf.WriteString(fmt.Sprintf(`<a href="%s">%s</a>`, html.EscapeString(uri), htmlText))
@@ -226,64 +173,15 @@ func (mc *MessageConverter) wrapAdminText(fragments []slidetypes.TextFragment, s
 			buf.WriteString(htmlText)
 		}
 	}
-	content := format.HTMLToContent(buf.String())
+	content := format.HTMLToContent(cmp.Or(buf.String(), event.TextToHTML(snippet)))
 	content.MsgType = event.MsgNotice
+	if kind, who := textfmt.TimerLine(content.Body); kind != "" { // Hachi patch
+		return msgpart.Of(kind, who)
+	}
 	return &bridgev2.ConvertedMessagePart{
 		Type:    event.EventMessage,
 		Content: &content,
 	}
-}
-
-func (mc *MessageConverter) wrapLinkPreview(ctx context.Context, xma *slidetypes.XMAContent) (*event.BeeperLinkPreview, any, error) {
-	if xma == nil {
-		return nil, nil, nil
-	}
-	realURL := xma.TargetURL
-	parsedURL, err := url.Parse(xma.TargetURL)
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to parse XMA target URL: %w", err)
-	}
-	if parsedURL.Host == "l.facebook.com" {
-		realURL = parsedURL.Query().Get("u")
-	}
-	img := cmp.Or(xma.PreviewImage, xma.XMAPreviewImage)
-	if img == nil || img.URL == "" {
-		return &event.BeeperLinkPreview{
-			LinkPreview: event.LinkPreview{
-				CanonicalURL: realURL,
-				Title:        xma.TitleText,
-				Description:  xma.SubtitleText,
-			},
-			MatchedURL: realURL,
-		}, nil, nil
-	}
-	res, err := mediadl.ReuploadFileToMatrix(ctx, mediadl.ReuploadParams{
-		AttachmentType: table.AttachmentTypeImage,
-		URL:            img.URL,
-		PreviewWidth:   img.Width,
-		PreviewHeight:  img.Height,
-		RefreshMeta:    &mediadl.MediaRefreshMeta{},
-		DirectMedia:    mc.DirectMedia,
-		MaxFileSize:    mc.MaxFileSize,
-	})
-	if err != nil {
-		return nil, nil, fmt.Errorf("failed to reupload XMA preview image: %w", err)
-	}
-	return &event.BeeperLinkPreview{
-		LinkPreview: event.LinkPreview{
-			CanonicalURL: realURL,
-			Title:        xma.TitleText,
-			Description:  xma.SubtitleText,
-			ImageURL:     res.Content.URL,
-			ImageSize:    event.IntOrString(res.Content.GetInfo().Size),
-			ImageWidth:   event.IntOrString(res.Content.GetInfo().Width),
-			ImageHeight:  event.IntOrString(res.Content.GetInfo().Height),
-			ImageType:    res.Content.GetInfo().MimeType,
-		},
-		MatchedURL:      realURL,
-		ImageEncryption: res.Content.File,
-		ImageBlurhash:   res.Content.GetInfo().Blurhash,
-	}, res.DBMetadata, nil
 }
 
 func (mc *MessageConverter) wrapMedia(
@@ -292,15 +190,6 @@ func (mc *MessageConverter) wrapMedia(
 	index int,
 	params mediadl.ReuploadParams,
 ) *bridgev2.ConvertedMessagePart {
-	if params.URL == "" {
-		return &bridgev2.ConvertedMessagePart{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgNotice,
-				Body:    fmt.Sprintf("Unrecognized %s attachment message. Use the Instagram app to view.", typeName),
-			},
-		}
-	}
 	params.DirectMedia = mc.DirectMedia
 	params.MaxFileSize = mc.MaxFileSize
 	if params.RefreshMeta == nil {
@@ -313,14 +202,9 @@ func (mc *MessageConverter) wrapMedia(
 		partID = ""
 	}
 	ctx = context.WithValue(ctx, mediadl.ContextKeyPartID, partID)
-
-	res, err := mediadl.ReuploadFileToMatrix(ctx, params)
-	if err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to reupload attachment")
-		return errorToNotice(err, typeName, params)
-	}
-	res.ID = partID
-	return res
+	return msgpart.Try(ctx, partID, msgpart.MediaFailed, func(ctx context.Context) (*bridgev2.ConvertedMessagePart, error) {
+		return mediadl.ReuploadFileToMatrix(ctx, params)
+	})
 }
 
 func (mc *MessageConverter) attachmentReuploadParams(att *slidetypes.Attachment, typ table.AttachmentType) mediadl.ReuploadParams {
@@ -398,44 +282,5 @@ func (mc *MessageConverter) musicStickerReuploadParams(att *slidetypes.MessageCo
 		AttachmentType: table.AttachmentTypeAudio,
 		URL:            att.AudioTrack.Web30SPreviewDownloadURL,
 		RefreshMeta:    &mediadl.MediaRefreshMeta{AttachmentFBID: att.MediaContentFBID},
-	}
-}
-
-func errorToNotice(err error, attachmentContainerType string, content any) *bridgev2.ConvertedMessagePart {
-	errMsg := "Failed to transfer attachment"
-	if errors.Is(err, mediadl.ErrURLNotFound) {
-		errMsg = fmt.Sprintf("Unrecognized %s attachment type", attachmentContainerType)
-	} else if errors.Is(err, mediadl.ErrTooLargeFile) {
-		errMsg = "Too large attachment"
-	}
-	return &bridgev2.ConvertedMessagePart{
-		Type: event.EventMessage,
-		Content: &event.MessageEventContent{
-			MsgType: event.MsgNotice,
-			Body:    errMsg,
-		},
-		Extra: unsupportedContentToExtra(content),
-	}
-}
-
-func unsupportedContentToExtra(content any) map[string]any {
-	if marshaled, _ := json.Marshal(content); len(marshaled) > 50000 {
-		return map[string]any{
-			"fi.mau.meta.unsupported_slide_content_too_long": true,
-		}
-	}
-	return map[string]any{
-		"fi.mau.meta.unsupported_slide_content": content,
-	}
-}
-
-func (mc *MessageConverter) wrapUnsupportedContent(content any) *bridgev2.ConvertedMessagePart {
-	return &bridgev2.ConvertedMessagePart{
-		Type: event.EventMessage,
-		Content: &event.MessageEventContent{
-			MsgType: event.MsgNotice,
-			Body:    "Unsupported message. Use the Instagram app to view.",
-		},
-		Extra: unsupportedContentToExtra(content),
 	}
 }

@@ -32,7 +32,6 @@ import (
 	"go.mau.fi/util/exmime"
 	"go.mau.fi/util/ffmpeg"
 	"go.mau.fi/whatsmeow"
-	"go.mau.fi/whatsmeow/proto/armadilloutil"
 	"go.mau.fi/whatsmeow/proto/instamadilloAddMessage"
 	"go.mau.fi/whatsmeow/proto/waArmadilloApplication"
 	"go.mau.fi/whatsmeow/proto/waArmadilloXMA"
@@ -49,6 +48,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/networkid"
 	"maunium.net/go/mautrix/event"
 
+	"github.com/hachi-hq/hachi-inbox/bridged/msgpart"
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/table"
 	"go.mau.fi/mautrix-meta/pkg/metaid"
@@ -153,14 +153,6 @@ var (
 )
 
 type convertFunc func(ctx context.Context, data []byte, mimeType, fileName string) ([]byte, string, string, error)
-
-type userVisibleError struct {
-	Message string
-}
-
-func (u userVisibleError) Error() string {
-	return u.Message
-}
 
 func convertWhatsAppAttachment[
 	Transport AttachmentTransport[Integral, Ancillary],
@@ -313,7 +305,7 @@ func (mc *MessageConverter) convertWhatsAppImage(ctx context.Context, image *waC
 }
 
 func addImageMetadata(converted *bridgev2.ConvertedMessagePart, metadata *waMediaTransport.ImageTransport_Ancillary) {
-	if converted == nil || metadata == nil {
+	if converted == nil {
 		return
 	}
 	converted.Content.MsgType = event.MsgImage
@@ -328,7 +320,7 @@ func (mc *MessageConverter) convertWhatsAppSticker(ctx context.Context, sticker 
 }
 
 func addStickerMetadata(converted *bridgev2.ConvertedMessagePart, metadata *waMediaTransport.StickerTransport_Ancillary) {
-	if converted == nil || metadata == nil {
+	if converted == nil {
 		return
 	}
 	converted.Type = event.EventSticker
@@ -344,6 +336,9 @@ func (mc *MessageConverter) convertWhatsAppDocument(ctx context.Context, documen
 	_, converted, caption, err = convertWhatsAppAttachment[*waMediaTransport.DocumentTransport](ctx, mc, document, whatsmeow.MediaDocument, cmp.Or(document.GetFileName(), "file"), nil)
 	if converted != nil {
 		converted.Content.MsgType = event.MsgFile
+		if strings.HasPrefix(converted.Content.Info.MimeType, "audio/") { // Hachi patch
+			converted.Content.MsgType = event.MsgAudio
+		}
 	}
 	return
 }
@@ -383,7 +378,7 @@ func (mc *MessageConverter) convertWhatsAppVideo(ctx context.Context, video *waC
 }
 
 func addVideoMetadata(converted *bridgev2.ConvertedMessagePart, metadata *waMediaTransport.VideoTransport_Ancillary) {
-	if converted == nil || metadata == nil {
+	if converted == nil {
 		return
 	}
 	converted.Content.MsgType = event.MsgVideo
@@ -430,40 +425,28 @@ func (mc *MessageConverter) convertWhatsAppMedia(ctx context.Context, rawContent
 	}
 }
 
-func wrapError(errmsg string, err error) *bridgev2.ConvertedMessagePart {
-	if _, ok := err.(userVisibleError); ok {
-		errmsg = err.Error()
-	}
-	return &bridgev2.ConvertedMessagePart{
-		Type: event.EventMessage,
-		Content: &event.MessageEventContent{
-			MsgType: event.MsgNotice,
-			Body:    errmsg,
-		},
-	}
-}
-
 func (mc *MessageConverter) waConsumerToMatrix(ctx context.Context, rawContent *waConsumerApplication.ConsumerApplication_Content) (parts []*bridgev2.ConvertedMessagePart) {
 	parts = make([]*bridgev2.ConvertedMessagePart, 0, 2)
 	switch content := rawContent.GetContent().(type) {
 	case *waConsumerApplication.ConsumerApplication_Content_MessageText:
 		parts = append(parts, mc.WhatsAppTextToMatrix(ctx, content.MessageText))
 	case *waConsumerApplication.ConsumerApplication_Content_ExtendedTextMessage:
-		part := mc.WhatsAppTextToMatrix(ctx, content.ExtendedTextMessage.GetText())
-		// TODO convert url previews
-		parts = append(parts, part)
+		parts = append(parts, mc.waLinkToMatrix(ctx, content.ExtendedTextMessage))
 	case *waConsumerApplication.ConsumerApplication_Content_ImageMessage,
 		*waConsumerApplication.ConsumerApplication_Content_StickerMessage,
 		*waConsumerApplication.ConsumerApplication_Content_ViewOnceMessage,
 		*waConsumerApplication.ConsumerApplication_Content_DocumentMessage,
 		*waConsumerApplication.ConsumerApplication_Content_AudioMessage,
 		*waConsumerApplication.ConsumerApplication_Content_VideoMessage:
-		converted, caption, err := mc.convertWhatsAppMedia(ctx, rawContent)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to convert media message")
-			converted = wrapError("Failed to transfer media", err)
+		if mc.DisableViewOnce && rawContent.GetViewOnceMessage() != nil {
+			parts = append(parts, msgpart.Of(msgpart.ViewOnce, ""))
+			break
 		}
-		parts = append(parts, converted)
+		var caption *bridgev2.ConvertedMessagePart
+		parts = append(parts, msgpart.Try(ctx, "", msgpart.MediaFailed, func(ctx context.Context) (converted *bridgev2.ConvertedMessagePart, err error) {
+			converted, caption, err = mc.convertWhatsAppMedia(ctx, rawContent)
+			return
+		}))
 		if caption != nil {
 			parts = append(parts, caption)
 		}
@@ -472,44 +455,19 @@ func (mc *MessageConverter) waConsumerToMatrix(ctx context.Context, rawContent *
 			Type: event.EventMessage,
 			Content: &event.MessageEventContent{
 				MsgType: event.MsgLocation,
-				Body:    content.LocationMessage.GetLocation().GetName() + "\n" + content.LocationMessage.GetAddress(),
+				Body:    strings.TrimSpace(content.LocationMessage.GetLocation().GetName() + "\n" + content.LocationMessage.GetAddress()),
 				GeoURI:  fmt.Sprintf("geo:%f,%f", content.LocationMessage.GetLocation().GetDegreesLatitude(), content.LocationMessage.GetLocation().GetDegreesLongitude()),
 			},
 		})
 	case *waConsumerApplication.ConsumerApplication_Content_LiveLocationMessage:
-		parts = append(parts, &bridgev2.ConvertedMessagePart{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgLocation,
-				Body:    "Live location sharing started\n\nYou can see the location in the " + appName(ctx),
-				GeoURI:  fmt.Sprintf("geo:%f,%f", content.LiveLocationMessage.GetLocation().GetDegreesLatitude(), content.LiveLocationMessage.GetLocation().GetDegreesLongitude()),
-			},
-		})
-	case *waConsumerApplication.ConsumerApplication_Content_ContactMessage:
-		parts = append(parts, &bridgev2.ConvertedMessagePart{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgNotice,
-				Body:    "Unsupported message (contact)\n\nPlease open in the " + appName(ctx),
-			},
-		})
-	case *waConsumerApplication.ConsumerApplication_Content_ContactsArrayMessage:
-		parts = append(parts, &bridgev2.ConvertedMessagePart{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgNotice,
-				Body:    "Unsupported message (contacts array)\n\nPlease open in the " + appName(ctx),
-			},
-		})
+		part := msgpart.Of(msgpart.LiveLocation, content.LiveLocationMessage.GetCaption().GetText())
+		part.Content.MsgType = event.MsgLocation
+		part.Content.GeoURI = fmt.Sprintf("geo:%f,%f", content.LiveLocationMessage.GetLocation().GetDegreesLatitude(), content.LiveLocationMessage.GetLocation().GetDegreesLongitude())
+		parts = append(parts, part)
 	default:
-		zerolog.Ctx(ctx).Warn().Type("content_type", content).Msg("Unrecognized content type")
-		parts = append(parts, &bridgev2.ConvertedMessagePart{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgNotice,
-				Body:    fmt.Sprintf("Unsupported message (%T)\n\nPlease open in the %s", content, appName(ctx)),
-			},
-		})
+		if part := mc.waOtherToMatrix(ctx, rawContent); part != nil {
+			parts = append(parts, part)
+		}
 	}
 	return
 }
@@ -517,175 +475,29 @@ func (mc *MessageConverter) waConsumerToMatrix(ctx context.Context, rawContent *
 func (mc *MessageConverter) waLocationMessageToMatrix(ctx context.Context, content *waArmadilloXMA.ExtendedContentMessage, parsedURL *url.URL) (parts []*bridgev2.ConvertedMessagePart) {
 	lat := parsedURL.Query().Get("lat")
 	long := parsedURL.Query().Get("long")
-	return []*bridgev2.ConvertedMessagePart{{
+	return []*bridgev2.ConvertedMessagePart{mapPicture(&bridgev2.ConvertedMessagePart{
 		Type: event.EventMessage,
 		Content: &event.MessageEventContent{
 			MsgType: event.MsgLocation,
 			GeoURI:  fmt.Sprintf("geo:%s,%s", lat, long),
-			Body:    fmt.Sprintf("%s\n%s", content.GetTitleText(), content.GetSubtitleText()),
+			Body:    msgpart.Lines(content.GetTitleText(), content.GetSubtitleText()),
 		},
-	}}
-}
-
-func (mc *MessageConverter) waStoryReplyMessageToMatrix(ctx context.Context, content *waArmadilloXMA.ExtendedContentMessage) (parts []*bridgev2.ConvertedMessagePart, err error) {
-	var assocMsg waMsgApplication.MessageApplication
-	_, err = armadilloutil.Unmarshal(&assocMsg, content.AssociatedMessage, 2)
-	if err != nil {
-		return
-	}
-	var consMsg waConsumerApplication.ConsumerApplication
-	_, err = armadilloutil.Unmarshal(&consMsg, assocMsg.GetPayload().GetSubProtocol().GetConsumerMessage(), 1)
-	if err != nil {
-		return
-	}
-	parts = mc.waConsumerToMatrix(ctx, consMsg.GetPayload().GetContent())
-	return
-}
-
-func (mc *MessageConverter) waExternalLinkShareToMatrix(ctx context.Context, content *waArmadilloXMA.ExtendedContentMessage) *bridgev2.ConvertedMessagePart {
-	var link string
-	for _, cta := range content.GetCtas() {
-		for _, candidate := range []string{cta.GetNativeURL(), cta.GetActionURL()} {
-			parsed, err := url.Parse(candidate)
-			if err == nil && (parsed.Scheme == "https" || parsed.Scheme == "http") && parsed.Host != "" {
-				link = candidate
-				break
-			}
-		}
-		if link != "" {
-			break
-		}
-	}
-	if link == "" {
-		return nil
-	}
-	body := content.GetMessageText()
-	if !strings.Contains(body, link) {
-		if body == "" {
-			body = link
-		} else {
-			body += "\n\n" + link
-		}
-	}
-	part := mc.WhatsAppTextToMatrix(ctx, &waCommon.MessageText{
-		Text:         &body,
-		MentionedJID: content.GetMentionedJID(),
-		Commands:     content.GetCommands(),
-		Mentions:     content.GetMentions(),
-	})
-	preview := &event.BeeperLinkPreview{
-		LinkPreview: event.LinkPreview{
-			CanonicalURL: link,
-			Title:        content.GetTitleText(),
-			Description:  content.GetSubtitleText(),
-		},
-		MatchedURL: link,
-	}
-	part.Content.BeeperLinkPreviews = []*event.BeeperLinkPreview{preview}
-	for _, rawPreview := range content.GetPreviews() {
-		image, err := armadilloutil.Unmarshal(&waMediaTransport.ImageTransport{}, rawPreview, 2)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to decode external link preview image")
-			continue
-		}
-		transport := image.GetIntegral().GetTransport()
-		if transport.GetIntegral().GetDirectPath() == "" {
-			continue
-		}
-		converted, err := mc.reuploadWhatsAppAttachment(ctx, transport, whatsmeow.MediaImage, "preview", nil)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to reupload external link preview image")
-			continue
-		}
-		addImageMetadata(converted, image.GetAncillary())
-		preview.ImageURL = converted.Content.URL
-		preview.ImageEncryption = converted.Content.File
-		preview.ImageWidth = event.IntOrString(converted.Content.Info.Width)
-		preview.ImageHeight = event.IntOrString(converted.Content.Info.Height)
-		preview.ImageSize = event.IntOrString(converted.Content.Info.Size)
-		preview.ImageType = converted.Content.Info.MimeType
-		part.DBMetadata = converted.DBMetadata
-		break
-	}
-	return part
+	}, mc.waCardPicture(ctx, 2, content.GetPreviews()...))}
 }
 
 func (mc *MessageConverter) waExtendedContentMessageToMatrix(ctx context.Context, content *waArmadilloXMA.ExtendedContentMessage) (parts []*bridgev2.ConvertedMessagePart) {
-	body := content.GetMessageText()
-	nativeURL := ""
 	for _, cta := range content.GetCtas() {
 		parsedURL, err := url.Parse(cta.GetNativeURL())
-		if err != nil {
-			continue
-		}
-		nativeURL = parsedURL.String()
-		if parsedURL.Scheme == "messenger" && parsedURL.Host == "location_share" {
+		if err == nil && parsedURL.Scheme == "messenger" && parsedURL.Host == "location_share" {
 			return mc.waLocationMessageToMatrix(ctx, content, parsedURL)
 		}
-		if parsedURL.Scheme == "https" && !strings.Contains(body, cta.GetNativeURL()) {
-			if body == "" {
-				body = cta.GetNativeURL()
-			} else {
-				body = fmt.Sprintf("%s\n\n%s", body, cta.GetNativeURL())
-			}
-		}
 	}
-	msgtype := event.MsgText
-	if body == "" {
-		body = fmt.Sprintf("Unsupported message\n\nPlease open in the %s", appName(ctx))
-		msgtype = event.MsgNotice
-	}
-	switch content.GetTargetType() {
-	case waArmadilloXMA.ExtendedContentMessage_MSG_EXTERNAL_LINK_SHARE:
-		if part := mc.waExternalLinkShareToMatrix(ctx, content); part != nil {
-			return []*bridgev2.ConvertedMessagePart{part}
-		}
-	case waArmadilloXMA.ExtendedContentMessage_FB_STORY_REPLY:
-		parts, err := mc.waStoryReplyMessageToMatrix(ctx, content)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to parse story reply message")
-			break
-		}
-		for _, part := range parts {
-			part.Content.EnsureHasHTML()
-			if nativeURL != "" {
-				part.Content.FormattedBody = fmt.Sprintf(
-					`<blockquote>Reply to <a href="%s">Facebook story</a>:</blockquote><p>%s</p>`,
-					nativeURL,
-					part.Content.FormattedBody,
-				)
-			} else {
-				part.Content.FormattedBody = fmt.Sprintf(
-					`<blockquote>Reply to Facebook story:</blockquote><p>%s</p>`,
-					part.Content.FormattedBody,
-				)
-			}
-		}
-		return parts
-	}
-	return []*bridgev2.ConvertedMessagePart{{
-		Type: event.EventMessage,
-		Content: &event.MessageEventContent{
-			MsgType: msgtype,
-			Body:    body,
-		},
-		Extra: map[string]any{
-			"fi.mau.meta.temporary_unsupported_type": "Armadillo ExtendedContentMessage",
-		},
-	}}
+	return mc.waCardToMatrix(ctx, content)
 }
 
 func (mc *MessageConverter) waRavenMessageToMatrix(ctx context.Context, message *waArmadilloApplication.Armadillo_Content_RavenMessage) (*bridgev2.ConvertedMessagePart, error) {
 	if mc.DisableViewOnce && (message.GetEphemeralType() == waArmadilloApplication.Armadillo_Content_RavenMessage_VIEW_ONCE || message.GetEphemeralType() == waArmadilloApplication.Armadillo_Content_RavenMessage_ALLOW_REPLAY) {
-		mediaType := "photo"
-		viewed := "viewed"
-		if message.GetEphemeralType() == waArmadilloApplication.Armadillo_Content_RavenMessage_ALLOW_REPLAY {
-			viewed = "replayed"
-		}
-		if message.GetVideoMessage() != nil {
-			mediaType = "video"
-		}
-		return mc.makeViewOnceError(ctx, mediaType, viewed), nil
+		return msgpart.Of(msgpart.ViewOnce, ""), nil
 	}
 	switch message.GetMediaContent().(type) {
 	case *waArmadilloApplication.Armadillo_Content_RavenMessage_ImageMessage:
@@ -711,30 +523,26 @@ func (mc *MessageConverter) waRavenMessageToMatrix(ctx context.Context, message 
 		addVideoMetadata(converted, video.GetAncillary())
 		return converted, nil
 	default:
-		return &bridgev2.ConvertedMessagePart{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgNotice,
-				Body:    fmt.Sprintf("Unsupported message (%T)\n\nPlease open in the %s", message.GetMediaContent(), appName(ctx)),
-			},
-		}, nil
+		return nil, fmt.Errorf("unrecognized raven media %T", message.GetMediaContent())
 	}
 }
 
 func (mc *MessageConverter) waArmadilloGalleryToMatrix(ctx context.Context, message *waArmadilloApplication.Armadillo_Content_ImageGalleryMessage) []*bridgev2.ConvertedMessagePart {
 	images, err := message.Decode()
 	if err != nil {
-		return []*bridgev2.ConvertedMessagePart{wrapError("Failed to decode media message", err)}
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to decode gallery")
+		return []*bridgev2.ConvertedMessagePart{msgpart.Of(msgpart.MediaFailed, "")}
 	}
 	parts := make([]*bridgev2.ConvertedMessagePart, len(images))
 	for i, img := range images {
-		converted, err := mc.reuploadWhatsAppAttachment(ctx, img.GetIntegral().GetTransport(), whatsmeow.MediaImage, "image", nil)
-		if err != nil {
-			parts[i] = wrapError("Failed to transfer media", err)
-		} else {
+		partID := metaid.MakeMessagePartID(i)
+		// Hachi patch: without the ID each picture's address leads to the first one.
+		ctx := context.WithValue(ctx, mediadl.ContextKeyPartID, partID)
+		parts[i] = msgpart.Try(ctx, partID, msgpart.MediaFailed, func(ctx context.Context) (*bridgev2.ConvertedMessagePart, error) {
+			converted, err := mc.reuploadWhatsAppAttachment(ctx, img.GetIntegral().GetTransport(), whatsmeow.MediaImage, "image", nil)
 			addImageMetadata(converted, img.GetAncillary())
-			parts[i] = converted
-		}
+			return converted, err
+		})
 	}
 	return parts
 }
@@ -749,46 +557,22 @@ func (mc *MessageConverter) waArmadilloToMatrix(ctx context.Context, rawContent 
 			Type: event.EventMessage,
 			Content: &event.MessageEventContent{
 				MsgType: event.MsgText,
-				Body:    "Bumped a message",
+				Body:    "👆", // the message it answers is what is meant
 			},
 		})
 		replyOverride = content.BumpExistingMessage.GetKey()
-	case *waArmadilloApplication.Armadillo_Content_RavenMessage_:
-		part, err := mc.waRavenMessageToMatrix(ctx, content.RavenMessage)
-		if err != nil {
-			part = wrapError("Failed to transfer media", err)
-		}
-		parts = append(parts, part)
-	case *waArmadilloApplication.Armadillo_Content_RavenMessageMsgr:
-		part, err := mc.waRavenMessageToMatrix(ctx, content.RavenMessageMsgr)
-		if err != nil {
-			part = wrapError("Failed to transfer media", err)
-		}
-		parts = append(parts, part)
+	case *waArmadilloApplication.Armadillo_Content_RavenMessage_, *waArmadilloApplication.Armadillo_Content_RavenMessageMsgr:
+		parts = append(parts, msgpart.Try(ctx, "", msgpart.MediaFailed, func(ctx context.Context) (*bridgev2.ConvertedMessagePart, error) {
+			return mc.waRavenMessageToMatrix(ctx, cmp.Or(rawContent.GetRavenMessage(), rawContent.GetRavenMessageMsgr()))
+		}))
 	case *waArmadilloApplication.Armadillo_Content_ImageGalleryMessage_:
 		return mc.waArmadilloGalleryToMatrix(ctx, content.ImageGalleryMessage), nil
 	default:
-		zerolog.Ctx(ctx).Warn().Type("content_type", content).Msg("Unrecognized armadillo content type")
-		parts = append(parts, &bridgev2.ConvertedMessagePart{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgNotice,
-				Body:    fmt.Sprintf("Unsupported message (%T)\n\nPlease open in the %s", content, appName(ctx)),
-			},
-		})
+		if part := mc.waSignalToMatrix(ctx, rawContent); part != nil {
+			parts = append(parts, part)
+		}
 	}
 	return
-}
-
-func (mc *MessageConverter) instamadilloToMatrix(ctx context.Context, rawContent *instamadilloAddMessage.AddMessagePayload) (parts []*bridgev2.ConvertedMessagePart, replyOverride *waCommon.MessageKey) {
-	// TODO implement
-	return []*bridgev2.ConvertedMessagePart{{
-		Type: event.EventMessage,
-		Content: &event.MessageEventContent{
-			MsgType: event.MsgNotice,
-			Body:    "Unsupported encrypted Instagram message",
-		},
-	}}, nil
 }
 
 func (mc *MessageConverter) WhatsAppToMatrix(
@@ -845,7 +629,7 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 	case *waArmadilloApplication.Armadillo:
 		cm.Parts, replyOverride = mc.waArmadilloToMatrix(ctx, typedMsg.GetPayload().GetContent())
 	case *instamadilloAddMessage.AddMessagePayload:
-		cm.Parts, replyOverride = mc.instamadilloToMatrix(ctx, typedMsg)
+		cm.Parts = []*bridgev2.ConvertedMessagePart{msgpart.Of(msgpart.Unknown)}
 		if disappear := typedMsg.GetMetadata().GetEphemeralityParams(); disappear != nil {
 			cm.Disappear = database.DisappearingSetting{
 				Timer: time.Duration(disappear.GetEphemeralDurationSec()) * time.Second,
@@ -884,13 +668,7 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 				DontBridge: dontBridge,
 			}}
 		} else {
-			cm.Parts = []*bridgev2.ConvertedMessagePart{{
-				Type: event.EventMessage,
-				Content: &event.MessageEventContent{
-					MsgType: event.MsgNotice,
-					Body:    "Unsupported message content type",
-				},
-			}}
+			cm.Parts = []*bridgev2.ConvertedMessagePart{msgpart.Of(msgpart.Unknown, "")}
 		}
 	}
 	if qm := evt.FBApplication.GetMetadata().GetQuotedMessage(); qm != nil {
@@ -899,12 +677,18 @@ func (mc *MessageConverter) WhatsAppToMatrix(
 		cm.ReplyTo = &networkid.MessageOptionalPartID{
 			MessageID: metaid.MakeWAMessageID(evt.Info.Chat, pcp, qm.GetStanzaID()),
 		}
+		if words := quotedWords(qm); words != "" {
+			msgpart.About(cm, msgpart.Quote{Of: msgpart.OfMessage, Text: words})
+		}
 	} else if replyOverride != nil {
 		pcp, _ := types.ParseJID(replyOverride.GetParticipant())
 		// TODO what if participant is not set?
 		cm.ReplyTo = &networkid.MessageOptionalPartID{
 			MessageID: metaid.MakeWAMessageID(evt.Info.Chat, pcp, replyOverride.GetID()),
 		}
+	}
+	if evt.FBApplication.GetMetadata().GetIsForwarded() {
+		msgpart.About(cm, msgpart.Quote{Of: msgpart.OfForward})
 	}
 	for i, part := range cm.Parts {
 		part.ID = metaid.MakeMessagePartID(i)

@@ -52,8 +52,6 @@ type XChatEventProcessor struct {
 	unresolvedConversationGaps map[string]struct{}
 	maxHandledSequenceID       string
 	checkpointPublicationHolds int
-
-	unsupportedEncryptionLogged sync.Map
 }
 
 func newXChatEventProcessor(client *Client) *XChatEventProcessor {
@@ -532,8 +530,8 @@ func (p *XChatEventProcessor) processMessageEventWithGapCatchup(
 
 	// Process based on event type
 	switch {
-	case detail.MessageCreateEvent != nil:
-		return p.processMessageCreateEvent(ctx, evt, detail.MessageCreateEvent)
+	case StandsInChat(detail): // Hachi (task #602)
+		return p.processChatEvent(ctx, evt)
 
 	case detail.MessageDeleteEvent != nil:
 		return p.emitEvent(ctx, convertXChatMessageDelete(evt, detail.MessageDeleteEvent))
@@ -576,12 +574,6 @@ func (p *XChatEventProcessor) processMessageEventWithGapCatchup(
 			Msg("Received RequestForEncryptedResendEvent")
 		return nil
 
-	case detail.GrokSearchResponseEvent != nil:
-		p.log.Debug().
-			Str("sequence_id", ptr.Val(evt.SequenceId)).
-			Msg("Ignoring GrokSearchResponseEvent")
-		return nil
-
 	case detail.MemberAccountDeleteEvent != nil:
 		p.log.Debug().
 			Str("sequence_id", ptr.Val(evt.SequenceId)).
@@ -595,8 +587,7 @@ func (p *XChatEventProcessor) processMessageEventWithGapCatchup(
 			Msg("Ignoring MarkConversationUnreadEvent")
 		return nil
 
-	case detail.GrokMessageEvent != nil, detail.GrokResponseEvent != nil,
-		detail.PinMessageEvent != nil, detail.UnpinMessageEvent != nil, detail.PmkBundleUpdateEvent != nil:
+	case detail.PinMessageEvent != nil, detail.UnpinMessageEvent != nil, detail.PmkBundleUpdateEvent != nil:
 		p.log.Debug().
 			Str("sequence_id", ptr.Val(evt.SequenceId)).
 			Str("conversation_id", ptr.Val(evt.ConversationId)).
@@ -615,10 +606,6 @@ func (p *XChatEventProcessor) processMessageEventWithGapCatchup(
 
 func xchatEventDetailType(detail *payload.MessageEventDetail) string {
 	switch {
-	case detail.GrokMessageEvent != nil:
-		return "grok_message"
-	case detail.GrokResponseEvent != nil:
-		return "grok_response"
 	case detail.PinMessageEvent != nil:
 		return "pin_message"
 	case detail.UnpinMessageEvent != nil:
@@ -630,164 +617,30 @@ func xchatEventDetailType(detail *payload.MessageEventDetail) string {
 	}
 }
 
-// handleUnsupportedContentsEncryption skips a message the bridge can't read without failing
-// the event, so it neither blocks the inbox checkpoint nor drops the websocket.
-func (p *XChatEventProcessor) handleUnsupportedContentsEncryption(ctx context.Context, evt *payload.MessageEvent, version int16, isUserMetadata bool) error {
-	conversationID := ptr.Val(evt.ConversationId)
-	logEvt := p.log.Debug()
-	if _, alreadyLogged := p.unsupportedEncryptionLogged.LoadOrStore(conversationID, struct{}{}); !alreadyLogged {
-		logEvt = p.log.Error()
-	}
-	logEvt.
-		Str("sequence_id", ptr.Val(evt.SequenceId)).
-		Str("conversation_id", conversationID).
-		Int16("contents_encryption_version", version).
-		Msg("MessageCreateEvent uses an unsupported contents encryption version")
-	if isUserMetadata {
-		return nil
-	}
-	if after, ok := ctx.Value(xchatSnapshotMessageBoundaryKey{}).(xchatSnapshotMessageBoundary); ok {
-		ts := methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec))
-		if after.timestamp.IsZero() || ts.Before(after.timestamp) ||
-			ts.Equal(after.timestamp) && ptr.Val(evt.SequenceId) == after.sequenceID {
-			return nil
-		}
-	}
-	return p.emitEvent(ctx, &types.XChatUnsupportedMessage{
-		SequenceID:     ptr.Val(evt.SequenceId),
-		ConversationID: conversationID,
-		SenderID:       ptr.Val(evt.SenderId),
-		Time:           ptr.Val(evt.CreatedAtMsec),
-		Version:        version,
-	})
-}
-
 func isEncryptedMessageCreateEvent(mce *payload.MessageCreateEvent) bool {
 	return mce != nil && ptr.Val(mce.ConversationKeyVersion) != ""
 }
 
-// processMessageCreateEvent handles a MessageCreateEvent, decrypting or parsing contents.
-// Encrypted events declare a conversation key version. Signed plaintext XChat
-// events omit it and contain directly encoded Thrift.
-func (p *XChatEventProcessor) processMessageCreateEvent(ctx context.Context, evt *payload.MessageEvent, mce *payload.MessageCreateEvent) error {
+// processChatEvent handles an event that stands in the chat (DecodeChatEvent).
+func (p *XChatEventProcessor) processChatEvent(ctx context.Context, evt *payload.MessageEvent) error {
 	conversationID := ptr.Val(evt.ConversationId)
-	contentsBytes := mce.Contents
-	keyVersion := ptr.Val(mce.ConversationKeyVersion)
-	isUserMetadata := isEncryptedMessageCreateEvent(mce) && mce.IsUserMetadata()
-
-	if !crypto.SupportsContentsEncryption(mce) {
-		return p.handleUnsupportedContentsEncryption(ctx, evt, ptr.Val(mce.ContentsEncryptionVersion), isUserMetadata)
+	keyVersion := ""
+	if evt.Detail.MessageCreateEvent != nil {
+		keyVersion = ptr.Val(evt.Detail.MessageCreateEvent.ConversationKeyVersion)
 	}
-
-	if len(contentsBytes) == 0 {
-		if isUserMetadata {
-			return errors.New("XChat user metadata event has no contents")
-		}
-		p.log.Debug().
-			Str("sequence_id", ptr.Val(evt.SequenceId)).
-			Str("conversation_id", conversationID).
-			Msg("MessageCreateEvent has no contents, emitting ConversationCreate")
-		return p.emitConversationCreate(ctx, evt)
-	}
-
-	var contents *payload.MessageEntryContents
-	var err error
-
-	if isEncryptedMessageCreateEvent(mce) {
-		// Encrypted message - decrypt using conversation key
-		convKey, err := p.client.keyManager.GetConversationKey(ctx, conversationID, keyVersion)
-		if err == nil && (convKey == nil || len(convKey.Key) == 0) {
-			err = crypto.ErrKeyNotFound
-		}
-		if errors.Is(err, crypto.ErrKeyNotFound) {
-			// Try to fetch missing keys
-			refreshErr := p.client.RefreshConversationKeys(ctx, conversationID)
-			if refreshErr != nil {
-				p.log.Warn().Err(refreshErr).
-					Str("conversation_id", conversationID).
-					Msg("Failed to refresh conversation keys")
-			}
-			// A refresh can store the requested key even if another key-change event
-			// on the same response was malformed, so always retry the local lookup.
-			convKey, err = p.client.keyManager.GetConversationKey(ctx, conversationID, keyVersion)
-			if err == nil && (convKey == nil || len(convKey.Key) == 0) {
-				err = crypto.ErrKeyNotFound
-			}
-			if err != nil && isKeyNotForUs(refreshErr, keyVersion) {
-				p.log.Warn().
-					Err(refreshErr).
-					Str("sequence_id", ptr.Val(evt.SequenceId)).
-					Str("conversation_id", conversationID).
-					Str("key_version", keyVersion).
-					Msg("Conversation key for message is not encrypted for our key pair, skipping message")
-				return nil
-			}
-			if err != nil && refreshErr != nil {
-				err = errors.Join(err, refreshErr)
-			}
-		}
-		if err != nil {
-			p.log.Warn().
-				Err(err).
-				Str("sequence_id", ptr.Val(evt.SequenceId)).
-				Str("conversation_id", conversationID).
-				Str("key_version", keyVersion).
-				Int("contents_len", len(contentsBytes)).
-				Msg("Failed to get conversation key, skipping message")
-			return fmt.Errorf("get XChat conversation key %s: %w", keyVersion, err)
-		}
-
-		debugLog := p.log.With().
+	msg, contents, err := p.client.DecodeChatEvent(ctx, evt, func() error {
+		return p.client.RefreshConversationKeys(ctx, conversationID)
+	})
+	if err != nil {
+		p.log.Warn().
+			Err(err).
 			Str("sequence_id", ptr.Val(evt.SequenceId)).
 			Str("conversation_id", conversationID).
 			Str("key_version", keyVersion).
-			Logger()
-		contentsKey, err := crypto.MessageContentsKey(convKey.Key, evt, mce)
-		if err != nil {
-			p.log.Warn().
-				Err(err).
-				Str("sequence_id", ptr.Val(evt.SequenceId)).
-				Str("conversation_id", conversationID).
-				Int16("contents_encryption_version", ptr.Val(mce.ContentsEncryptionVersion)).
-				Msg("Failed to derive message key, skipping message")
-			return fmt.Errorf("derive XChat message key: %w", err)
-		}
-		if isUserMetadata {
-			err = crypto.DecryptUserMetadataBytes(contentsBytes, contentsKey)
-			if err != nil {
-				return fmt.Errorf("decrypt XChat user metadata: %w", err)
-			}
-			return nil
-		}
-
-		contents, err = crypto.DecryptMessageEntryContentsBytesDebug(contentsBytes, contentsKey, &debugLog)
-		if err != nil {
-			p.log.Warn().
-				Err(err).
-				Str("sequence_id", ptr.Val(evt.SequenceId)).
-				Str("conversation_id", conversationID).
-				Int("contents_len", len(contentsBytes)).
-				Int16("contents_encryption_version", ptr.Val(mce.ContentsEncryptionVersion)).
-				Msg("Failed to decrypt message contents, skipping")
-			return fmt.Errorf("decrypt XChat message contents: %w", err)
-		}
-	} else {
-		// No conversation key version - parse as plaintext Thrift.
-		contents, err = crypto.ParseMessageEntryContentsBytes(contentsBytes)
-		if err != nil {
-			p.log.Warn().
-				Err(err).
-				Str("sequence_id", ptr.Val(evt.SequenceId)).
-				Str("conversation_id", conversationID).
-				Int("contents_len", len(contentsBytes)).
-				Msg("Failed to parse message contents, skipping")
-			return fmt.Errorf("parse plaintext XChat message contents: %w", err)
-		}
+			Msg("Failed to decode XChat message")
+		return err
 	}
-
-	// MessageContents directly contains message data (MessageText, Attachments, etc.)
-	// Check if it has actual message content
-	if contents.Message != nil && (contents.Message.MessageText != nil || len(contents.Message.Attachments) > 0 || HasForwardedText(contents.Message.ForwardedMessage)) {
+	if msg != nil {
 		if after, ok := ctx.Value(xchatSnapshotMessageBoundaryKey{}).(xchatSnapshotMessageBoundary); ok {
 			ts := methods.ParseMsecTimestamp(ptr.Val(evt.CreatedAtMsec))
 			// REST and XChat IDs cannot be ordered against each other on timestamp ties.
@@ -796,8 +649,9 @@ func (p *XChatEventProcessor) processMessageCreateEvent(ctx context.Context, evt
 				return nil
 			}
 		}
-		msg := convertXChatMessageToTwitterMessage(evt, contents.Message, keyVersion)
 		return p.emitEvent(ctx, msg)
+	} else if contents == nil {
+		return nil
 	}
 
 	if contents.ReactionAdd != nil {

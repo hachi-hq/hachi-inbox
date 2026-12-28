@@ -40,6 +40,7 @@ PROXY_ENV=""
 # The Mac's launchd agent. Not the Hachi Inbox app's own name (im.hachi.inbox): the two can be on one Mac.
 LAUNCHD_LABEL=im.hachi.inbox.service
 SERVICE_USER=hachi-inbox
+# lottie2webp (animated stickers) comes with them in newer archives: not needed to run, and found through the service's PATH.
 PROGRAMS="j-inbox hachi-bridged hachi-supervise"
 # The image's networks (Dockerfile ENV) without Telegram: it is off for self-hosted inboxes (these programs carry no
 # Telegram app key), so it is not started at all, even where a key is set.
@@ -210,6 +211,7 @@ check_dependencies() {
     say "Then restart the inbox: $(restart_command)"
     return 0
   fi
+  check_heic
   missing=""
   has ffmpeg || missing="ffmpeg"
   certs=no
@@ -229,6 +231,24 @@ check_dependencies() {
   cmd=$(distro_install_command "$missing")
   if [ -n "$cmd" ]; then say "To add $(say "$missing" | sed 's/ / and /'):  $cmd"; else say "Install $missing with your package manager."; fi
   say "Then restart the inbox: $(restart_command)"
+}
+
+# heif-convert makes an iPhone photo (HEIC) a JPEG for Instagram, which takes no HEIC. A Mac has its own tool (sips).
+# Debian and Ubuntu have the decoder in a package of its own in their newer releases. Fedora's and RHEL's packages cannot
+# read these photos, so nothing is promised there.
+check_heic() {
+  if has heif-convert; then return 0; fi
+  say ""
+  say "$(bold "heif-convert is not installed"). The inbox works without it, but iPhone photos (HEIC) cannot be sent to Instagram."
+  pkgs="libheif-examples"
+  if has apt-cache && [ -n "$(apt-cache search --names-only '^libheif-plugin-libde265$' 2>/dev/null)" ]; then pkgs="$pkgs libheif-plugin-libde265"; fi
+  cmd=""
+  if has apt-get; then cmd=$(distro_install_command "$pkgs"); fi
+  if [ -n "$cmd" ]; then
+    say "To add it:  $cmd"
+  else
+    say "To add it, install libheif's heif-convert with a decoder for HEVC (libde265)."
+  fi
 }
 
 # ---------- downloads ----------
@@ -361,7 +381,8 @@ install_programs() {
 mac_prepare_programs() {
   if has xattr; then xattr -dr com.apple.quarantine "$1" 2>/dev/null || true; fi
   has codesign || return 0
-  for p in $PROGRAMS; do
+  for p in $PROGRAMS lottie2webp; do
+    [ -f "$1/$p" ] || continue
     codesign --verify "$1/$p" >/dev/null 2>&1 </dev/null && continue
     codesign --force --sign - "$1/$p" >/dev/null 2>&1 </dev/null || warn "could not sign $p for this Mac (codesign)"
   done

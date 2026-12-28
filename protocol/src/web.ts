@@ -30,7 +30,7 @@ import {
   type Schema,
 } from "./schema.ts";
 import { errorBody, errorCode } from "./errors.ts";
-import { plan, planOverBanner, profilePicture } from "./plans.ts";
+import { plan, profilePicture } from "./plans.ts";
 import { syncFrame } from "./sync.ts";
 import { beeperHealth, chatID, emailRecipient, messageID, ownId, versionString } from "./model.ts";
 import { SNOOZE_REASONS } from "./snooze.ts";
@@ -38,6 +38,7 @@ import { draftMeta, MAX_ACTIVE_DRAFTS, raftAgentID } from "./drafts.ts";
 import { askEdits, askView } from "./send-card.ts";
 import { delegationMeta } from "./delegations.ts";
 import { TRIAGE_TAUGHT, triageLiveFields, triageRouteLiveFields } from "./triage.ts";
+import { chatDraftsLiveFields } from "./chat-drafts.ts";
 import { readListsLiveFields, readMarksLiveFields } from "./read-marks.ts";
 import { storyKey } from "./stories.ts";
 import { HACHI_CHAT_PARTS_MAX, HACHI_CHAT_WRITING_MAX, hachiChatAt, hachiChatRequestID } from "./hachi-chat.ts";
@@ -63,6 +64,7 @@ import {
   MAX_PENDING_APPROVALS_PER_ROOM,
   ME_SPACES_MAX,
   X_POST_NAME_MAX,
+  X_POST_PHOTOS_MAX,
   X_POST_TEXT_MAX,
 } from "./limits.ts";
 
@@ -97,21 +99,34 @@ export const LIVE_PATH = "/live";
  * its /api requests and in `keys` on /live's URL. A page or app from before says nothing and gets its messages without
  * them, as it always did (an open tab from before a deploy keeps syncing once a connector sends them). Agents get every key.
  */
-export const LATER_MESSAGE_KEYS = ["seenBy", "linkPreview", "unsubscribe", "mailReplyTo", "mailSelf"] as const;
+export const LATER_MESSAGE_KEYS = ["seenBy", "linkPreview", "unsubscribe", "mailReplyTo", "mailSelf", "content"] as const;
 /**
  * ChatSummary keys added after pages and apps that refuse a key they do not know (task #356, 2026-12-06: a Gmail thread's
  * mailCategory and mailLabels; task #371, 2026-12-07: isMessageRequest): as LATER_MESSAGE_KEYS, named in the same header
  * and `keys`, left out for a page that does not name them.
  */
-export const LATER_CHAT_KEYS = ["mailCategory", "mailLabels", "isMessageRequest", "outlookOther", "outlookCanMove"] as const;
+export const LATER_CHAT_KEYS = ["mailCategory", "mailLabels", "isMessageRequest", "outlookOther", "outlookCanMove", "kind", "facts"] as const;
 /**
  * Account keys added after pages and apps that refuse a key they do not know (#937, 2026-12-16: an Outlook mailbox's
  * replyFrom): as LATER_MESSAGE_KEYS, named in the same header and `keys`, left out of every account for a page that does
  * not name them (a status it could not parse would lose every account, not only the address).
  */
 export const LATER_ACCOUNT_KEYS = ["replyFrom"] as const;
+/**
+ * Kinds of agent (mcp-agents.ts MCP_PROVIDERS) added after pages and apps whose lists refuse a kind they do not know (task
+ * #561, 2026-12-21: OpenAI dots, Claude Duet, Muse; the iPhone app 1.2.0 and a tab opened before). Named in the same header
+ * and `keys`, each kind by its own word: a page that does not name one is given such an agent as a plain MCP agent (`mcp`),
+ * under the agent's own name, wherever an answer carries its kind. One row it could not read would lose it the whole list.
+ */
+export const LATER_AGENT_KINDS = ["dots", "duet", "muse"] as const;
+/** Ways to wake an agent (mcp-agents.ts WAKE_KINDS) added after them, the same way; a page that does not name one is told `webhook`. Task #561: Muse's check, Claude Duet's wait. */
+export const LATER_WAKE_KINDS = ["check", "task"] as const;
+/** AskView keys (send-card.ts) added after pages and apps that refuse a key they do not know (task #591): as LATER_MESSAGE_KEYS, named in the same header and `keys`. */
+export const LATER_ASK_KEYS = ["earlier", "overtaken"] as const;
+/** xPost keys a page from before refuses (task #602): POST /api/unfurl gives them only to a page that names them in the same header; to any other they are words in the post's `text`. */
+export const LATER_POST_KEYS = ["photos", "quote"] as const;
 /** Every later key a page that reads them all names (MESSAGE_KEYS_HEADER, `keys` on /live's URL). */
-export const LATER_KEYS = [...LATER_MESSAGE_KEYS, ...LATER_CHAT_KEYS, ...LATER_ACCOUNT_KEYS] as const;
+export const LATER_KEYS = [...LATER_MESSAGE_KEYS, ...LATER_CHAT_KEYS, ...LATER_ACCOUNT_KEYS, ...LATER_AGENT_KINDS, ...LATER_WAKE_KINDS, ...LATER_ASK_KEYS, ...LATER_POST_KEYS] as const;
 export const MESSAGE_KEYS_HEADER = "x-j-inbox-message-keys";
 /** Close codes the room uses on /live sockets (connector sockets use CLOSE_CODES). */
 export const LIVE_CLOSE_CODES = {
@@ -595,18 +610,31 @@ export function senderPictureHeaders(type: SenderPictureType): Record<string, st
 /**
  * A link to read for its preview: https only, as a message has it (the cloud decides whether it may go there). `rich`
  * (2026-11-12): the answer may carry linkPreview's later keys (an older page or app, which does not ask, would refuse them).
+ * `n` (task #602): on unfurlImage, which of an X post's pictures (asked only of a cloud that said xPost.photos); absent: the first.
  */
-export const unfurlRequest = object({ url: string({ min: 9, max: 2048, pattern: /^https:\/\/[^\s<>"'`]+$/, format: "https-url" }), rich: optional(literal(true)) });
+export const unfurlRequest = object({
+  url: string({ min: 9, max: 2048, pattern: /^https:\/\/[^\s<>"'`]+$/, format: "https-url" }),
+  rich: optional(literal(true)),
+  n: optional(integer({ min: 2, max: X_POST_PHOTOS_MAX })),
+});
 export type UnfurlRequest = Infer<typeof unfurlRequest>;
-/** An X post as X's public embed data has it (the cloud reads it: x.com's own page says little): plain text. */
-export const xPost = object({
-  id: string({ min: 1, max: 25, pattern: /^\d+$/ }),
+const xPostBy = {
   name: string({ min: 1, max: X_POST_NAME_MAX }),
   handle: string({ min: 1, max: 15, pattern: /^[A-Za-z0-9_]+$/ }),
   text: optional(string({ min: 1, max: X_POST_TEXT_MAX })),
+};
+/** An X post as X's public embed data has it (the cloud reads it: x.com's own page says little): plain text. */
+export const xPost = object({
+  id: string({ min: 1, max: 25, pattern: /^\d+$/ }),
+  ...xPostBy,
   /** Its first picture or video (the preview's `image` is it, or its video's poster). */
   media: optional(enumOf(["photo", "video"] as const)),
   at: optional(isoDateTime()),
+  // LATER_POST_KEYS: only to a page that names them. `text` is then the post's own words alone.
+  /** How many pictures it has, when more than one. */
+  photos: optional(integer({ min: 2, max: X_POST_PHOTOS_MAX })),
+  /** The post it quotes. `media`: it has a picture or video, which is not shown. */
+  quote: optional(object({ ...xPostBy, media: optional(enumOf(["photo", "video"] as const)) })),
 });
 export type XPost = Infer<typeof xPost>;
 
@@ -641,9 +669,17 @@ export const API_NO_STORE_HEADERS = { "Cache-Control": "no-store", "X-Content-Ty
 
 export const LOGOUT_RESPONSE_HEADERS = { "Clear-Site-Data": '"cache", "storage"', "Cache-Control": "no-store" } as const;
 
-// Types a browser only ever renders as inert media. Everything else (html, svg, xml, pdf, scripts,
-// text, unknown) is served as an application/octet-stream download.
-const INLINE_MEDIA_RE = /^(?:image\/(?:png|jpeg|gif|webp)|video\/(?:mp4|webm)|audio\/[a-z0-9][a-z0-9.+-]{0,126})$/;
+const INERT_MEDIA_RE = /^(image|video|audio)\/(?!svg|lottie)[a-z0-9][a-z0-9.-]{0,126}$/;
+
+/**
+ * The one rule for a file's type: what a browser may be given to draw or play, as bytes it decodes and never runs; whether
+ * it can is the browser's to find out. No "+": image/svg+xml is a document, video/lottie+json is no video. null: a
+ * download (html, pdf, scripts, text, anything unknown).
+ */
+export function inertMedia(mimeType: unknown): "image" | "video" | "audio" | null {
+  const m = typeof mimeType === "string" ? INERT_MEDIA_RE.exec(mimeType.trim().toLowerCase()) : null;
+  return m ? (m[1] as "image" | "video" | "audio") : null;
+}
 
 /**
  * Headers for every /api/media response (the app origin). Attacker-supplied bytes (a contact can
@@ -651,10 +687,9 @@ const INLINE_MEDIA_RE = /^(?:image\/(?:png|jpeg|gif|webp)|video\/(?:mp4|webm)|au
  * active types, no caching, and no attacker-chosen file name in headers.
  */
 export function mediaResponseHeaders(mimeType: string): Record<string, string> {
-  const mime = typeof mimeType === "string" ? mimeType.trim().toLowerCase() : "";
-  const inline = INLINE_MEDIA_RE.test(mime);
+  const inline = inertMedia(mimeType) !== null;
   return {
-    "Content-Type": inline ? mime : "application/octet-stream",
+    "Content-Type": inline ? mimeType.trim().toLowerCase() : "application/octet-stream",
     "Content-Disposition": inline ? "inline" : "attachment",
     "X-Content-Type-Options": "nosniff",
     "Content-Security-Policy": "sandbox; default-src 'none'",
@@ -941,8 +976,6 @@ export const meResponse = object({
   plan: optional(plan),
   /** When that plan ends, the deployment's default applies after it (added 2026-11-22: a tester's plan given until a date); null or absent: it does not end. */
   planEndsAt: optional(nullable(isoDateTime())),
-  /** Task #121 (HAC-72): the plan went down and the owner has to pick what to keep (a banner on every page). Absent: nothing to pick. */
-  planOver: optional(planOverBanner),
   /**
    * Task #293: when a Free account's cloud inbox stops (14 days after the page first said so: cloud fleet.ts
    * FREE_CLOUD_GRACE_MS). Only with ME_DEVICE_KIND_HEADER; null or absent: it does not stop. The page reads it in one
@@ -1000,7 +1033,6 @@ export const approvalsResponse = object({ items: array(approvalView, { max: MAX_
 /** What the owner changed before approving: the send card's edits (send-card.ts askEdits). */
 export const approvalEdits = askEdits;
 export const approvalDecisionRequest = object({ decision: enumOf(["approve", "deny"] as const), edits: optional(approvalEdits) });
-export const approvalDecisionResponse = object({ approval: approvalView });
 export const approvalBatchRequest = object({ decisions: array(object({ id: ownId, decision: enumOf(["approve", "deny"] as const), edits: optional(approvalEdits) }), { min: 1, max: MAX_APPROVAL_BATCH }) });
 /** One per decision, in order: the request's view, or why that one was refused (the others still went through). */
 export const approvalBatchResponse = object({ results: array(object({ id: ownId, approval: optional(approvalView), error: optional(errorBody) }), { max: MAX_APPROVAL_BATCH }) });
@@ -1075,8 +1107,6 @@ export const liveServerMessage = discriminated("type", {
   draft: object({ type: literal("draft"), request: draftMeta }),
   /** The allowed agents or the agent directory changed (Settings > Agents in another tab). */
   draft_agents: object({ type: literal("draft_agents") }),
-  /** Task #121 (HAC-72): what the plan allows changed (it went down, the owner picked, something was paused or came back): /api/me and get_plan_limits again. */
-  plan: object({ type: literal("plan") }),
   /**
    * A delegation request was made or changed (added 2026-10-29): metadata only (the channel, the
    * task number once the agent reported it). The page reads an open one's instruction with
@@ -1167,6 +1197,11 @@ export const liveServerMessage = discriminated("type", {
    * just set (read-marks.ts), to the owner's pages. A page from before this drops the message (it never asked for them).
    */
   readLists: object({ type: literal("readLists"), ...readListsLiveFields }),
+  /**
+   * Task #602 (chat-drafts.ts): a person's unsent words changed on one of their devices: those chats, to that person's own
+   * pages. A page from before this drops the message.
+   */
+  chatDrafts: object({ type: literal("chatDrafts"), ...chatDraftsLiveFields }),
   /**
    * Contract B (2026-12-11): the workspace's picked Google Sheets or their proposals changed (a pick, a removal, a
    * proposal made, answered or ended): the page reads list_sheet_sources and list_sheet_proposals again. Nothing else in

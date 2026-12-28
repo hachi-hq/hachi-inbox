@@ -19,13 +19,10 @@ package msgconv
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
-	"html"
 	_ "image/gif"
 	_ "image/jpeg"
 	_ "image/png"
-	"net/url"
 	"strings"
 
 	"github.com/rs/zerolog"
@@ -37,6 +34,7 @@ import (
 	"maunium.net/go/mautrix/event"
 	"maunium.net/go/mautrix/id"
 
+	"github.com/hachi-hq/hachi-inbox/bridged/msgpart"
 	"go.mau.fi/mautrix-meta/pkg/messagix"
 	"go.mau.fi/mautrix-meta/pkg/messagix/bloks"
 	"go.mau.fi/mautrix-meta/pkg/messagix/socket"
@@ -149,6 +147,7 @@ func (mc *MessageConverter) ToMatrix(
 		importantPartIDs = append(importantPartIDs, partID)
 	}
 	var urlPreviews []*table.WrappedXMA
+	hasCard := false
 	for i, xmaAtt := range msg.XMAAttachments {
 		partID := networkid.PartID(fmt.Sprintf("xma_attachment_%d", i))
 		ctx := context.WithValue(ctx, mediadl.ContextKeyPartID, partID)
@@ -156,10 +155,15 @@ func (mc *MessageConverter) ToMatrix(
 			// URL previews are handled in the text section
 			urlPreviews = append(urlPreviews, xmaAtt)
 			continue
-		} else if xmaAtt.CTA != nil && strings.HasPrefix(xmaAtt.CTA.Type_, "xma_poll_") {
-			continue
 		}
-		cm.Parts = append(cm.Parts, mc.xmaAttachmentToMatrix(ctx, xmaAtt)...)
+		part := msgpart.Try(ctx, partID, msgpart.MediaFailed, func(ctx context.Context) (*bridgev2.ConvertedMessagePart, error) {
+			return mc.xmaAttachmentToMatrix(ctx, xmaAtt)
+		})
+		if msgpart.From(part.Extra).Kind == msgpart.Poll && (msg.IsAdminMessage || msg.Text != "") {
+			continue // the line says it, the poll is a message of its own
+		}
+		hasCard = true
+		cm.Parts = append(cm.Parts, part)
 		importantPartIDs = append(importantPartIDs, partID)
 	}
 	for i, sticker := range msg.Stickers {
@@ -168,85 +172,40 @@ func (mc *MessageConverter) ToMatrix(
 		cm.Parts = append(cm.Parts, mc.stickerToMatrix(ctx, sticker))
 		importantPartIDs = append(importantPartIDs, partID)
 	}
-	hasRelationSnippet := msg.ReplySnippet != "" && len(msg.XMAAttachments) > 0 && len(msg.XMAAttachments) != len(urlPreviews)
-	if msg.Text != "" || hasRelationSnippet || len(urlPreviews) > 0 {
+	about, kind := answered(msg)
+	if msg.Text != "" || len(urlPreviews) > 0 {
 		mentions, _ := (&socket.MentionData{
 			MentionIDs:     msg.MentionIds,
 			MentionOffsets: msg.MentionOffsets,
 			MentionLengths: msg.MentionLengths,
 			MentionTypes:   msg.MentionTypes,
 		}).Parse()
-		content := mc.MetaToMatrixText(ctx, msg.Text, mentions)
+		part := &bridgev2.ConvertedMessagePart{Type: event.EventMessage, Content: mc.MetaToMatrixText(ctx, msg.Text, mentions)}
 		if msg.IsAdminMessage {
-			content.MsgType = event.MsgNotice
+			part = lineToMatrix(ctx, msg.AdminMsgCtaType, part.Content)
 		}
-		if len(urlPreviews) > 0 {
-			content.BeeperLinkPreviews = make([]*event.BeeperLinkPreview, len(urlPreviews))
-			previewLinks := make([]string, len(urlPreviews))
-			for i, preview := range urlPreviews {
-				partID := networkid.PartID(fmt.Sprintf("beeper_link_preview_%d", i))
-				ctx := context.WithValue(ctx, mediadl.ContextKeyPartID, partID)
-				content.BeeperLinkPreviews[i] = mc.urlPreviewToBeeper(ctx, preview)
-				previewLinks[i] = content.BeeperLinkPreviews[i].CanonicalURL
-				importantPartIDs = append(importantPartIDs, partID)
+		for i, preview := range urlPreviews {
+			c := xmaCard(preview)
+			if i == 0 && len(cm.Parts) == 0 {
+				// Hachi patch: the picture is kept under the part that shows it, and a part keeps one picture.
+				c.picture = mc.xmaPicture(context.WithValue(ctx, mediadl.ContextKeyPartID, metaid.MakeMessagePartID(0)), preview)
 			}
-			// TODO do more fancy detection of whether the link is in the body?
-			if len(content.Body) == 0 {
-				content.Body = strings.Join(previewLinks, "\n")
-			}
+			others := part.Content.BeeperLinkPreviews
+			part = c.on(part)
+			part.Content.BeeperLinkPreviews = append(others, part.Content.BeeperLinkPreviews...)
 		}
-		extra := make(map[string]any)
-		if hasRelationSnippet {
-			extra["com.beeper.relation_snippet"] = msg.ReplySnippet
-			// This is extremely hacky
-			isReaction := strings.Contains(msg.ReplySnippet, "Reacted")
-			if isReaction {
-				extra["com.beeper.raw_reaction"] = content.Body
-			} else if msg.Text != "" {
-				extra["com.beeper.raw_reply_text"] = content.Body
+		if len(cm.Parts) == 1 && isBareCard(cm.Parts[0]) {
+			// The words go with the card they were sent with.
+			cm.Parts[0].Content.Body, cm.Parts[0].Content.Format, cm.Parts[0].Content.FormattedBody = part.Content.Body, part.Content.Format, part.Content.FormattedBody
+			cm.Parts[0].Content.Mentions = part.Content.Mentions
+			if about != nil {
+				delete(cm.Parts[0].Extra, msgpart.Key) // the card is what is answered, not what is sent
 			}
-			content.Body = strings.TrimSpace(fmt.Sprintf("%s\n\n%s", msg.ReplySnippet, content.Body))
-			if content.FormattedBody != "" {
-				content.FormattedBody = strings.TrimSpace(fmt.Sprintf("%s\n\n%s", html.EscapeString(msg.ReplySnippet), content.FormattedBody))
-			}
-			switch msg.ReplySourceTypeV2 {
-			case table.ReplySourceTypeIGStoryShare:
-				if isReaction {
-					extra["com.beeper.relation_preview_type"] = "story_reaction"
-				} else if msg.Text != "" {
-					extra["com.beeper.relation_preview_type"] = "story_reply"
-				} else {
-					extra["com.beeper.relation_preview_type"] = "story"
-				}
-			default:
-			}
+		} else {
+			cm.Parts = append(cm.Parts, part)
 		}
-
-		cm.Parts = append(cm.Parts, &bridgev2.ConvertedMessagePart{
-			Type:    event.EventMessage,
-			Content: content,
-			Extra:   extra,
-			// These duplicate information about people joining and leaving a room,
-			// which would generally be rendered already by a Matrix client. There may
-			// be other "admin" messages that are important, but there is no structured
-			// data from Meta about what kind of message it is, so we can't really tell.
-			// Drop them all for now.
-			DontBridge: msg.IsAdminMessage,
-		})
 	}
-	if len(cm.Parts) == 0 {
-		cm.Parts = append(cm.Parts, &bridgev2.ConvertedMessagePart{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgNotice,
-				Body:    "Unsupported message",
-			},
-			Extra: map[string]any{
-				"fi.mau.unsupported": true,
-			},
-			DontBridge: msg.IsAdminMessage,
-		})
-	}
+	msgpart.Complete(cm)
 	if msg.ReplySourceId != "" {
 		cm.ReplyTo = &networkid.MessageOptionalPartID{MessageID: metaid.MakeFBMessageID(msg.ReplySourceId)}
 		if msg.IsSubthreadStart {
@@ -271,57 +230,27 @@ func (mc *MessageConverter) ToMatrix(
 		if part.ID == "" {
 			part.ID = metaid.MakeMessagePartID(i)
 		}
-		_, hasExternalURL := part.Extra["external_url"]
-		unsupported, _ := part.Extra["fi.mau.unsupported"].(bool)
-		if unsupported && !hasExternalURL {
-			var threadURL, protocolName string
-			if client.GetPlatform().IsInstagram() {
-				threadURL = fmt.Sprintf("https://www.instagram.com/direct/t/%s/", portal.ID)
-				protocolName = "Instagram"
-			} else if client.GetPlatform().IsViaFacebook() {
-				threadURL = fmt.Sprintf("https://www.facebook.com/messages/t/%d/", msg.ThreadKey)
-				protocolName = "Facebook"
-			} else if client.GetPlatform().IsViaMessenger() {
-				threadURL = fmt.Sprintf("https://www.messenger.com/t/%d/", msg.ThreadKey)
-				protocolName = "Messenger"
-			}
-			if threadURL != "" {
-				part.Content.Body = fmt.Sprintf("%s\n\nOpen in %s: %s", part.Content.Body, protocolName, threadURL)
-				part.Content.FormattedBody = fmt.Sprintf("%s<br><br><a href=\"%s\">Click here to open in %s</a>", part.Content.FormattedBody, threadURL, protocolName)
-			}
-		}
 		if part.Content.Mentions == nil {
 			part.Content.Mentions = &event.Mentions{}
 		}
 	}
 
-	if cm.MergeCaption() {
+	// Hachi patch: a card's own link and words stay apart from the person's.
+	if !hasCard && cm.MergeCaption() {
 		// The MergeCaption method only does something if there are exactly two
 		// parts in the message, and we don't add text parts to the "important"
 		// slice, so we are safe to assume that if it returns true, then there is
 		// exactly one item in the slice and it is the media part ID.
 		cm.Parts[0].ID = importantPartIDs[0]
 	}
+	last := cm.Parts[len(cm.Parts)-1] // the person's words, if any
+	if about != nil {
+		msgpart.Say(last, msgpart.Content{About: about})
+	}
+	if kind != "" && msgpart.From(last.Extra).Kind != msgpart.StoryExpired {
+		msgpart.Say(last, msgpart.Content{Kind: kind})
+	}
 	return cm, nil
-}
-
-func errorToNotice(err error, attachmentContainerType string) *bridgev2.ConvertedMessagePart {
-	errMsg := "Failed to transfer attachment"
-	if errors.Is(err, mediadl.ErrURLNotFound) {
-		errMsg = fmt.Sprintf("Unrecognized %s attachment type", attachmentContainerType)
-	} else if errors.Is(err, mediadl.ErrTooLargeFile) {
-		errMsg = "Too large attachment"
-	}
-	return &bridgev2.ConvertedMessagePart{
-		Type: event.EventMessage,
-		Content: &event.MessageEventContent{
-			MsgType: event.MsgNotice,
-			Body:    errMsg,
-		},
-		Extra: map[string]any{
-			"fi.mau.unsupported": true,
-		},
-	}
 }
 
 func (mc *MessageConverter) blobAttachmentToMatrix(ctx context.Context, att *table.LSInsertBlobAttachment, partIndex int) *bridgev2.ConvertedMessagePart {
@@ -352,40 +281,14 @@ func (mc *MessageConverter) blobAttachmentToMatrix(ctx context.Context, att *tab
 	)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to transfer blob media")
-		return errorToNotice(err, "blob")
+		return msgpart.Of(msgpart.MediaFailed, "")
 	}
 	return converted
 }
 
-func appName(ctx context.Context) string {
-	if ctx.Value(mediadl.ContextKeyFBClient).(*messagix.Client).GetPlatform().IsInstagram() {
-		return "Instagram app"
-	}
-	return "Messenger app"
-}
-
-func (mc *MessageConverter) makeViewOnceError(ctx context.Context, mediaType, viewed string) *bridgev2.ConvertedMessagePart {
-	body := fmt.Sprintf("This %s can only be %s once. Use the %s to view.", mediaType, viewed, appName(ctx))
-	return &bridgev2.ConvertedMessagePart{
-		Type: event.EventMessage,
-		Content: &event.MessageEventContent{
-			MsgType: event.MsgNotice,
-			Body:    body,
-		},
-	}
-}
-
 func (mc *MessageConverter) legacyAttachmentToMatrix(ctx context.Context, att *table.LSInsertAttachment, partIndex int) *bridgev2.ConvertedMessagePart {
 	if mc.DisableViewOnce && (att.EphemeralMediaViewMode == table.EphemeralMediaViewOnce || att.EphemeralMediaViewMode == table.EphemeralMediaReplayable) {
-		mediaType := "photo"
-		viewed := "viewed"
-		if att.EphemeralMediaViewMode == table.EphemeralMediaReplayable {
-			viewed = "replayed"
-		}
-		if att.AttachmentType == table.AttachmentTypeEphemeralVideo {
-			mediaType = "video"
-		}
-		return mc.makeViewOnceError(ctx, mediaType, viewed)
+		return msgpart.Of(msgpart.ViewOnce, "")
 	}
 	url := att.PlayableUrl
 	mime := att.PlayableUrlMimeType
@@ -414,7 +317,7 @@ func (mc *MessageConverter) legacyAttachmentToMatrix(ctx context.Context, att *t
 	)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to transfer media")
-		return errorToNotice(err, "generic")
+		return msgpart.Of(msgpart.MediaFailed, "")
 	}
 	return converted
 }
@@ -439,99 +342,77 @@ func (mc *MessageConverter) stickerToMatrix(ctx context.Context, att *table.LSIn
 	)
 	if err != nil {
 		zerolog.Ctx(ctx).Err(err).Msg("Failed to transfer sticker media")
-		return errorToNotice(err, "sticker")
+		return msgpart.Of(msgpart.MediaFailed, "")
 	}
 	return converted
 }
 
 func (mc *MessageConverter) xmaLocationToMatrix(ctx context.Context, att *table.WrappedXMA) *bridgev2.ConvertedMessagePart {
 	if att.CTA.NativeUrl == "" {
-		// This happens for live locations
-		// TODO figure out how to support them properly
-		return &bridgev2.ConvertedMessagePart{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgNotice,
-				Body:    fmt.Sprintf("%s\n%s", att.TitleText, att.SubtitleText),
-			},
-		}
+		return msgpart.Of(msgpart.LiveLocation, att.TitleText, att.SubtitleText) // no point on the map comes with it
 	}
-	return &bridgev2.ConvertedMessagePart{
+	return mapPicture(&bridgev2.ConvertedMessagePart{
 		Type: event.EventMessage,
 		Content: &event.MessageEventContent{
 			MsgType: event.MsgLocation,
 			GeoURI:  fmt.Sprintf("geo:%s", att.CTA.NativeUrl),
-			Body:    fmt.Sprintf("%s\n%s", att.TitleText, att.SubtitleText),
+			Body:    msgpart.Lines(att.TitleText, att.SubtitleText),
 		},
-	}
+	}, mc.xmaPicture(ctx, att))
 }
 
-func removeLPHP(addr string) string {
-	parsed, _ := url.Parse(addr)
-	if parsed != nil && parsed.Path == "/l.php" {
-		return parsed.Query().Get("u")
+// xmaPicture is the picture of a card, nil without one.
+func (mc *MessageConverter) xmaPicture(ctx context.Context, att *table.WrappedXMA) *bridgev2.ConvertedMessagePart {
+	if att.PreviewUrl == "" {
+		return nil
 	}
-	return addr
-}
-
-func addExternalURLCaption(content *event.MessageEventContent, externalURL string) {
-	if content.FileName == "" {
-		content.FileName = content.Body
-		content.Body = externalURL
-		content.Format = event.FormatHTML
-		content.FormattedBody = fmt.Sprintf(`<a href="%s">%s</a>`, externalURL, externalURL)
-	} else {
-		content.EnsureHasHTML()
-		content.Body = fmt.Sprintf("%s\n\n%s", content.Body, externalURL)
-		content.FormattedBody = fmt.Sprintf(`%s<br><br><a href="%s">%s</a>`, content.FormattedBody, externalURL, externalURL)
-	}
-}
-
-func (mc *MessageConverter) urlPreviewToBeeper(ctx context.Context, att *table.WrappedXMA) *event.BeeperLinkPreview {
-	preview := &event.BeeperLinkPreview{
-		LinkPreview: event.LinkPreview{
-			CanonicalURL: removeLPHP(att.CTA.ActionUrl),
-			Title:        att.TitleText,
-			Description:  att.SubtitleText,
+	converted, err := mc.reuploadAttachment(
+		ctx, table.AttachmentTypeImage, att.PreviewUrl, "preview", att.PreviewUrlMimeType, 0, int(att.PreviewWidth), int(att.PreviewHeight), 0,
+		&mediadl.MediaRefreshMeta{
+			ExpiresAt:      jsontime.UMInt(att.PreviewUrlExpirationTimestampMs),
+			AttachmentFBID: att.AttachmentFbid,
 		},
+	)
+	if err != nil {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to reupload the picture of a card")
+		return nil
 	}
-	if att.PreviewUrl != "" {
-		// URL previews don't typically need refresh metadata
-		converted, err := mc.reuploadAttachment(
-			ctx, att.AttachmentType, att.PreviewUrl, "preview", att.PreviewUrlMimeType, 0, int(att.PreviewWidth), int(att.PreviewHeight), 0,
-			nil,
-		)
-		if err != nil {
-			zerolog.Ctx(ctx).Err(err).Msg("Failed to reupload URL preview image")
-		} else {
-			preview.ImageEncryption = converted.Content.File
-			preview.ImageURL = converted.Content.URL
-			preview.ImageWidth = event.IntOrString(converted.Content.Info.Width)
-			preview.ImageHeight = event.IntOrString(converted.Content.Info.Height)
-			preview.ImageSize = event.IntOrString(converted.Content.Info.Size)
-		}
-	}
-	return preview
+	return converted
 }
 
-func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *table.WrappedXMA) []*bridgev2.ConvertedMessagePart {
+// isBareCard says that part is a card without words of its own.
+func isBareCard(part *bridgev2.ConvertedMessagePart) bool {
+	previews := part.Content.BeeperLinkPreviews
+	return part.Content.MsgType == event.MsgText && len(previews) == 1 && part.Content.Body == previews[0].CanonicalURL
+}
+
+func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *table.WrappedXMA) (*bridgev2.ConvertedMessagePart, error) {
+	c := xmaCard(att)
 	if att.CTA != nil && att.CTA.Type_ == "xma_live_location_sharing" {
-		return []*bridgev2.ConvertedMessagePart{mc.xmaLocationToMatrix(ctx, att)}
+		return mc.xmaLocationToMatrix(ctx, att), nil
+	} else if att.CTA != nil && strings.HasPrefix(att.CTA.Type_, "xma_poll_") {
+		return msgpart.Of(msgpart.Poll, c.title, c.rest), nil
 	}
-	url := att.PlayableUrl
-	mime := att.PlayableUrlMimeType
-	expiresAt := att.PlayableUrlExpirationTimestampMs
-	var width, height int64
-	if url == "" {
-		url = att.PreviewUrl
-		mime = att.PreviewUrlMimeType
-		width, height = att.PreviewWidth, att.PreviewHeight
-		expiresAt = att.PreviewUrlExpirationTimestampMs
+	if att.PlayableUrl == "" && !att.ShouldAutoplayVideo {
+		c.picture = mc.xmaPicture(ctx, att)
+		if c.link == "" && c.title == "" && c.picture == nil && att.XmaDataclass != "" {
+			if part := mc.xmaBloksTemplateToMatrix(ctx, att.XmaDataclass); part != nil {
+				return part, nil
+			}
+		}
+		if att.PreviewUrl != "" && c.picture == nil && c.link == "" && c.title == "" {
+			return nil, fmt.Errorf("the picture is all there is")
+		}
+		return c.on(plainWords()), nil
 	}
 	// Slightly hacky hack to make reuploadAttachment add gif metadata if the shouldAutoplayVideo flag is set.
 	// No idea why Instagram has two different ways of flagging gifs.
 	if att.ShouldAutoplayVideo {
 		att.AttachmentType = table.AttachmentTypeAnimatedImage
+	}
+	url, mime, width, height, expiresAt := att.PlayableUrl, att.PlayableUrlMimeType, int64(0), int64(0), att.PlayableUrlExpirationTimestampMs
+	if url == "" {
+		url, mime, width, height, expiresAt = att.PreviewUrl, att.PreviewUrlMimeType, att.PreviewWidth, att.PreviewHeight, att.PreviewUrlExpirationTimestampMs
 	}
 	converted, err := mc.reuploadAttachment(
 		ctx, att.AttachmentType, url, att.Filename, mime, int(att.Filesize), int(width), int(height), 0,
@@ -540,35 +421,17 @@ func (mc *MessageConverter) xmaAttachmentToMatrix(ctx context.Context, att *tabl
 			AttachmentFBID: att.AttachmentFbid,
 		},
 	)
-	if errors.Is(err, mediadl.ErrURLNotFound) && att.TitleText != "" {
-		return []*bridgev2.ConvertedMessagePart{{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgText,
-				Body:    att.TitleText,
-			},
-		}}
-	} else if errors.Is(err, mediadl.ErrURLNotFound) && att.XmaDataclass != "" {
-		if part := mc.xmaBloksTemplateToMatrix(ctx, att.XmaDataclass); part != nil {
-			return []*bridgev2.ConvertedMessagePart{part}
-		}
+	if err != nil && (c.link != "" || c.title != "") {
+		zerolog.Ctx(ctx).Err(err).Msg("Failed to transfer the video of a card")
+		return c.on(plainWords()), nil
+	} else if err != nil {
+		return nil, err
 	}
-	if err != nil {
-		zerolog.Ctx(ctx).Err(err).Msg("Failed to transfer XMA media")
-		converted = errorToNotice(err, "XMA")
+	if c.link != "" {
+		converted.Content.FileName, converted.Content.Body = converted.Content.Body, ""
+		return c.on(converted), nil
 	}
-	_, hasExternalURL := converted.Extra["external_url"]
-	if !hasExternalURL && att.CTA != nil && att.CTA.ActionUrl != "" {
-		externalURL := removeLPHP(att.CTA.ActionUrl)
-		converted.Extra["external_url"] = externalURL
-		addExternalURLCaption(converted.Content, externalURL)
-	}
-	parts := []*bridgev2.ConvertedMessagePart{converted}
-	if att.TitleText != "" || att.CaptionBodyText != "" {
-		converted.Extra["com.beeper.meta.full_post_title"] = att.TitleText
-		converted.Extra["com.beeper.meta.caption_body_text"] = att.CaptionBodyText
-	}
-	return parts
+	return converted, nil
 }
 
 type xmaTemplateDataclass struct {
@@ -627,7 +490,7 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, datacl
 			return findBloksOnClick(comp, "bk.action.xs.SendTextMessageCTA") != nil
 		}) != nil
 		if isButton {
-			buttons = append(buttons, fmt.Sprintf("<%s>", str))
+			buttons = append(buttons, str)
 		} else {
 			lines = append(lines, str)
 		}
@@ -635,9 +498,9 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, datacl
 	if len(lines) == 0 && len(buttons) == 0 {
 		return nil
 	}
-	body := strings.Join(lines, "\n")
-	if len(buttons) > 0 {
-		body = strings.TrimSpace(fmt.Sprintf("%s\n\n%s\nUse the %s to click buttons", body, strings.Join(buttons, " - "), appName(ctx)))
+	c := card{title: strings.Join(lines, "\n")}
+	for _, title := range buttons {
+		c.buttons = append(c.buttons, button{title: title})
 	}
 	var externalURL string
 	bundle.FindDescendant(func(comp *bloks.BloksTreeComponent) bool {
@@ -652,35 +515,18 @@ func (mc *MessageConverter) xmaBloksTemplateToMatrix(ctx context.Context, datacl
 		return comp.ComponentID == "bk.components.Image"
 	}).GetAttribute("url")
 
-	var converted *bridgev2.ConvertedMessagePart
 	if imageURL != "" {
 		var err error
-		converted, err = mc.reuploadAttachment(ctx, table.AttachmentTypeImage, imageURL, "", "", 0, 0, 0, 0, nil)
+		c.picture, err = mc.reuploadAttachment(ctx, table.AttachmentTypeImage, imageURL, "", "", 0, 0, 0, 0, nil)
 		if err != nil {
 			zerolog.Ctx(ctx).Err(err).Msg("Failed to transfer XMA template image")
-		} else {
-			converted.Content.FileName = converted.Content.Body
-			converted.Content.Body = body
 		}
 	}
-	if converted == nil {
-		converted = &bridgev2.ConvertedMessagePart{
-			Type: event.EventMessage,
-			Content: &event.MessageEventContent{
-				MsgType: event.MsgText,
-				Body:    body,
-			},
-			Extra: map[string]any{},
-		}
-		if externalURL != "" {
-			converted.Extra["external_url"] = externalURL
-			converted.Content.Body = fmt.Sprintf("%s\n\n%s", body, externalURL)
-		}
-	} else if externalURL != "" {
-		converted.Extra["external_url"] = externalURL
-		addExternalURLCaption(converted.Content, externalURL)
+	part := c.on(plainWords())
+	if link := textfmt.WebLink(externalURL); link != "" {
+		msgpart.AddLine(part.Content, link, link)
 	}
-	return converted
+	return part
 }
 
 func (mc *MessageConverter) reuploadAttachment(

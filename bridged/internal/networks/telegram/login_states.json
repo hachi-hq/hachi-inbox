@@ -83,14 +83,6 @@
       "next": "chat-login-again"
     },
     {
-      "id": "plan-limit",
-      "group": "end",
-      "title": "The plan connects no more apps",
-      "how": "start-says",
-      "says": "Your plan is full",
-      "next": "chat-login-plans"
-    },
-    {
       "id": "account-gone",
       "group": "end",
       "title": "The account to sign in again was removed",
@@ -1149,6 +1141,7 @@
     "FI.MAU.TELEGRAM.PHONE_NUMBER_NOT_PROVIDED": "the bridge refuses an empty form before it gets there",
     "FI.MAU.TELEGRAM.PASSWORD_NOT_PROVIDED": "the same",
     "fi.mau.telegram.login.bot_token": "a flow Hachi does not offer",
+    "fi.mau.telegram.login.phone_number.invalid": "the connector's own phone sign-in; Hachi's gives PHONE_NUMBER_INVALID",
     "fi.mau.telegram.login.manual_session": "only the bridge itself uses this flow, to add an account that signed in"
   }
 }

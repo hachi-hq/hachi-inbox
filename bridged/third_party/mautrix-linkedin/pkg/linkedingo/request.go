@@ -49,12 +49,15 @@ type authedRequest struct {
 	body        io.Reader
 
 	skipSessionCheck bool
+	retried          bool
 
 	client *Client
 }
 
 var (
 	ErrTokenInvalidated = errors.New("access token is no longer valid")
+	// ErrMaybeSent is in the error of a message that was tried more than once: an earlier try may have arrived (Hachi patch).
+	ErrMaybeSent = errors.New("an earlier try may have been sent")
 )
 
 // ResponseError is returned when LinkedIn answers with a non-2xx status. It is a typed
@@ -345,6 +348,7 @@ func (a *authedRequest) DoRaw(ctx context.Context) (*http.Response, error) {
 		if resp != nil {
 			_ = resp.Body.Close()
 		}
+		a.retried = true
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()

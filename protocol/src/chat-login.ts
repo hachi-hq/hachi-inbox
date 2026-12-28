@@ -23,6 +23,15 @@ export const CONNECTABLE_CHAT_APPS = CHAT_APP_KEYS.filter((k) => k !== "imessage
 export type ConnectableChatApp = Exclude<ChatAppKey, "imessage">;
 
 /**
+ * iMessage read from the owner's own Mac by hachi-bridged (its account "local-imessage_mac"): what the owner does there is done
+ * in Messages itself. It takes only its own six reactions (MAC_REACTIONS), and there one can edit, unsend and delete a message
+ * and start a chat (edit_message, unsend_message, start_chat), which no other network here can.
+ */
+export const isMacMessages = (accountID: string | undefined): boolean => !!accountID?.startsWith("local-imessage_");
+/** The reactions Messages takes from another program. */
+export const MAC_REACTIONS = ["❤️", "👍", "👎", "😂", "‼️", "❓"] as const;
+
+/**
  * How Beeper names each app's bridges: a bridge whose id (without "local-") or whose type is one of
  * these belongs to the app. Bridge ids seen in 2026-11: "local-whatsapp", "local-telegram",
  * "local-signal", "local-discord", "local-slack", "local-facebook", "local-instagram"; cloud bridges
@@ -64,16 +73,6 @@ export function chatAppOf(bridge: { id?: unknown; type?: unknown }): ChatAppKey 
   for (const k of CHAT_APP_KEYS) if (CHAT_APP_BRIDGES[k].includes(idKey)) return k;
   for (const k of CHAT_APP_KEYS) if (CHAT_APP_BRIDGES[k].includes(typeKey)) return k;
   return null;
-}
-
-/**
- * Beeper's own account (its Matrix login): never a chat app, never offered, never listed. By
- * identity: the account id "matrix" or a bridge of type or id "matrix".
- */
-export function isBeeperOwnAccount(a: { accountID?: unknown; bridge?: unknown }): boolean {
-  if (a.accountID === "matrix") return true;
-  const b = a.bridge && typeof a.bridge === "object" ? (a.bridge as { id?: unknown; type?: unknown }) : null;
-  return !!b && (lower(b.type) === "matrix" || lower(b.id) === "matrix");
 }
 
 /**
@@ -162,12 +161,6 @@ export const WEBSITE_ONLY_CHAT_APPS: readonly ConnectableChatApp[] = ["x"];
 /** The site a website flow signs in on, as the page names it ("Sign in on x.com instead"). */
 export const WEBSITE_CHAT_APP_SITES: Partial<Record<ConnectableChatApp, string>> = { x: "x.com", instagram: "instagram.com", messenger: "facebook.com", linkedin: "linkedin.com" };
 
-/** The other ways to sign in the page offers under the first (a code instead of the QR code). */
-export const CHAT_APP_ALTERNATIVES: Partial<Record<ConnectableChatApp, readonly string[]>> = {
-  whatsapp: ["phone"],
-  telegram: ["phone"],
-};
-
 /** The flow to use: the first preferred one the bridge offers; undefined = Beeper's default (or none offered). */
 export function pickFlow(preferred: readonly string[], offered: readonly { id: string }[]): string | undefined {
   for (const id of preferred) if (offered.some((f) => f.id === id)) return id;
@@ -230,6 +223,11 @@ export const chatAppAccount = object({
   needsReconnect: boolean(),
   /** Remove… can sign Beeper out of it (it has a bridge login). */
   removable: boolean(),
+  /**
+   * Task #419: it was connected with Hachi Connect, the browser extension (its last sign-in's website step was answered by
+   * it). The cloud's own record, added only for a page that asks (chat_apps connectedWith); never from the computer.
+   */
+  connectedWith: optional(literal("hachiConnect")),
 });
 export type ChatAppAccount = Infer<typeof chatAppAccount>;
 

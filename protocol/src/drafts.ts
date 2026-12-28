@@ -12,7 +12,7 @@
 // HAC-148 (task #417): the agent is also told at once in one Raft event (draftOutcomeEventSummary): who, where, never a text.
 import { array, boolean, enumOf, httpUrl, integer, isoDateTime, literal, nullable, object, optional, parse, string, text, type Infer } from "./schema.ts";
 import { errorBody } from "./error-schema.ts";
-import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, MAX_DRAFT_FINAL_LENGTH, MAX_NAME_LENGTH, MAX_SEND_TEXT_LENGTH, MAX_TITLE_LENGTH } from "./limits.ts";
+import { AGENT_REQUEST_ID_MAX, AGENT_REQUEST_ID_MIN, MAX_NAME_LENGTH, MAX_SEND_TEXT_LENGTH, MAX_TITLE_LENGTH } from "./limits.ts";
 import { ASK_ID_RE, DRAFT_OUTCOMES } from "./shapes.ts";
 import { ASK_EVENT_OUTCOMES } from "./shapes-made.ts";
 import { chatID } from "./model.ts";
@@ -132,12 +132,13 @@ export const raftAgent = object({
   /**
    * Where the agent lives (since 2026-11-08): grok (Grok Bot), hermes (Hermes Agent) or mcp, an
    * agent connected over remote MCP (mcp-agents.ts MCP_PROVIDERS, id mcp:...), on the owner's list
-   * like Raft's; manus (task #397), Manus handed work over its own API. Absent: one of the Raft server's.
+   * like Raft's; manus (task #397), Manus handed work over its own API; dots, duet, muse (task #561), given only to a page
+   * that names them (web.ts LATER_AGENT_KINDS), mcp to any other. Absent: one of the Raft server's.
    * Task #508 (2026-12-18): the two kinds taken out (mcp-agents.ts REMOVED_MCP_PROVIDERS) still parse here, and only
    * here: a list a page or the iPhone app kept from before, or one an older cloud answers during a release, must not
    * fail to read because of one row. The cloud lists no such agent, and a page drops one it kept (web lib/store.ts).
    */
-  provider: optional(enumOf(["raft", "grok", "hermes", "mcp", "hachi", "manus", "chatgpt", "claude"] as const)),
+  provider: optional(enumOf(["raft", "grok", "hermes", "mcp", "hachi", "manus", "chatgpt", "claude", "dots", "duet", "muse"] as const)),
 });
 export type RaftAgent = Infer<typeof raftAgent>;
 
@@ -187,7 +188,7 @@ export const draftView = object({
   ...draftMeta.shape,
   /** The owner's instruction, read from the owner's computer (absent while it is offline). */
   instruction: optional(draftInstruction),
-  /** drafted: the agent's text, read from the owner's computer. */
+  /** drafted: the agent's text. Absent also while the draft's file is not to be had (task #606): never the words without it. */
   text: optional(draftText),
   /** drafted: the file the agent attached (since "attachments.v1"), its name and size read from the owner's computer. */
   attachment: optional(uploadInfo),
@@ -201,7 +202,7 @@ export type DraftView = Infer<typeof draftView>;
 
 /**
  * A request id the connector's request store keeps: a draft request (drq_) or, since 2026-10-29, a
- * delegation request (dlg_, protocol delegations.ts; connectors with "delegations.v1"). The store is
+ * delegation request (dlg_, protocol delegations.ts). The store is
  * one for both: the owner's instruction (and a draft's text) by request id.
  */
 export const storedRequestID = string({ min: AGENT_REQUEST_ID_MIN, max: AGENT_REQUEST_ID_MAX, pattern: /^(?:drq|dlg)_[A-Za-z0-9_-]+$/, format: "stored-request-id" });
@@ -330,10 +331,11 @@ function eventPart(s: string | undefined, max: number): string {
  * owner may have replied with another agent's draft or message (history's ownerReplied, protocol agent.ts; task #417 review).
  * `fromGmail`: the owner sent the draft's mirror from Gmail itself (cloud sentFromGmail, task #356); it may have been changed
  * there unseen, so the line says where it was sent, not "as you wrote it". An approval request's (apr_) line says "your
- * message"; one that sends nothing is "your request" (executed). `mayHaveSent`: a failure whose answer was lost (it may
- * have gone), so the agent never takes it as not sent; and a person's refusal of such a one, which never says "Nothing was sent".
+ * message"; one that sends nothing is "your request" (executed). `ask` is what it asked for, when it is no message: a
+ * reaction, or another request; its line then says "done", not "sent". `mayHaveSent`: a failure whose answer was lost (it may
+ * have gone), so the agent never takes it as not sent; and the end of such a one (a person refused it, or a newer one took its place), which never says "Nothing was sent".
  */
-export function draftOutcomeEventSummary(ownerName: string | null, requestId: string, outcome: AskEventOutcome, about?: DraftOutcomeAbout | null, opts?: { fromGmail?: boolean; mayHaveSent?: boolean }): string {
+export function draftOutcomeEventSummary(ownerName: string | null, requestId: string, outcome: AskEventOutcome, about?: DraftOutcomeAbout | null, opts?: { fromGmail?: boolean; mayHaveSent?: boolean; ask?: "message" | "reaction" | "request" }): string {
   if (!parse(askID, requestId).ok) throw new Error("invalid ask id");
   const owner = ownerLabelForEvent(ownerName);
   const who = eventPart(about?.who, 60);
@@ -344,19 +346,21 @@ export function draftOutcomeEventSummary(ownerName: string | null, requestId: st
   const id = `HACHI ${requestId}:`;
   const head = `${id} ${owner}`;
   // An approval request (apr_) is a message the agent asked to send (or a request that sends nothing: executed).
-  const what = requestId.startsWith("apr_") ? "message" : "draft";
+  const what = requestId.startsWith("apr_") ? (opts?.ask ?? "message") : "draft";
+  const sends = what === "draft" || what === "message";
+  const did = sends ? "sent" : "done";
+  const nothing = `Nothing was ${did}.`;
+  const ended = opts?.mayHaveSent ? `${sends ? "A send of it" : "A try"} before that got no answer from the computer: it may have been ${did}.` : nothing;
   const lines: Record<AskEventOutcome, string> = {
     sent: opts?.fromGmail ? `${head} sent your ${what}${to} from Gmail.` : `${head} sent your ${what}${to} as you wrote it.`,
     sent_edited: `${head} edited your ${what}, then sent it${to}. read_chat {chatID} shows what was sent.`,
-    discarded: `${head} ${what === "draft" ? "discarded your draft" : "refused your message"}${to}. ${opts?.mayHaveSent ? "A send of it before that got no answer from the computer: it may have been sent." : "Nothing was sent."}`,
+    discarded: `${head} ${what === "draft" ? "discarded" : "refused"} your ${what}${to}. ${ended}`,
     owner_replied: `${head} replied${to} without your ${what}.`,
-    executed: `${head} approved your request${to}, and it was done.`,
-    failed: opts?.mayHaveSent ? `${head}'s computer did not say whether your ${what}${to} was sent: it may have been. It waits for the owner.` : `${head} could not send your ${what}${to}. It waits to be sent again.`,
-    replaced: `${id} a newer one${to} took the place of your ${what}. Nothing was sent.`,
-    file_gone: `${head}'s computer no longer has the file of your ${what}${to}. Nothing was sent.`,
+    executed: `${head} approved your ${sends ? "request" : what}${to}, and it was done.`,
+    failed: opts?.mayHaveSent ? `${head}'s computer did not say whether your ${what}${to} was ${did}: it may have been. It waits for the owner.` : `${head} could not ${sends ? "send" : "carry out"} your ${what}${to}. It waits to be ${sends ? "sent" : "tried"} again.`,
+    replaced: `${id} a newer one${to} took the place of your ${what}. ${ended}`,
+    file_gone: `${head}'s computer no longer has the file of your ${what}${to}. ${nothing}`,
   };
   return lines[outcome].slice(0, RAFT_EVENT_SUMMARY_MAX);
 }
 
-/** /live `draft`: a request changed (metadata only; the page reads the texts with list_drafts). */
-export const DRAFT_LIVE_TYPE = "draft";

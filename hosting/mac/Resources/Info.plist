@@ -25,7 +25,10 @@
   <key>HachiCloudURL</key><string>set by build.sh</string>
   <key>HachiFolderName</key><string>set by build.sh</string>
   <!-- hachi-bridged's chat apps. Telegram is not here: Hachi's Telegram app hash is never shipped. -->
-  <key>HachiNetworks</key><string>whatsapp,instagram,linkedin,messenger,twitter</string>
+  <key>HachiNetworks</key><string>whatsapp,instagram,linkedin,messenger,twitter,imessage</string>
+  <!-- iMessage: sending goes through Messages (Resources/app.entitlements has the entitlement that goes with it). -->
+  <key>NSContactsUsageDescription</key><string>Hachi shows the names of the people in your messages.</string>
+  <key>NSAppleEventsUsageDescription</key><string>Hachi sends your iMessages through Messages, only when you send one in Hachi.</string>
   <key>HachiBridgedPort</key><string>set by build.sh</string>
   <!-- Sparkle 2 (updates): the feed, and the public half of the EdDSA key that signs each update. The private
        half is in the release Mac's login keychain (generate_keys --account hachi-inbox), never in the repo. -->

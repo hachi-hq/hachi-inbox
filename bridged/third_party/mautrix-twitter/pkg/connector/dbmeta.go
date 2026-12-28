@@ -26,6 +26,7 @@ import (
 	"maunium.net/go/mautrix/bridgev2/database"
 
 	"go.mau.fi/mautrix-twitter/pkg/twittermeow"
+	"go.mau.fi/mautrix-twitter/pkg/twittermeow/data/payload"
 )
 
 func (tc *TwitterConnector) GetDBMetaTypes() database.MetaTypes {
@@ -112,6 +113,9 @@ type MessageMetadata struct {
 	EditCount        int    `json:"edit_count,omitempty"`
 	XChatClientMsgID string `json:"xchat_client_msg_id,omitempty"` // UUID/txn id for locally-sent messages
 	LastXChatEditID  string `json:"last_xchat_edit_id,omitempty"`
+
+	// Hachi (task #602): the answers the message offers, for the one that is given.
+	Choices *payload.QuickReplyOptionsRequest `json:"choices,omitempty"`
 }
 
 func (m *MessageMetadata) CopyFrom(other any) {
@@ -124,6 +128,9 @@ func (m *MessageMetadata) CopyFrom(other any) {
 	}
 	if m.XChatClientMsgID == "" {
 		m.XChatClientMsgID = o.XChatClientMsgID
+	}
+	if m.Choices == nil {
+		m.Choices = o.Choices
 	}
 	m.LastXChatEditID = maxXChatSequenceID(m.LastXChatEditID, o.LastXChatEditID)
 }

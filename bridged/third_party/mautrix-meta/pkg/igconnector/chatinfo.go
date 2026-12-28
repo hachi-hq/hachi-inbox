@@ -216,6 +216,13 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 			},
 		},
 	}
+	// Hachi patch: in a broadcast channel only its admins write.
+	isChannel := info.CreatorBroadcastThreadData != nil
+	if isChannel {
+		members.PowerLevels.EventsDefault = ptr.Ptr(powerAdmin)
+		members.PowerLevels.Events[event.EventReaction] = powerDefault
+		members.PowerLevels.Events[event.EventRedaction] = powerDefault
+	}
 	nickMap := make(map[int64]*string, len(info.Nicknames))
 	for _, nick := range info.Nicknames {
 		nickMap[nick.EIMUID] = &nick.Nickname
@@ -227,6 +234,9 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 			if slices.Contains(info.AdminUserIDs, member.ID) {
 				powerLevel = ptr.Ptr(powerAdmin)
 			}
+		}
+		if isChannel && info.GroupCreator != nil && info.GroupCreator.ID == member.ID {
+			powerLevel = ptr.Ptr(powerAdmin)
 		}
 		members.MemberMap.Add(bridgev2.ChatMember{
 			EventSender: ic.makeEventSender(member.InteropMessagingUserFBID),
@@ -269,6 +279,9 @@ func (ic *IGClient) wrapChatInfo(info *slidetypes.ThreadInfo) *bridgev2.ChatInfo
 				meta.ThreadType = table.GROUP_THREAD
 			} else {
 				meta.ThreadType = table.ONE_TO_ONE
+			}
+			if isChannel && !meta.IsChannel { // a list of chats does not say it
+				meta.IsChannel, changed = true, true
 			}
 			if meta.IGThreadID != info.ThreadID {
 				meta.IGThreadID = info.ThreadID

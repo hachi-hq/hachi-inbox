@@ -5,7 +5,12 @@ package views
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"path/filepath"
+	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -13,7 +18,9 @@ import (
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/ids"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/localmatrix"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/mediacache"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/store"
+	"github.com/hachi-hq/hachi-inbox/bridged/msgpart"
 )
 
 // Self is the account owner as one login knows them.
@@ -60,11 +67,9 @@ type Participant struct {
 type Participants struct {
 	Items   []Participant `json:"items"`
 	HasMore bool          `json:"hasMore"`
-	Total   int           `json:"total"`
-}
-
-type Draft struct {
-	Text string `json:"text"`
+	// Total is the network's count when it has one: a big group's members are not all known here. 0: a channel whose
+	// count the network keeps to itself.
+	Total int `json:"total"`
 }
 
 type Chat struct {
@@ -82,16 +87,40 @@ type Chat struct {
 	UnreadCount            int          `json:"unreadCount"`
 	UnreadMentionsCount    int          `json:"unreadMentionsCount"`
 	LastReadMessageSortKey string       `json:"lastReadMessageSortKey,omitempty"`
-	Draft                  *Draft       `json:"draft"`
 	IsArchived             bool         `json:"isArchived"`
 	IsMarkedUnread         bool         `json:"isMarkedUnread"`
 	IsMuted                bool         `json:"isMuted"`
 	IsPinned               bool         `json:"isPinned"`
 	IsLowPriority          bool         `json:"isLowPriority"`
+	// Kind (not Beeper's): "channel" (only its owners write), "self" (the owner's own notes), or absent.
+	Kind  string `json:"kind,omitempty"`
+	Facts *Facts `json:"facts,omitempty"`
 	// IsMessageRequest (task #371, not Beeper's): someone else started the chat and the owner has not accepted it on the
 	// network (X); replying accepts it. Only when true.
 	IsMessageRequest bool     `json:"isMessageRequest,omitempty"`
 	Preview          *Message `json:"preview,omitempty"`
+}
+
+// Facts are what the network says of a chat and takes there (protocol chatSummaryFacts; not Beeper's).
+type Facts struct {
+	AppURL      string     `json:"appURL,omitempty"`
+	ReadOnlyWhy string     `json:"readOnlyWhy,omitempty"`
+	Community   *Community `json:"community,omitempty"`
+	// The rest only in the read of one chat (api.getChat).
+	TextMax   int              `json:"textMax,omitempty"`
+	Reactions *[]string        `json:"reactions,omitempty"` // empty: it takes none
+	Files     map[string]Files `json:"files,omitzero"`      // by picture, video, audio, file; one that is missing is refused
+}
+
+type Community struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
+// Files are the MIME types of one kind that go, and the most bytes of one.
+type Files struct {
+	Types []string `json:"types"`
+	Max   int64    `json:"max,omitempty"`
 }
 
 type Size struct {
@@ -143,25 +172,27 @@ type SendStatus struct {
 }
 
 type Message struct {
-	ID              string        `json:"id"`
-	ChatID          string        `json:"chatID"`
-	AccountID       string        `json:"accountID"`
-	SenderID        string        `json:"senderID"`
-	SenderName      string        `json:"senderName,omitempty"`
-	Timestamp       string        `json:"timestamp"`
-	SortKey         string        `json:"sortKey"`
-	Type            string        `json:"type,omitempty"`
-	Text            string        `json:"text,omitempty"`
-	EditedTimestamp string        `json:"editedTimestamp,omitempty"`
-	IsSender        bool          `json:"isSender"`
-	SendStatus      *SendStatus   `json:"sendStatus,omitempty"`
-	IsHidden        bool          `json:"isHidden,omitempty"`
-	IsDeleted       bool          `json:"isDeleted,omitempty"`
-	Attachments     []Attachment  `json:"attachments,omitempty"`
-	IsUnread        bool          `json:"isUnread,omitempty"`
-	LinkedMessageID string        `json:"linkedMessageID,omitempty"`
-	Links           []LinkPreview `json:"links,omitempty"`
-	Reactions       []Reaction    `json:"reactions,omitempty"`
+	ID         string `json:"id"`
+	ChatID     string `json:"chatID"`
+	AccountID  string `json:"accountID"`
+	SenderID   string `json:"senderID"`
+	SenderName string `json:"senderName,omitempty"`
+	Timestamp  string `json:"timestamp"`
+	SortKey    string `json:"sortKey"`
+	Type       string `json:"type,omitempty"`
+	Text       string `json:"text,omitempty"`
+	// Content is what the words are (msgpart): their marks, what they answer or forward, what the message is.
+	Content         *msgpart.Content `json:"content,omitempty"`
+	EditedTimestamp string           `json:"editedTimestamp,omitempty"`
+	IsSender        bool             `json:"isSender"`
+	SendStatus      *SendStatus      `json:"sendStatus,omitempty"`
+	IsHidden        bool             `json:"isHidden,omitempty"`
+	IsDeleted       bool             `json:"isDeleted,omitempty"`
+	Attachments     []Attachment     `json:"attachments,omitempty"`
+	IsUnread        bool             `json:"isUnread,omitempty"`
+	LinkedMessageID string           `json:"linkedMessageID,omitempty"`
+	Links           []LinkPreview    `json:"links,omitempty"`
+	Reactions       []Reaction       `json:"reactions,omitempty"`
 	// Seen is Beeper's MessageSeen, on the owner's own messages only: in a one-to-one chat an ISO
 	// time (or true when the time is unknown), in a group {participantID: time | true} of those who
 	// read it. Absent while nobody is known to have read it.
@@ -217,6 +248,13 @@ func (v *Views) Chat(ctx context.Context, r *store.Room, maxParticipants int, wi
 	if hasMore {
 		parts = parts[:maxParticipants]
 	}
+	kind := r.Kind
+	if kind == "" && r.IsDM && sawSelf && total == 1 {
+		kind = "self"
+	}
+	if total = max(total, r.MemberCount); kind == "channel" {
+		total = r.MemberCount
+	}
 	if parts == nil {
 		parts = []Participant{}
 	}
@@ -224,7 +262,7 @@ func (v *Views) Chat(ctx context.Context, r *store.Room, maxParticipants int, wi
 		ID:                  r.ID,
 		AccountID:           AccountID(r),
 		Network:             v.Dir.Network(r.BridgeID),
-		Title:               r.Name,
+		Title:               strings.TrimSpace(r.Name),
 		Type:                "group",
 		IsReadOnly:          r.ReadOnly,
 		Participants:        Participants{Items: parts, HasMore: hasMore, Total: total},
@@ -235,6 +273,7 @@ func (v *Views) Chat(ctx context.Context, r *store.Room, maxParticipants int, wi
 		IsMuted:             r.IsMuted(v.Now().UnixMilli()),
 		IsPinned:            r.Pinned,
 		IsLowPriority:       r.LowPriority,
+		Kind:                kind,
 		IsMessageRequest:    r.MessageRequest,
 	}
 	// A chat with no messages yet has had no activity (Beeper's lastActivity is optional).
@@ -249,9 +288,6 @@ func (v *Views) Chat(ctx context.Context, r *store.Room, maxParticipants int, wi
 	}
 	if r.LastReadSort > 0 {
 		c.LastReadMessageSortKey = ids.FormatSortKey(r.LastReadSort)
-	}
-	if r.Draft != "" {
-		c.Draft = &Draft{Text: r.Draft}
 	}
 	img := r.Avatar
 	if c.Title == "" || (img == "" && r.IsDM) {
@@ -271,8 +307,14 @@ func (v *Views) Chat(ctx context.Context, r *store.Room, maxParticipants int, wi
 			c.Title = strings.Join(names, ", ")
 		}
 	}
+	if kind == "self" && self.Avatar != "" {
+		img = self.Avatar
+	}
 	if img != "" {
 		c.ImgURL = &img
+	}
+	if c.Facts, err = v.facts(ctx, r); err != nil {
+		return nil, err
 	}
 	if withPreview {
 		last, err := v.Store.LastEvent(ctx, r.ID)
@@ -290,6 +332,41 @@ func (v *Views) Chat(ctx context.Context, r *store.Room, maxParticipants int, wi
 	return c, nil
 }
 
+// xChatRE is the ID of an X chat that its web page opens: two people, or a group of X Chat.
+var xChatRE = regexp.MustCompile(`^(?:[1-9]\d*-[1-9]\d*|g\d+)$`)
+
+// facts are the ones a list has too. nil: none.
+func (v *Views) facts(ctx context.Context, r *store.Room) (*Facts, error) {
+	var f Facts
+	if r.BridgeID == "local-twitter" && xChatRE.MatchString(r.PortalID) {
+		f.AppURL = "https://x.com/i/chat/" + r.PortalID
+	}
+	if r.ReadOnly {
+		var pl event.PowerLevelsEventContent
+		_ = json.Unmarshal([]byte(r.PowerLevels), &pl)
+		if level := pl.GetEventLevel(event.EventMessage); !r.IsDM && level > 0 && level < nobody {
+			f.ReadOnlyWhy = "admins"
+		} else if r.IsDM && r.BridgeID == "local-telegram" { // its connector closes a direct chat for this alone
+			f.ReadOnlyWhy = "deleted"
+		}
+	}
+	if r.BridgeID == "local-whatsapp" && r.ParentID != "" { // another network's parent is a list of topics
+		id, name, err := v.Store.Space(ctx, r.BridgeID, r.Receiver, r.ParentID)
+		if err != nil {
+			return nil, err
+		} else if name != "" {
+			f.Community = &Community{ID: id, Name: name}
+		}
+	}
+	if reflect.ValueOf(f).IsZero() {
+		return nil, nil
+	}
+	return &f, nil
+}
+
+// nobody is the power level that nobody has (WhatsApp's and Telegram's connectors).
+const nobody = 99
+
 // ownerTwice says whether a room has the owner as a member both as Me and as their own ghost. A read that fails is
 // the call's failure (as Members'), not "no": the total would be one too many.
 func (v *Views) ownerTwice(ctx context.Context, roomID string, self Self) (bool, error) {
@@ -301,12 +378,13 @@ func (v *Views) ownerTwice(ctx context.Context, roomID string, self Self) (bool,
 }
 
 func (v *Views) participant(m store.Member, self Self) Participant {
-	if m.UserID == string(localmatrix.Me) || (self.RemoteUser != "" && m.UserID == self.RemoteUser) {
+	if m.UserID == string(localmatrix.Me) || (self.RemoteUser != "" && m.UserID == self.RemoteUser) ||
+		(self.Phone != "" && m.Phone == self.Phone) { // WhatsApp knows a person by two IDs
 		return Participant{ID: self.ID, FullName: self.Name, PhoneNumber: self.Phone, Email: self.Email, Username: self.Username, ImgURL: self.Avatar, IsSelf: true}
 	}
-	name := m.Name
+	name := strings.TrimSpace(m.Name)
 	if name == "" {
-		name = m.Person.Name
+		name = strings.TrimSpace(m.Person.Name)
 	}
 	img := m.Avatar
 	if img == "" {
@@ -330,6 +408,14 @@ func (v *Views) Messages(ctx context.Context, r *store.Room, evts []*store.Event
 	if err != nil {
 		return nil, err
 	}
+	groups, err := v.Store.Groups(ctx, r.ID, evts)
+	if err != nil {
+		return nil, err
+	}
+	waiting, err := v.Store.Waiting(ctx, evts)
+	if err != nil {
+		return nil, err
+	}
 	names := map[string]string{}
 	out := make([]Message, 0, len(evts))
 	for _, e := range evts {
@@ -340,20 +426,18 @@ func (v *Views) Messages(ctx context.Context, r *store.Room, evts []*store.Event
 			SenderID:        e.Sender,
 			Timestamp:       ISO(e.TSMS),
 			SortKey:         ids.FormatSortKey(e.SortKey),
-			Type:            e.Type,
-			Text:            e.Text,
 			IsSender:        e.IsSender,
 			IsHidden:        e.Hidden,
 			IsDeleted:       e.Deleted,
 			LinkedMessageID: e.ReplyTo,
-			IsUnread:        !e.IsSender && !e.Hidden && e.SortKey > r.LastReadSort,
+			IsUnread:        !e.IsSender && !e.Hidden && e.Type != store.Notice && e.SortKey > r.LastReadSort,
 		}
 		if e.IsSender || e.Sender == self.RemoteUser {
 			m.SenderID, m.SenderName, m.IsSender = self.ID, self.Name, true
 		} else {
 			name, ok := names[e.Sender]
 			if !ok {
-				name = v.Store.Person(ctx, e.Sender).Name
+				name = strings.TrimSpace(v.Store.Person(ctx, e.Sender).Name)
 				if name == "" {
 					name = v.memberName(ctx, r.ID, e.Sender)
 				}
@@ -367,11 +451,17 @@ func (v *Views) Messages(ctx context.Context, r *store.Room, evts []*store.Event
 		if e.SendStatus != "" {
 			m.SendStatus = &SendStatus{Status: e.SendStatus, Timestamp: ISO(max(e.SendMS, e.TSMS)), Reason: e.SendReason, Message: e.SendMessage}
 		}
+		m.Type, m.Text = e.Type, e.Text
 		if !e.Deleted {
-			if a := attachment(e); a != nil {
-				m.Attachments = []Attachment{*a}
+			c := m.read(r.BridgeID, e)
+			if groups[e.NetMsgID] {
+				sum := sha256.Sum256([]byte(r.ID + "\n" + e.NetMsgID))
+				c.Group = hex.EncodeToString(sum[:8])
 			}
-			m.Links = links(e)
+			c.Waiting = waiting[e.ID]
+			if !reflect.ValueOf(c).IsZero() {
+				m.Content = &c
+			}
 		}
 		for _, rx := range reactions[e.ID] {
 			who := rx.Sender
@@ -453,7 +543,7 @@ func (v *Views) Typists(ctx context.Context, r *store.Room, users []string) []Ty
 		if u == self.ID || (self.RemoteUser != "" && u == self.RemoteUser) {
 			continue
 		}
-		name := v.Store.Person(ctx, u).Name
+		name := strings.TrimSpace(v.Store.Person(ctx, u).Name)
 		if name == "" {
 			name = v.memberName(ctx, r.ID, u)
 		}
@@ -480,15 +570,33 @@ func isEmoji(key string) bool {
 	return !strings.HasPrefix(key, "mxc://") && !(strings.HasPrefix(key, ":") && strings.HasSuffix(key, ":") && len(key) > 2)
 }
 
-// links are the previews the network sent with a message (http(s) links only).
-func links(e *store.Event) []LinkPreview {
-	if !strings.Contains(e.Content, "com.beeper.linkpreviews") {
-		return nil
+// read fills in what the message says from its Matrix content, and returns what its words are.
+func (m *Message) read(bridgeID string, e *store.Event) msgpart.Content {
+	evtType := event.EventMessage
+	if e.Type == "STICKER" {
+		evtType = event.EventSticker
 	}
-	var c event.MessageEventContent
-	if err := json.Unmarshal([]byte(e.Content), &c); err != nil {
-		return nil
+	said := localmatrix.Read(evtType, []byte(e.Content))
+	if e.SendStatus != "" {
+		said.ReadTyped(bridgeID)
 	}
+	if said.Type != "" {
+		m.Type, m.Text = said.Type, said.Text
+	}
+	if a := attachment(m.Type, said.Matrix); a != nil {
+		if mediacache.AsJPEG(a.MimeType, a.FileName) {
+			said.Content.Original = &msgpart.File{URL: a.SrcURL, Name: a.FileName, MimeType: a.MimeType, Size: int64(a.FileSize)}
+			a.Type, a.MimeType, a.SrcURL, a.FileSize = "img", "image/jpeg", a.SrcURL+mediacache.JPEG, 0
+			a.FileName = strings.TrimSuffix(a.FileName, filepath.Ext(a.FileName)) + ".jpg"
+		}
+		m.Attachments = []Attachment{*a}
+	}
+	m.Links = links(said.Matrix)
+	return said.Content
+}
+
+// links are the previews of a message (http(s) links only).
+func links(c *event.MessageEventContent) []LinkPreview {
 	var out []LinkPreview
 	for _, p := range c.BeeperLinkPreviews {
 		if p == nil {
@@ -516,15 +624,11 @@ func links(e *store.Event) []LinkPreview {
 	return out
 }
 
-// attachment is the media of a message, from its Matrix content.
-func attachment(e *store.Event) *Attachment {
-	switch e.Type {
+// attachment is the media of a message of type typ.
+func attachment(typ string, c *event.MessageEventContent) *Attachment {
+	switch typ {
 	case "IMAGE", "VIDEO", "AUDIO", "VOICE", "FILE", "STICKER":
 	default:
-		return nil
-	}
-	var c event.MessageEventContent
-	if err := json.Unmarshal([]byte(e.Content), &c); err != nil {
 		return nil
 	}
 	url := string(c.URL)
@@ -538,7 +642,7 @@ func attachment(e *store.Event) *Attachment {
 	if a.FileName == "" {
 		a.FileName = c.Body
 	}
-	switch e.Type {
+	switch typ {
 	case "IMAGE", "STICKER":
 		a.Type = "img"
 	case "VIDEO":
@@ -546,12 +650,15 @@ func attachment(e *store.Event) *Attachment {
 	case "AUDIO", "VOICE":
 		a.Type = "audio"
 	}
-	a.IsSticker = e.Type == "STICKER"
-	a.IsVoiceNote = e.Type == "VOICE"
+	a.IsSticker = typ == "STICKER"
+	a.IsVoiceNote = typ == "VOICE"
 	if info := c.Info; info != nil {
-		a.MimeType = info.MimeType
+		a.MimeType = mediacache.ShownType(info.MimeType)
 		a.FileSize = info.Size
-		a.IsGif = info.MauGIF || info.MimeType == "image/gif"
+		if moving, _ := info.Extra["fi.mau.telegram.animated_sticker"].(bool); moving {
+			a.Type, a.IsSticker = "img", true
+		}
+		a.IsGif = !a.IsSticker && (info.MauGIF || info.MimeType == "image/gif")
 		if info.Duration > 0 {
 			a.Duration = float64(info.Duration) / 1000
 		}

@@ -111,8 +111,8 @@ func (c *CookieLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 					Pattern: `\bJSESSIONID=[^;]+`,
 				},
 				{
-					ID:       CookieLoginXLITrackField,
-					Required: true,
+					// Hachi patch: not required. Without it NewClient uses its default, as the password sign-in does.
+					ID: CookieLoginXLITrackField,
 					Sources: []bridgev2.LoginCookieFieldSource{
 						{
 							Type:            bridgev2.LoginCookieTypeRequestHeader,
@@ -123,8 +123,8 @@ func (c *CookieLogin) Start(ctx context.Context) (*bridgev2.LoginStep, error) {
 					Pattern: "clientVersion",
 				},
 				{
-					ID:       CookieLoginXLIPageInstanceField,
-					Required: true,
+					// Hachi patch: not required, as X-LI-Track.
+					ID: CookieLoginXLIPageInstanceField,
 					Sources: []bridgev2.LoginCookieFieldSource{
 						{
 							Type:            bridgev2.LoginCookieTypeRequestHeader,

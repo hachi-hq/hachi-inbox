@@ -131,9 +131,8 @@ func (m *MetaConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserL
 }
 
 var (
-	_ bridgev2.NetworkAPI                    = (*MetaClient)(nil)
-	_ bridgev2.CredentialExportingNetworkAPI = (*MetaClient)(nil)
-	_ status.BridgeStateFiller               = (*MetaClient)(nil)
+	_ bridgev2.NetworkAPI      = (*MetaClient)(nil)
+	_ status.BridgeStateFiller = (*MetaClient)(nil)
 )
 
 var getProxyClient = &http.Client{Timeout: 30 * time.Second}

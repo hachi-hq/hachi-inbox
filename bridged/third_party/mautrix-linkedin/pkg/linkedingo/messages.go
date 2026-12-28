@@ -18,6 +18,8 @@ package linkedingo
 
 import (
 	"context"
+	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -139,6 +141,8 @@ type Message struct {
 	ConversationURN         URN                     `json:"conversationUrn,omitempty"`
 	RenderContent           []RenderContent         `json:"renderContent,omitempty"`
 	ReactionSummaries       []ReactionSummary       `json:"reactionSummaries,omitempty"`
+
+	HostConversationActions json.RawMessage `json:"hostConversationActions,omitempty"` // Hachi patch: MustAnswer
 }
 
 func (m Message) MessageID() networkid.MessageID {
@@ -163,6 +167,8 @@ type RenderContent struct {
 	RepliedMessageContent *RepliedMessage    `json:"repliedMessageContent,omitempty"`
 	VectorImage           *VectorImage       `json:"vectorImage,omitempty"`
 	Video                 *VideoPlayMetadata `json:"video,omitempty"`
+
+	Other, OtherRaw string `json:"-"` // Hachi patch: rendercontent_hachi.go
 }
 
 type ForwardedMessage struct {
@@ -198,14 +204,16 @@ func (c *Client) SendMessage(ctx context.Context, conversationURN URN, body Send
 	}
 
 	var messageSentResponse MessageSentResponse
-	_, err := c.newAuthedRequest(http.MethodPost, linkedInVoyagerMessagingDashMessengerMessagesURL).
+	req := c.newAuthedRequest(http.MethodPost, linkedInVoyagerMessagingDashMessengerMessagesURL).
 		WithJSONPayload(payload).
 		WithQueryParam("action", "createMessage").
 		WithCSRF().
 		WithContentType(contentTypePlaintextUTF8).
-		WithXLIHeaders().
-		Do(ctx, &messageSentResponse)
-	if err != nil {
+		WithXLIHeaders()
+	_, err := req.Do(ctx, &messageSentResponse)
+	if err != nil && req.retried {
+		return nil, fmt.Errorf("%w: %w", ErrMaybeSent, err) // Hachi patch
+	} else if err != nil {
 		return nil, err
 	}
 

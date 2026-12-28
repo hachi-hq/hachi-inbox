@@ -4,8 +4,7 @@
 // to wait for is GET /v1/info's `ready` (every login finished its first sync, or there are none).
 
 /**
- * GET /v1/info answered and did not say `ready: false`. Down, an error or not JSON: not ready. An answer
- * without the field (Beeper, fake-beeper) has nothing to wait for.
+ * GET /v1/info answered and did not say `ready: false`. Down, an error or not JSON: not ready.
  */
 export async function bridgedReady(o: { url: string; token?: string | null; fetchImpl?: typeof fetch; timeoutMs?: number }): Promise<boolean> {
   const f = o.fetchImpl ?? fetch;

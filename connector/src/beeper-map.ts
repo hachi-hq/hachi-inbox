@@ -1,33 +1,31 @@
-// Raw Beeper Client API JSON -> J-Inbox protocol shapes. Beeper omits fields the protocol
-// requires (real iMessage messages have no `type`; isSender, chat flags and Account.network are
-// optional in the spec), so this module owns the documented defaults (protocol README "Mapping
-// Beeper data"). Everything coming from Beeper is untrusted text: single-line fields are
-// sanitizeLine'd, message bodies sanitizeText'd and truncated. Records missing an id the protocol
-// needs are dropped (null), never invented.
+// hachi-bridged's JSON (the shape of Beeper's Client API) -> J-Inbox protocol shapes: a thin copy. What a message is (its
+// type, its content) is said there and passed on; nothing is guessed here from its words. All of it is untrusted text:
+// single-line fields are sanitizeLine'd, message bodies sanitizeText'd and truncated. Records missing an id the protocol
+// needs are dropped (null), never invented (protocol README "Mapping Beeper data").
 import {
   ACCOUNT_STATUSES,
   CHAT_APP_NAMES,
   chatAppOf,
-  htmlToPlainText,
   isDraftRecipientName,
   instagramMedia,
-  parseSharedPost,
-  sharedPost as sharedPostSchema,
   messageLinkPreview as messageLinkPreviewSchema,
   ATTACHMENT_TYPES,
+  CHAT_KINDS,
   MAX_ATTACHMENTS_PER_MESSAGE,
   MAX_MEMBER_AVATARS,
   MAX_NAME_LENGTH,
   MAX_REACTIONS_PER_MESSAGE,
   MAX_REACTION_KEY_LENGTH,
-  MAX_RESULT_TEXT_LENGTH,
+  MAX_MESSAGE_TEXT_LENGTH,
   MAX_SEEN_BY,
   MAX_TITLE_LENGTH,
   MESSAGE_TYPES,
   SEND_STATUSES,
   assetUrl,
   chatID as chatIDSchema,
+  chatSummaryFacts,
   isoDateTime,
+  messageContent,
   mimeType as mimeTypeSchema,
   parse,
   sanitizeLine,
@@ -39,10 +37,10 @@ import {
   type ActionResult,
   type Attachment,
   type ChatSummary,
+  type MessageContent,
   type MessageItem,
   type Reaction,
 } from "@j-inbox/protocol";
-import { contactKey, contactName, isAddress, sameAddress } from "./contacts.ts";
 
 type Raw = Record<string, any>;
 export type MapOptions = {
@@ -52,14 +50,14 @@ export type MapOptions = {
   onAsset?: (url: string) => void;
   /** The owner's own user IDs: reactions from them get isSelf, messages from them isSender. */
   selfIDs?: ReadonlySet<string>;
-  /** The owner's own numbers and emails (contactKey form, selfAddressesIn): a message signed with one is the owner's. */
-  selfAddresses?: ReadonlySet<string>;
-  /** The chat's people by user ID (chatPeople): names for senders Beeper leaves unnamed, network bots, pictures. */
+  /** The chat's people by user ID (chatPeople): names for senders left unnamed, pictures. */
   people?: ReadonlyMap<string, Person>;
   /** A group chat (chatPeople): someone else's message there carries the sender's picture. */
   group?: boolean;
-  /** A one-to-one chat's other person (the chat's title): the name of their messages Beeper leaves unnamed. */
+  /** A one-to-one chat's other person, or a channel (the chat's title): the name of their messages Beeper leaves unnamed. */
   otherName?: string;
+  /** A channel's picture (chatPeople), beside its posts, which have no person of their own. */
+  otherAvatar?: string;
   /** Names seen for user IDs in other chats and earlier messages (namesIn): a big group's people Beeper leaves out of its list. */
   names?: ReadonlyMap<string, string>;
   /** Pictures (asset URLs) seen for user IDs in other chats (avatarsIn): a big group's people Beeper leaves out of its list. */
@@ -83,16 +81,8 @@ const num = (v: unknown, max: number): number | undefined => (typeof v === "numb
 const bool = (v: unknown): boolean | undefined => (typeof v === "boolean" ? v : undefined);
 const line = (v: unknown, max: number): string | undefined => (typeof v === "string" ? sanitizeLine(v, max) : undefined);
 
-/** A local filesystem path (Beeper's chat imgURL) as an encoded file:/// URL, or undefined. */
-export function assetURLFromLocalPath(path: unknown): string | undefined {
-  if (typeof path !== "string" || !path.startsWith("/")) return undefined;
-  const segments = path.split("/");
-  if (segments.some((s) => s === "..")) return undefined;
-  return ok(asset, "file://" + segments.map((s) => encodeURIComponent(s)).join("/"));
-}
-
-/** Beeper's image field (a local path or an asset URL) as a get_media URL, or undefined. */
-const assetOf = (v: unknown): string | undefined => (typeof v === "string" && v.startsWith("/") ? assetURLFromLocalPath(v) : ok(asset, v)) ?? undefined;
+/** An image field as a get_media URL, or undefined. */
+const assetOf = (v: unknown): string | undefined => ok(asset, v);
 
 function assetFrom(v: unknown, opts: MapOptions): string | undefined {
   const url = assetOf(v);
@@ -100,18 +90,7 @@ function assetFrom(v: unknown, opts: MapOptions): string | undefined {
   return url;
 }
 
-/** Message.type, or a derived one when Beeper omits it. */
-export function messageTypeOf(raw: Raw): MessageItem["type"] {
-  if (typeof raw.type === "string") return (MESSAGE_TYPES as readonly string[]).includes(raw.type) ? (raw.type as MessageItem["type"]) : "UNKNOWN";
-  const first = Array.isArray(raw.attachments) ? raw.attachments.find(isObj) : undefined;
-  if (first) {
-    if (first.type === "img") return first.isSticker ? "STICKER" : "IMAGE";
-    if (first.type === "video") return "VIDEO";
-    if (first.type === "audio") return first.isVoiceNote ? "VOICE" : "AUDIO";
-    return "FILE";
-  }
-  return typeof raw.text === "string" && raw.text.length > 0 ? "TEXT" : "UNKNOWN";
-}
+const messageTypeOf = (v: unknown): MessageItem["type"] => ((MESSAGE_TYPES as readonly unknown[]).includes(v) ? (v as MessageItem["type"]) : "UNKNOWN");
 
 function mapAttachment(a: unknown, opts: MapOptions): Attachment | null {
   if (!isObj(a)) return null;
@@ -145,59 +124,27 @@ function mapReaction(r: unknown, selfIDs?: ReadonlySet<string>): Reaction | null
   return out;
 }
 
-/**
- * The owner's own user IDs a raw chat or message shows: participants marked isSelf, the sender of
- * the owner's messages, and (given the owner's numbers and emails) whoever has or signs with one of
- * them. Beeper uses the owner's Beeper ID for most networks, so IDs learned in one chat also mark
- * reactions and messages in big groups whose participant list leaves the owner out.
- */
-export function selfIDsIn(raw: unknown, selfAddresses?: ReadonlySet<string>): string[] {
+/** The owner's own user IDs a raw chat or message shows: participants marked isSelf, the sender of the owner's messages. */
+export function selfIDsIn(raw: unknown): string[] {
   if (!isObj(raw)) return [];
   const out: string[] = [];
-  if (Array.isArray(raw.participants?.items))
-    for (const u of raw.participants.items)
-      if (isObj(u) && (u.isSelf === true || [u.phoneNumber, u.email].some((v) => isSelfAddress(v, selfAddresses))) && ok(idSchema, u.id)) out.push(u.id);
-  if ((raw.isSender === true || isSelfAddress(raw.senderName, selfAddresses)) && ok(idSchema, raw.senderID)) out.push(raw.senderID);
+  if (Array.isArray(raw.participants?.items)) for (const u of raw.participants.items) if (isObj(u) && u.isSelf === true && ok(idSchema, u.id)) out.push(u.id);
+  if (raw.isSender === true && ok(idSchema, raw.senderID)) out.push(raw.senderID);
   return out;
 }
 
-// ---------------------------------------------------------------------------------------------
-// Who wrote a message, and system lines. Beeper does not always say: iMessage marks the owner's
-// messages from another of the owner's numbers as someone else's, a name may be missing or an ID,
-// and bridges send events ("X joined the chat", "{{sender}} unsent a message") as plain text.
-
 /** What a chat's participant list says about one person: `avatar`, their picture as an asset URL (group chats only). */
-export type Person = { name?: string; bot?: true; avatar?: string };
+export type Person = { name?: string; avatar?: string };
 
-const MATRIX_USER_ID = /^@[^\s:]+:[A-Za-z0-9.-]+$/;
-/** An ID where a name should be: a Matrix user ID ("@whatsapp_lid-123:beeper.local") or iMessage's own ("imsg##participant:…"). */
-export const idAsName = (s: string, id?: unknown) => {
-  const t = s.trim();
-  return MATRIX_USER_ID.test(t) || t.startsWith("imsg##") || t === id;
-};
-
-function isSelfAddress(v: unknown, selfAddresses?: ReadonlySet<string>): boolean {
-  if (!selfAddresses?.size || typeof v !== "string") return false;
-  const k = contactKey(v);
-  return k !== null && selfAddresses.has(k);
+/** A number or an email address, without the invisible direction marks Contacts and iOS put around numbers. */
+function isAddress(s: string): boolean {
+  const t = s.replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g, "").trim();
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(t) || (/^\+?[\d\s().-]{7,24}$/.test(t) && t.replace(/\D/g, "").length >= 7);
 }
 
-/**
- * The owner's own numbers and emails (contactKey form) a raw chat or account shows: its participants marked isSelf,
- * an account's user. iMessage can send from any of them, and Beeper then names the owner by the number.
- */
-export function selfAddressesIn(raw: unknown): string[] {
-  if (!isObj(raw)) return [];
-  const users: unknown[] = Array.isArray(raw.participants?.items) ? raw.participants.items.filter((u: unknown) => isObj(u) && u.isSelf === true) : [];
-  if (typeof raw.accountID === "string" && isObj(raw.user)) users.push(raw.user);
-  return users.flatMap((u) => (isObj(u) ? [u.phoneNumber, u.email] : [])).flatMap((v) => (typeof v === "string" && contactKey(v) ? [contactKey(v)!] : []));
-}
-
-/** A person's name as the owner would know them: their name, else their number or email (as the owner's Contacts name it). */
+/** A person's name: the network's, else their number or email. */
 function personName(u: Raw): string | undefined {
-  const full = typeof u.fullName === "string" && u.fullName.trim() && !idAsName(u.fullName, u.id) ? u.fullName : undefined;
-  const address = [u.phoneNumber, u.email].find((v): v is string => typeof v === "string" && isAddress(v));
-  const name = full ? (contactName(full) ?? full) : address ? (contactName(address) ?? address) : undefined;
+  const name = typeof u.fullName === "string" && u.fullName.trim() ? u.fullName : [u.phoneNumber, u.email].find((v): v is string => typeof v === "string" && isAddress(v));
   return name ? sanitizeLine(name, MAX_NAME_LENGTH) || undefined : undefined;
 }
 
@@ -205,7 +152,7 @@ function personName(u: Raw): string | undefined {
  * A raw chat's people by user ID (Beeper may list only some of a big group's), its other person if one-to-one, and the
  * owner's own picture (its isSelf participant's), for the owner's messages, in any chat.
  */
-export function chatPeople(raw: unknown): Pick<MapOptions, "people" | "otherName" | "group" | "selfAvatar"> {
+export function chatPeople(raw: unknown): Pick<MapOptions, "people" | "otherName" | "otherAvatar" | "group" | "selfAvatar"> {
   if (!isObj(raw)) return {};
   const group = raw.type === "group";
   const people = new Map<string, Person>();
@@ -214,11 +161,13 @@ export function chatPeople(raw: unknown): Pick<MapOptions, "people" | "otherName
       if (!isObj(u) || typeof u.id !== "string" || people.has(u.id)) continue;
       const name = personName(u);
       const avatar = group ? assetOf(u.imgURL) : undefined;
-      people.set(u.id, { ...(name ? { name } : {}), ...(u.isNetworkBot === true ? { bot: true as const } : {}), ...(avatar ? { avatar } : {}) });
+      people.set(u.id, { ...(name ? { name } : {}), ...(avatar ? { avatar } : {}) });
     }
-  const other = group ? "" : line(chatTitle(raw), MAX_NAME_LENGTH);
+  const channel = raw.kind === "channel";
+  const other = group && !channel ? "" : line(raw.title, MAX_NAME_LENGTH);
+  const otherAvatar = channel ? assetOf(raw.imgURL) : undefined;
   const selfAvatar = selfImageOf(raw);
-  return { people, ...(other ? { otherName: other } : {}), ...(group ? { group } : {}), ...(selfAvatar ? { selfAvatar } : {}) };
+  return { people, ...(other ? { otherName: other } : {}), ...(otherAvatar ? { otherAvatar } : {}), ...(group ? { group } : {}), ...(selfAvatar ? { selfAvatar } : {}) };
 }
 
 /** The owner's own picture a raw chat lists (its first isSelf participant's that is an asset URL). */
@@ -265,67 +214,22 @@ export function namesIn(raw: unknown): [string, string][] {
       if (name) out.push([u.id, name]);
     }
   const id = ok(idSchema, raw.senderID);
-  if (id && raw.isSender !== true && typeof raw.senderName === "string" && raw.senderName.trim() && !idAsName(raw.senderName, id)) {
-    const name = sanitizeLine(contactName(raw.senderName) ?? raw.senderName, MAX_NAME_LENGTH);
+  if (id && raw.isSender !== true && typeof raw.senderName === "string" && raw.senderName.trim()) {
+    const name = sanitizeLine(raw.senderName, MAX_NAME_LENGTH);
     if (name) out.push([id, name]);
   }
   if (isObj(raw.preview)) out.push(...namesIn(raw.preview));
   return out;
 }
 
-/** A network bridge's bot ("@twitterbot:beeper.local"): what it writes in a chat is the network's own system line. Named ones only: "@robot:beeper.com" may be a person. */
-const BRIDGE_BOT = /^@(?:whatsapp|twitter|instagram|facebook|messenger|meta|signal|telegram|discord|slack|linkedin|gmessages|googlechat|gvoice|imessage|bluesky)bot:[A-Za-z0-9.-]+$/;
-/** Beeper's template for an iMessage event: "{{sender}} added {{+15550100}} to the conversation", "{{sender}} unsent a message". */
-const TEMPLATE_PART = /\{\{([^{}\n]{1,320})\}\}/g;
-/** The WhatsApp bridge's own lines ("Ana joined the chat", "+15550100 was invited to the chat"), sent as text: [whole, who, what]. */
-const WHATSAPP_EVENT = /^([^\n]{1,60}) (joined the chat|left the chat|was (?:invited to|added to|removed from) the chat)$/;
-const PHONE_NUMBER = /^\+\d{7,15}$/;
-/** iMessage's "{{sender}} added {{+15550100}} to the conversation": [whole, verb, who, preposition]. */
-const TEMPLATE_ADD = /^\{\{sender\}\} (added|removed) \{\{([^{}\n]{1,320})\}\} (to|from) the conversation$/;
-const WHATSAPP_CALL = /^Incoming (video )?call\. Use the WhatsApp app to answer\.$/;
-
-/** A person named in a template: the owner is "you", a number or email the name it has in the owner's Contacts. */
-function templateName(part: string, opts: MapOptions): string {
-  if (isSelfAddress(part, opts.selfAddresses) || opts.selfIDs?.has(part)) return "you";
-  if (isAddress(part)) return contactName(part) ?? part;
-  return opts.people?.get(part)?.name ?? "someone";
-}
-
-/**
- * The system line a message is, in words to show, or null for a message someone wrote: Beeper's iMessage templates
- * with their people named, the WhatsApp bridge's join, invite and call lines, anything a network's bot writes.
- */
-function systemLine(raw: Raw, text: string, sender: { own: boolean; name?: string }, opts: MapOptions): string | null {
-  const t = text.trim();
-  if (t.startsWith("{{") && t.length <= 1000 && !t.includes("\n")) {
-    // Beeper signs some adds with the person added ("{{sender}} added {{+1…}}", both the owner's number): one person, said once.
-    const add = TEMPLATE_ADD.exec(t);
-    const who = add?.[2]!.trim();
-    if (add && who && (sender.own ? isSelfAddress(who, opts.selfAddresses) || !!opts.selfIDs?.has(who) : who === raw.senderID || (typeof raw.senderName === "string" && sameAddress(raw.senderName, who))))
-      return `${sender.own ? "You were" : `${sender.name ?? templateName(who, opts)} was`} ${add[1]} ${add[3]} the conversation`;
-    const parts = [...t.matchAll(TEMPLATE_PART)].map((m) => m[1]!.trim());
-    // Only Beeper's own parts (the sender, a number or email, an ID): a message someone typed with braces in it ("{{name}}") stays a message.
-    if (parts.every((p) => p === "sender" || isAddress(p) || /^\+?\d{3,15}$/.test(p) || p.startsWith("imsg##") || MATRIX_USER_ID.test(p)))
-      return t.replace(TEMPLATE_PART, (_m, p: string) => (p.trim() === "sender" ? (sender.own ? "You" : (sender.name ?? "Someone")) : templateName(p.trim(), opts)));
-  }
-  if (typeof raw.accountID === "string" && /whatsapp/i.test(raw.accountID)) {
-    const call = WHATSAPP_CALL.exec(t);
-    if (call) return call[1] ? "📹 Video call" : "📞 Voice call";
-    // Only when who it names is the sender (a join or leave comes from the person), a number (the bridge's way of naming
-    // someone it has no name for), one of the chat's people, or, for an invite, the owner: "Mom left the chat" from Ana is Ana's.
-    const ev = WHATSAPP_EVENT.exec(t);
-    const who = ev?.[1]!.trim().toLowerCase();
-    const names = [raw.senderName, sender.name].filter((v): v is string => typeof v === "string").map((v) => v.trim().toLowerCase());
-    const known = (n: string) => names.includes(n) || [...(opts.people?.values() ?? [])].some((p) => p.name?.trim().toLowerCase() === n);
-    if (ev && who && (PHONE_NUMBER.test(who) || known(who) || (sender.own && ev[2]!.startsWith("was ")))) return t;
-  }
-  if (BRIDGE_BOT.test(String(raw.senderID)) || opts.people?.get(String(raw.senderID))?.bot) return text;
-  return null;
+/** The get_media URLs in a message's content: the file as it was sent, the small pictures, a video's still, the emoji. */
+export function contentURLs(c: MessageContent | undefined): string[] {
+  return [c?.original?.url, c?.about?.picture?.url, c?.poster?.url, ...(c?.pictures ?? []).map((p) => p.url), ...(c?.marks ?? []).map((m) => m.src)].filter((u) => u !== undefined);
 }
 
 export function mapMessage(raw: unknown, opts: MapOptions = {}): MessageItem | null {
   if (!isObj(raw)) return null;
-  // iMessage's tapback, as a message of its own ("{{sender}} liked ..."): Beeper marks it hidden, and the reaction is on the message it was for.
+  // A tapback as a message of its own is hidden: the reaction is on the message it was for.
   if (raw.isHidden === true && !opts.keepHidden) return null;
   const id = ok(idSchema, raw.id);
   const chatID = ok(chatIDSchema, raw.chatID);
@@ -334,13 +238,12 @@ export function mapMessage(raw: unknown, opts: MapOptions = {}): MessageItem | n
   const timestamp = ok(iso, raw.timestamp);
   const sortKey = ok(sortKeySchema, raw.sortKey);
   if (!id || !chatID || !accountID || !senderID || !timestamp || !sortKey) return null;
-  // The owner's own: Beeper says so, or the sender is one of the owner's IDs or numbers (iMessage from another of the owner's numbers).
-  const own = raw.isSender === true || !!opts.selfIDs?.has(senderID) || isSelfAddress(raw.senderName, opts.selfAddresses);
-  const out: MessageItem = { id, chatID, accountID, senderID, timestamp, sortKey, type: messageTypeOf(raw), isSender: own };
-  // Beeper sometimes gives the sender's ID as the name ("@whatsapp_lid-123:beeper.local" in chat-list previews,
-  // "imsg##participant:…" in iMessage groups), or no name: the chat's participants, else a one-to-one chat's
-  // other person, else the name seen for the ID elsewhere, name them (the owner's own messages need none). No name is better than an ID.
-  const given = typeof raw.senderName === "string" && raw.senderName.trim() && !idAsName(raw.senderName, senderID) ? sanitizeLine(contactName(raw.senderName) ?? raw.senderName, MAX_NAME_LENGTH) : undefined;
+  // The owner's own: the chat service says so, or the sender is one of the owner's IDs.
+  const own = raw.isSender === true || !!opts.selfIDs?.has(senderID);
+  const out: MessageItem = { id, chatID, accountID, senderID, timestamp, sortKey, type: messageTypeOf(raw.type), isSender: own };
+  // No name with the message: the chat's participants, else a one-to-one chat's other person, else the name seen for the
+  // ID elsewhere, name them (the owner's own messages need none).
+  const given = typeof raw.senderName === "string" ? sanitizeLine(raw.senderName, MAX_NAME_LENGTH) : "";
   const name = given || (own ? undefined : opts.people?.get(senderID)?.name || opts.otherName || opts.names?.get(senderID));
   if (name) out.senderName = name;
   // Someone else's picture beside their messages in a group: the chat's people, else the picture seen for the ID elsewhere.
@@ -348,32 +251,24 @@ export function mapMessage(raw: unknown, opts: MapOptions = {}): MessageItem | n
   const avatar = own
     ? assetFrom(opts.selfAvatar ?? opts.selfAvatars?.get(accountID), opts)
     : opts.group
-      ? assetFrom(opts.people?.get(senderID)?.avatar ?? opts.avatars?.get(senderID), opts)
+      ? assetFrom(opts.people?.get(senderID)?.avatar ?? opts.avatars?.get(senderID) ?? opts.otherAvatar, opts)
       : undefined;
   if (avatar) out.senderAvatarURL = avatar;
   if (typeof raw.text === "string") {
-    // Beeper's own template for a hidden tapback: the row already says who.
-    const body = raw.isHidden === true ? raw.text.replace(/\{\{sender\}\}\s*/g, "") : raw.text;
-    // A system event Beeper sends as text: a line of its own, in words to show.
-    const system = raw.isHidden !== true && raw.isDeleted !== true && (out.type === "TEXT" || out.type === "NOTICE") ? systemLine(raw, htmlToPlainText(raw.text), { own, name }, opts) : null;
-    if (system !== null) out.type = "NOTICE";
-    const t = truncateText(sanitizeText(system ?? htmlToPlainText(body)), MAX_RESULT_TEXT_LENGTH);
+    const t = truncateText(sanitizeText(raw.text), MAX_MESSAGE_TEXT_LENGTH);
     out.text = t.text;
     if (t.truncated) out.textTruncated = true;
-    const post = parseSharedPost(raw.text);
-    if (post) {
-      const sp = ok(sharedPostSchema, {
-        network: post.network,
-        url: post.url,
-        ...(post.author ? { author: sanitizeLine(post.author, 64) } : {}),
-        ...(post.caption ? { caption: truncateText(sanitizeText(post.caption), 4000).text } : {}),
-      });
-      if (sp) out.sharedPost = sp;
-    }
+  }
+  // What it is beyond its words, as the chat service says it. Its marks count in the text as sent: gone if that text was changed here.
+  const content = ok(messageContent, raw.content);
+  if (content && out.text !== raw.text) delete content.marks;
+  if (content) {
+    for (const url of contentURLs(content)) assetFrom(url, opts);
+    if (Object.keys(content).length) out.content = content;
   }
   // The network's preview of its link (Beeper's Message.links: the sender's own, so the page asks no site): the first
-  // one that is a link, not on a shared post or an Instagram link alone (its card is the post's) nor on a deleted message.
-  const link = raw.isDeleted !== true && !out.sharedPost && !instagramMedia(out.text?.trim()) && Array.isArray(raw.links) ? raw.links.find((l: unknown) => isObj(l) && typeof l.url === "string" && /^https?:\/\//.test(l.url)) : undefined;
+  // one that is a link, not on a deleted message.
+  const link = raw.isDeleted !== true && Array.isArray(raw.links) ? raw.links.find((l: unknown) => isObj(l) && typeof l.url === "string" && /^https?:\/\//.test(l.url)) : undefined;
   if (link) {
     const pic = assetFrom(link.img, opts);
     const width = num(link.imgSize?.width, 100_000);
@@ -400,7 +295,7 @@ export function mapMessage(raw: unknown, opts: MapOptions = {}): MessageItem | n
     const list = raw.attachments.slice(0, MAX_ATTACHMENTS_PER_MESSAGE).map((a: unknown) => mapAttachment(a, opts)).filter((a): a is Attachment => a !== null);
     // A shared Instagram reel's own video (hachi-bridged fetched it: resolve-media): the preview it came with
     // (posterImg) stays first, as a picture, so the card is drawn as before and the viewer finds the video after it.
-    const video = list.length < MAX_ATTACHMENTS_PER_MESSAGE && instagramMedia(out.sharedPost?.url ?? out.text?.trim()) ? raw.attachments.find((a: unknown) => isObj(a) && a.type === "video") : undefined;
+    const video = list.length < MAX_ATTACHMENTS_PER_MESSAGE && (instagramMedia(out.linkPreview?.url) || instagramMedia(out.text?.trim())) ? raw.attachments.find((a: unknown) => isObj(a) && a.type === "video") : undefined;
     const poster = video ? assetFrom(video.posterImg, opts) : undefined;
     const v = poster ? list.find((a) => a.type === "video") : undefined;
     if (poster && v) list.unshift({ type: "img", url: poster, ...(v.width !== undefined && v.height !== undefined ? { width: v.width, height: v.height } : {}) });
@@ -452,29 +347,6 @@ function memberAvatars(raw: Raw): string[] {
   return out;
 }
 
-/** Beeper leaves imgURL empty on most 1:1 chats; the other person's picture is on the participant. */
-function otherParticipantImage(raw: Raw): unknown {
-  const items = raw.participants?.items;
-  if (!Array.isArray(items)) return undefined;
-  return items.find((u: unknown) => isObj(u) && u.isSelf !== true && typeof u.imgURL === "string" && u.imgURL.length > 0)?.imgURL;
-}
-
-/**
- * iMessage names a chat after its people's numbers. Each becomes the name it has in the owner's Contacts; a
- * group's title made of nothing but numbers and addresses also loses the owner's own, which Beeper lists too.
- */
-function chatTitle(raw: Raw): string {
-  const title = line(raw.title, MAX_TITLE_LENGTH) ?? "";
-  if (raw.type !== "group") return contactName(title) ?? title;
-  const parts = title.split(/, | & /);
-  if (parts.length < 2 || !parts.every(isAddress)) return title;
-  const items: unknown[] = Array.isArray(raw.participants?.items) ? raw.participants.items : [];
-  const self = items.filter((u): u is Raw => isObj(u) && u.isSelf === true).flatMap((u) => [u.phoneNumber, u.email]).filter((v): v is string => typeof v === "string");
-  const others = parts.filter((p) => !self.some((v) => sameAddress(v, p)));
-  const names = (others.length ? others : parts).map((p) => contactName(p) ?? p);
-  return names.length > 1 ? `${names.slice(0, -1).join(", ")} & ${names[names.length - 1]}` : names[0]!;
-}
-
 const DRAFT_CHAT_APPS = new Map<string, string>([
   ...Object.values(CHAT_APP_NAMES).map((name): [string, string] => [name.toLowerCase(), name]),
   ["twitter", CHAT_APP_NAMES.x],
@@ -504,7 +376,7 @@ export function mapDraftChatRecipient(raw: unknown, chatID: string): ActionResul
     if (sms === rcs) return unavailable;
     app = sms ? "SMS" : "RCS";
   }
-  const recipient = chatTitle(raw);
+  const recipient = line(raw.title, MAX_TITLE_LENGTH) ?? "";
   if (!isDraftRecipientName(recipient)) return unavailable;
   const identifiers = new Set([raw.id, raw.localChatID, raw.accountID, ...participants.map((p) => p.id)]);
   if (identifiers.has(recipient) || recipient.split(/, | & /).some((part) => isAddress(part) || identifiers.has(part))) return unavailable;
@@ -547,7 +419,7 @@ export function mapChat(raw: unknown, opts: MapOptions = {}): ChatSummary | null
     id,
     accountID,
     network: line(raw.network, 64) || "Unknown",
-    title: line(chatTitle(raw), MAX_TITLE_LENGTH) ?? "",
+    title: line(raw.title, MAX_TITLE_LENGTH) ?? "",
     type: raw.type === "group" ? "group" : "single",
     unreadCount: int(raw.unreadCount, 1_000_000_000) ?? 0,
     isPinned: raw.isPinned === true,
@@ -565,16 +437,19 @@ export function mapChat(raw: unknown, opts: MapOptions = {}): ChatSummary | null
   if (markedUnread !== undefined) out.isMarkedUnread = markedUnread;
   // Task #371: hachi-bridged says it of an X chat that is still a message request (Beeper never does). Only when true.
   if (raw.isMessageRequest === true) out.isMessageRequest = true;
+  const kind = CHAT_KINDS.find((k) => k === raw.kind);
+  if (kind) out.kind = kind;
+  const facts = ok(chatSummaryFacts, raw.facts);
+  if (facts && Object.keys(facts).length) out.facts = facts;
+  // A channel whose count the network does not say has none (0): not "0 people".
   const total = int(raw.participants?.total, 1_000_000_000);
-  if (total !== undefined) out.participantCount = total;
-  const avatar = assetFrom(raw.imgURL ?? (out.type === "single" ? otherParticipantImage(raw) : undefined), opts);
+  if (total || (total === 0 && kind !== "channel")) out.participantCount = total;
+  const avatar = assetFrom(raw.imgURL, opts);
   if (avatar) out.avatarURL = avatar;
   else if (out.type === "group") {
     const members = memberAvatars(raw);
     if (members.length >= 2) out.memberAvatarURLs = members.map((u) => assetFrom(u, opts)!);
   }
-  // Only whether a draft exists: the owner's unsent text never leaves the Mac.
-  if (isObj(raw.draft)) out.hasDraft = typeof raw.draft.text === "string" && raw.draft.text.length > 0;
   if (textThreadApp(raw, id, out.network)) out.textMessage = true;
   // A row's latest line draws no sender's picture: none is put in it.
   if ("preview" in raw) out.preview = raw.preview ? mapMessage(raw.preview, { ...chatPeople(raw), ...opts, keepHidden: true, group: false, selfAvatar: undefined, selfAvatars: undefined }) : null;
@@ -601,7 +476,6 @@ export function mapAccount(raw: unknown): Account | null {
   if (name) out.name = name;
   const statusText = line(raw.statusText, 200);
   if (statusText) out.statusText = statusText;
-  // The Beeper account itself ("matrix") has no bridge login to remove; bridge logins do.
-  out.removable = typeof raw.loginID === "string" && raw.loginID.length > 0 && accountID !== "matrix" && !(isObj(raw.bridge) && raw.bridge.type === "matrix");
+  out.removable = typeof raw.loginID === "string" && raw.loginID.length > 0;
   return out;
 }

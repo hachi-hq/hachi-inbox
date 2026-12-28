@@ -16,7 +16,7 @@
 // Task #472 (2026-12-14): where the company's machine runs Hachi every agent's skills are folders there
 // (box-skills.ts), and a workspace's u- skills kept here are deleted when its machine says hello.
 import { array, boolean, enumOf, integer, isoDateTime, object, optional, string, text, type Infer } from "./schema.ts";
-import { CUSTOM_SKILLS_MAX, SKILL_FILES_MAX, SKILL_FILE_MAX, SKILL_MAX, SKILL_NAME_MAX, SKILL_PATH_MAX, SKILL_SENTENCE_MAX } from "./limits.ts";
+import { SKILL_FILES_MAX, SKILL_FILE_MAX, SKILL_MAX, SKILL_NAME_MAX, SKILL_PATH_MAX, SKILL_SENTENCE_MAX } from "./limits.ts";
 import { CUSTOM_SKILL_ID_RE, CUSTOM_SKILL_PREFIX, NOT_TEXT_RE, SKILL_ID_SHAPE_RE, SKILL_PATH_RE } from "./shapes.ts";
 import { pupRef } from "./pup-ref.ts";
 import { m } from "./i18n/skills.ts";
