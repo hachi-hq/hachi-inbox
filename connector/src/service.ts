@@ -30,6 +30,7 @@ import type { SecretStore } from "./secrets.ts";
 import { cloudTokenRefresher, type RefreshFn } from "./gmail/client.ts";
 import { createGmailService } from "./gmail/service.ts";
 import { GmailAccounts } from "./gmail/accounts.ts";
+import { DraftCopies } from "./gmail/draft-copies.ts";
 import { ThreadMetaCache } from "./gmail/meta-cache.ts";
 import { isStorableSecret } from "./secrets.ts";
 import { randomBytes } from "node:crypto";
@@ -237,6 +238,7 @@ export async function startService(o: ServiceOptions): Promise<Service> {
     metaCache,
     secrets: o.secrets,
     path: o.paths.gmailFile,
+    draftCopies: new DraftCopies({ path: o.paths.gmailDraftsFile }),
     refresh,
     gmailURL: google.gmailURL,
     oauthURL: google.oauthURL,

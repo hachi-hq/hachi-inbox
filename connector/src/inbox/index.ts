@@ -157,6 +157,7 @@ export function openInbox(o: InboxOptions): Inbox {
     guard("the reread of the kept chats", () => readForContent({ db, ingest }, o.log), 0);
     guard("the reread for Gmail labels", () => readForMailLabels({ db, ingest }, o.log), 0);
     guard("the reread for Gmail's Primary tab", () => readForGmailPrimary({ db, ingest }, o.log), 0);
+    guard("the reread of the email threads with a draft", () => readForDrafts({ db, ingest }, o.log), 0);
     // A re-read a restart cut short goes on.
     guard(
       "the list of Gmail rereads a restart cut short",
@@ -325,6 +326,23 @@ export function readForGmailPrimary(inbox: Pick<Inbox, "db" | "ingest">, log?: (
   if (!ids.length) return done(), 0;
   void Promise.all(ids.map((id) => ingest.refresh(id, { background: true }))).then(done);
   log?.(`inbox: reading ${ids.length} kept email threads again for Gmail's Primary tab`);
+  return ids.length;
+}
+
+/**
+ * Task #638 (36 rows with the pencil in one inbox, 10 of them with a draft): a kept Gmail thread is read again when Gmail says
+ * it changed, and that its draft went was not said before 98a19a504 (gmail/poller.ts wentFrom); since, a read that failed for
+ * good (ingest.ts retry) leaves the mark too. Nothing corrects it after: the thread may never change again, and a page's copy
+ * is what inbox.db says. So the kept threads said to have a draft, few, are read again in the background at every start (no
+ * mark of done, unlike the ones above). A draft that is there changes nothing; a thread gone with its draft goes. Not
+ * Outlook's: its rows are made from its own copy of the mailbox (outlook/sync.ts). Returns how many.
+ */
+export function readForDrafts(inbox: Pick<Inbox, "db" | "ingest">, log?: (msg: string) => void): number {
+  const { db, ingest } = inbox;
+  if (!db.isOpen) return 0;
+  const ids = db.chatIDsWhere((c) => c.accountID.startsWith("gmail:") && c.hasDraft === true);
+  for (const id of ids) void ingest.refresh(id, { background: true });
+  if (ids.length) log?.(`inbox: reading ${ids.length} kept email threads with a draft again`);
   return ids.length;
 }
 

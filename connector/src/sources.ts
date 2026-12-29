@@ -38,6 +38,7 @@ import { skipRead, skipScope } from "./skip-read.ts";
 import { activityMs } from "./gmail/map.ts";
 import { compactGmailCursor, listFilterFor, type DraftContent, type GmailSource } from "./gmail/source.ts";
 import type { OutgoingFile } from "./gmail/mime.ts";
+import type { CopySave } from "./gmail/mirror-copy.ts";
 import type { OutlookService, OutlookSource } from "./outlook/service.ts";
 import type { GmailService } from "./gmail/service.ts";
 
@@ -65,7 +66,7 @@ export type RouterOptions = {
    * Task #356 review: agents' drafts mirrored into Gmail's Drafts (gmail/mirror.ts): never resumed as the owner's (email_draft_get
    * by thread), and a send of one (send_message mailDraftId) runs after the mirror's own saves and stops the next ones.
    */
-  mirrors?: { isMirror(draftId: string): boolean; sending<T extends { ok: boolean }>(draftId: string, work: () => Promise<T>): Promise<T> };
+  mirrors?: { isMirror(draftId: string): boolean; sending<T extends { ok: boolean }>(draftId: string, work: (copy?: CopySave) => Promise<T>): Promise<T> };
 };
 
 async function guarded<T>(fn: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
@@ -509,12 +510,12 @@ export function createRouter(o: RouterOptions) {
         if (!files.ok) return files;
         const uploads = [...(p.attachmentId ? [p.attachmentId] : []), ...(p.attachmentIds ?? [])];
         const extra = { ...(p.to ? { to: p.to, cc: p.cc ?? [] } : p.cc ? { cc: p.cc } : {}), ...(p.bcc?.length ? { bcc: p.bcc } : {}), ...(files.data.length ? { files: files.data } : {}) };
-        // Task #356: a Gmail draft goes as that very draft (brought up to this send first). Gone from Gmail: never sent anew
-        // here without the owner's say (sendDraftAs: NOT_FOUND, or the email that already went). An agent's mirrored draft
-        // goes after the mirror's saves, and they stop (DraftMirror.sendAs).
+        // Task #356: a Gmail draft goes as that very draft, with all this send says. Gone from Gmail: never sent anew here
+        // without the owner's say (sendDraftAs: NOT_FOUND). An agent's mirrored draft goes after the mirror's saves, and
+        // they stop (DraftMirror.sendAs).
         const draftId = p.mailDraftId;
         const viaDraft = draftId
-          ? () => g.s.sendDraftAs({ threadId: g.threadId, draftId, ...(p.replyToMessageID ? { replyTo: p.replyToMessageID } : {}), all: p.replyAll !== false, ...(p.to ? { to: p.to, cc: p.cc ?? [] } : p.cc ? { cc: p.cc } : {}), ...(p.bcc ? { bcc: p.bcc } : {}), text: p.text ?? "", ...(p.dropFiles ? { drop: p.dropFiles } : {}), files: [...(file ? [file.data] : []), ...files.data] }, ctx)
+          ? (copy?: CopySave) => g.s.sendDraftAs({ threadId: g.threadId, draftId, ...(p.replyToMessageID ? { replyTo: p.replyToMessageID } : {}), all: p.replyAll !== false, ...(p.to ? { to: p.to, cc: p.cc ?? [] } : p.cc ? { cc: p.cc } : {}), ...(p.bcc ? { bcc: p.bcc } : {}), text: p.text ?? "", ...(p.dropFiles ? { drop: p.dropFiles } : {}), files: [...(file ? [file.data] : []), ...files.data] }, ctx, p.draftUnsettled === true, copy)
           : null;
         const r = draftId && viaDraft ? await (o.mirrors ? o.mirrors.sending(draftId, viaDraft) : viaDraft()) : await g.s.sendReply(g.threadId, p.text ?? "", p.replyToMessageID, ctx, file?.data, p.replyAll !== false, extra);
         if (!r.ok) return uploads.length ? fileRefused(r, "Gmail") : r;
@@ -606,9 +607,9 @@ export function createRouter(o: RouterOptions) {
         const files = emailFiles(p.attachmentIds);
         if (!files.ok) return files;
         const uploads = [...(p.attachmentId ? [p.attachmentId] : []), ...(p.attachmentIds ?? [])];
-        // Task #356: a Gmail draft goes as that very draft (brought up to this send first); gone from Gmail, NOT_FOUND
+        // Task #356: a Gmail draft goes as that very draft, with all this send says; gone from Gmail, NOT_FOUND
         // (sendDraftAs): never a new email without the owner's say, nor without the draft's own files.
-        const r = p.mailDraftId ? await s.sendDraftAs({ draftId: p.mailDraftId, to: p.to, cc: p.cc ?? [], bcc: p.bcc ?? [], subject: p.subject, text: p.text ?? "", ...(p.dropFiles ? { drop: p.dropFiles } : {}), files: [...(file ? [file.data] : []), ...files.data] }, ctx) : await s.compose(p, ctx, file?.data, files.data);
+        const r = p.mailDraftId ? await s.sendDraftAs({ draftId: p.mailDraftId, to: p.to, cc: p.cc ?? [], bcc: p.bcc ?? [], subject: p.subject, text: p.text ?? "", ...(p.dropFiles ? { drop: p.dropFiles } : {}), files: [...(file ? [file.data] : []), ...files.data] }, ctx, p.draftUnsettled === true) : await s.compose(p, ctx, file?.data, files.data);
         if (!r.ok) return uploads.length ? fileRefused(r, "Gmail") : r;
         if (uploads.length) o.uploads?.delete(uploads);
         return { ok: true, data: { accountID: p.accountID, chatID: gmailChatID(email, r.data.threadId), pendingMessageID: r.data.id } };
@@ -651,7 +652,7 @@ export function createRouter(o: RouterOptions) {
         ...(p.dropFiles ? { drop: p.dropFiles } : {}),
         files: files.data,
       };
-      const r = await where.s.saveDraft(c, ctx);
+      const r = await where.s.saveDraft(c, ctx, p.draftUnsettled === true);
       if (!r.ok) return files.data.length ? fileRefused(r, "Gmail") : r;
       if (p.attachmentIds) o.uploads?.delete(p.attachmentIds);
       const { messageId: _m, ...view } = r.data;

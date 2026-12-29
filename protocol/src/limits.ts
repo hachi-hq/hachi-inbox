@@ -13,6 +13,11 @@ export const MAX_CHUNKS = Math.ceil(MAX_MEDIA_BYTES / MAX_CHUNK_BYTES);
 
 /** Cloud waits this long for a `res` before answering TIMEOUT. */
 export const REQUEST_TIMEOUT_MS = 15_000;
+/**
+ * Task #612: a save or a send of a Gmail draft waits this long for the ones before it on that draft (the cloud's room, off
+ * the request's own time); then it is refused and never goes. Not the time Gmail needs: nothing says how long that is.
+ */
+export const MAIL_DRAFT_TURN_WAIT_MS = 20_000;
 /** get_media: time until the `res` (media head). Beeper may download the file first. */
 export const MEDIA_TIMEOUT_MS = 60_000;
 /** get_media: no chunk for this long fails the stream with TIMEOUT. */

@@ -9,7 +9,8 @@
 //     on the computer is used up by that save, and from then on the file is the draft's (mailDraftFile, by a ref that stays
 //     the same across saves: its name, type and size). A save keeps the draft's files but those named in dropFiles.
 //   - Sending a draft sends that very draft (send_message / compose_email mailDraftId: the draft is brought up to what is
-//     sent first, then users.drafts.send), so Gmail's Drafts never keeps a copy of what went.
+//     sent first, then users.drafts.send), so Gmail's Drafts never keeps a copy of what went. One that is gone is not sent
+//     as a new email. Its saves and its send go one at a time (task #612, frames.ts "gmail-draft-send.v1").
 //   - An agent's draft reply in a Gmail thread is mirrored into Gmail's Drafts there by the computer that keeps its text
 //     (draft_store_set_text); its Gmail draft goes when the request ends (draft_store_delete), Send in Hachi sends it
 //     (mailDraftId), and one the owner sent from Gmail itself ends the request as sent (draft_store_get mail: "sent").
@@ -94,6 +95,20 @@ export type MailDraftView = Infer<typeof mailDraftView>;
  * the thread any more. Computers of before say it word for word, so it is never reworded.
  */
 export const DRAFT_GONE_MESSAGE = "This draft is no longer in Gmail (it was sent or deleted there), so nothing was sent. Look in Sent before sending it again.";
+
+/**
+ * Why a Send of a Gmail draft stopped with nothing sent (CONFLICT), as the computer says it (connector/src/gmail/mirror-copy.ts,
+ *:#610). The page knows each by its very sentence and says it in its own language (web/src/lib/status.ts
+ * draftStopWords), and computers of before say them word for word, so none is ever reworded.
+ */
+export const COPY_FILE_UNKNOWN_MESSAGE = "The draft in Gmail has an extra file, so nothing was sent. Remove it in Gmail, or send the email from there.";
+export const COPY_CHANGING_MESSAGE = "The draft just changed in Gmail, so nothing was sent. Try again.";
+export const COPY_NOT_NOTED_MESSAGE = "Something went wrong on this computer, so nothing was sent. Try again.";
+export const COPY_EDITED_MESSAGE = "This draft was edited in Gmail, so nothing was sent. Send it from Gmail to keep the edit.";
+/** The same, where a save Gmail never answered may have changed the draft (:#612): the computer says it, and the cloud. */
+export const DRAFT_UNSURE_MESSAGE = "Hachi couldn’t confirm your last save. Nothing was sent. Check the draft before trying again.";
+/** ...and of a save, which waits for that one. */
+export const DRAFT_UNSAVED_MESSAGE = "Hachi couldn’t confirm your last save, so this change isn’t saved in Gmail yet.";
 
 /**
  * Where an agent's mirrored draft stands in Gmail (draft_store_get with mail): still in Drafts (kept), gone with an email

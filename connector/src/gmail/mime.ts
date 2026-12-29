@@ -215,8 +215,11 @@ const HREF = /\shref\s*=\s*"([^"]*)"/i;
 /** One tag's text is looked at, at most this much of it. */
 const MAX_TAG_LENGTH = 8192;
 
-/** Links as "words (address)": http(s) and mailto only. */
-function linksAsText(s: string): string {
+/** A link as text: its words, and its address when that is another. */
+export const linkText = (label: string, url: string): string => (!label || decodeEntities(label) === url ? url : `${label} (${url})`);
+
+/** Links as `say` writes them (http(s) and mailto only; any other as its words). */
+function linksAsText(s: string, say = linkText): string {
   const lower = s.toLowerCase();
   let out = "";
   let at = 0;
@@ -230,7 +233,7 @@ function linksAsText(s: string): string {
     if (href === undefined) continue;
     const label = s.slice(tagEnd + 1, close).replace(/<[^<>]*>/g, "").trim();
     const url = decodeEntities(href).trim();
-    out += s.slice(at, i) + (!/^(https?:|mailto:)/i.test(url) ? label : !label || decodeEntities(label) === url ? url : `${label} (${url})`);
+    out += s.slice(at, i) + (!/^(https?:|mailto:)/i.test(url) ? label : say(label, url));
     at = close + 4;
   }
   return out + s.slice(at);
@@ -241,13 +244,13 @@ function linksAsText(s: string): string {
  * their contents, keeps link targets, turns blocks into line breaks. The result is plain text. This runs on the
  * connector's main loop for every email read, so it is linear in its input, whatever that input is.
  */
-export function emailHtmlToText(html: string): string {
+export function emailHtmlToText(html: string, link = linkText): string {
   const joined = withoutRawBlocks(html.slice(0, 2_000_000))
     .replace(/\r\n?/g, "\n")
     .split("\n")
     .map(trimBlanks)
     .join(" ");
-  const s = linksAsText(joined)
+  const s = linksAsText(joined, link)
     .replace(/<br\s*\/?>/gi, "\n")
     .replace(/<li(?:\s[^<>]*)?>/gi, "\n• ")
     .replace(/<\/?(?:p|div|tr|table|ul|ol|blockquote|h[1-6]|section|article|header|footer)(?:\s[^<>]*)?>/gi, "\n")
@@ -501,31 +504,15 @@ export type OutgoingEmail = {
 /** A file to attach: a cleaned name (protocol fileName) and a validated MIME type (MIME_RE: no quotes, spaces or ;). */
 export type OutgoingFile = { fileName: string; mimeType: string; bytes: Uint8Array };
 
-/** `value` as a quoted MIME parameter: ASCII only, quotes and backslashes escaped. */
-function quotedParam(value: string): string {
-  return `"${value.replace(/[^\x20-\x7e]/g, "_").replace(/["\\]/g, "\\$&")}"`;
-}
-
-/** RFC 2231 / 5987 ext-value: UTF-8, every byte outside attr-char percent-encoded. */
-export function rfc2231(value: string): string {
-  let out = "";
-  for (const b of new TextEncoder().encode(value)) {
-    const c = String.fromCharCode(b);
-    out += /[A-Za-z0-9!#$&+.^_`|~-]/.test(c) ? c : `%${b.toString(16).toUpperCase().padStart(2, "0")}`;
-  }
-  return `UTF-8''${out}`;
-}
-
 /**
- * Content-Type and Content-Disposition for an attached file. ASCII names go as a quoted filename;
- * others as an ASCII fallback plus filename* (RFC 2231), which Gmail and every current client read.
+ * Content-Type and Content-Disposition for an attached file. An ASCII name goes as it is, quotes and backslashes escaped;
+ * any other as encoded words inside the quotes, the way Gmail writes its own. Not as filename* (RFC 2231) beside an ASCII
+ * fallback: Gmail shows the fallback, and keeps only that once a person changes the draft there (:#630).
  */
 export function attachmentHeaders(f: Pick<OutgoingFile, "fileName" | "mimeType">): string[] {
   const name = sanitizeLine(f.fileName, 255) || "file";
-  const ascii = /^[\x20-\x7e]*$/.test(name);
-  const fallback = quotedParam(name);
-  const ext = ascii ? "" : `; filename*=${rfc2231(name)}`;
-  return [`Content-Type: ${f.mimeType}; name=${fallback}`, `Content-Disposition: attachment; filename=${fallback}${ext}`, "Content-Transfer-Encoding: base64"];
+  const quoted = `"${/^[\x20-\x7e]*$/.test(name) ? name.replace(/["\\]/g, "\\$&") : encodeHeaderValue(name)}"`;
+  return [`Content-Type: ${f.mimeType}; name=${quoted}`, `Content-Disposition: attachment; filename=${quoted}`, "Content-Transfer-Encoding: base64"];
 }
 
 function randomBoundary(): string {
@@ -533,6 +520,9 @@ function randomBoundary(): string {
   // "=_" never occurs in base64 lines, so the boundary cannot appear in a part.
   return `=_jinbox_${bytesToB64url(b)}`;
 }
+
+/** Task #610: whether a message with this Content-Type is as buildMessage wrote it. Gmail writes a draft someone changes there with a boundary of its own. */
+export const madeHere = (contentType: string): boolean => /\bboundary="?=_jinbox_/i.test(contentType);
 
 /**
  * The boundary of the text and HTML parts inside a multipart/mixed one: another, and neither starts the other (a
@@ -559,42 +549,57 @@ export function emailHtmlDocument(markdown: string, signature = ""): string {
  * come back to the composer, and the send signs once.
  */
 export function withoutSignatureBlock(html: string): string | null {
-  const OPEN = /<div\b[^<>]{0,2000}\bgmail_signature\b[^<>]{0,2000}>/gi;
+  const OPEN = /<div\b[^<>]{0,2000}\bgmail_signature\b[^<>]{0,2000}>/i;
   let out = html;
   let found = false;
   for (let n = 0; n < 5; n++) {
-    OPEN.lastIndex = 0;
     const m = OPEN.exec(out);
     if (!m) break;
-    const lower = out.toLowerCase();
-    let depth = 1;
-    let i = m.index + m[0].length;
-    // The next <div or </div that is a div's own tag (not <divider>), from `from`; -1: none.
-    const next = (tag: string, from: number): number => {
-      for (let at = lower.indexOf(tag, from); at >= 0; at = lower.indexOf(tag, at + tag.length)) if (/[\s>/]/.test(lower[at + tag.length] ?? "")) return at;
-      return -1;
-    };
-    while (depth > 0) {
-      const close = next("</div", i);
-      if (close < 0) {
-        i = out.length;
-        break;
-      }
-      const open = next("<div", i);
-      if (open >= 0 && open < close) {
-        depth++;
-        i = open + 4;
-      } else {
-        depth--;
-        const gt = lower.indexOf(">", close);
-        i = gt < 0 ? out.length : gt + 1;
-      }
-    }
+    const { after } = elementEnd(out, "div", m.index + m[0].length);
     const head = out.slice(0, m.index).replace(/<span\b[^<>]{0,500}\bgmail_signature_prefix\b[^<>]{0,500}>[^<]{0,20}<\/span>\s*(?:<br\s*\/?>)?\s*$/i, "");
-    out = head + out.slice(i);
+    out = head + out.slice(after);
     found = true;
   }
   return found ? out : null;
+}
+
+/** Where the element whose start tag ends at `from` ends: its end tag (not one of the same elements inside it), and what is after that. With none: the end of the HTML. */
+function elementEnd(html: string, tag: string, from: number): { end: number; after: number } {
+  const lower = html.toLowerCase();
+  // The next <div or </div that is a div's own tag (not <divider>), from `at`; -1: none.
+  const next = (start: string, at: number): number => {
+    for (let i = lower.indexOf(start, at); i >= 0; i = lower.indexOf(start, i + start.length)) if (/[\s>/]/.test(lower[i + start.length] ?? "")) return i;
+    return -1;
+  };
+  let i = from;
+  for (let depth = 1; ; ) {
+    const close = next(`</${tag}`, i);
+    if (close < 0) return { end: html.length, after: html.length };
+    const open = next(`<${tag}`, i);
+    if (open >= 0 && open < close) {
+      depth++;
+      i = open + 1 + tag.length;
+      continue;
+    }
+    const gt = lower.indexOf(">", close);
+    i = gt < 0 ? html.length : gt + 1;
+    if (!--depth) return { end: close, after: i };
+  }
+}
+
+/**
+ * Task #610: email HTML without the thread's history as Gmail's compose box puts it under a reply (<div class="gmail_quote">:
+ * "On ... wrote:", then the email in a <blockquote>). What comes after that email in the block stays: someone wrote it there.
+ */
+export function withoutQuoteBlock(html: string): string {
+  const m = /<div\b[^<>]{0,2000}\bgmail_quote(?:_container)?\b[^<>]{0,2000}>/i.exec(html);
+  if (!m) return html;
+  const from = m.index + m[0].length;
+  const { end, after } = elementEnd(html, "div", from);
+  const email = /<blockquote(?:\s[^<>]{0,2000})?>/i.exec(html.slice(from, end));
+  if (!email) return html;
+  const rest = elementEnd(html.slice(0, end), "blockquote", from + email.index + email[0].length).after;
+  return `${html.slice(0, m.index)}\n${html.slice(rest, end)}\n${html.slice(after)}`;
 }
 
 /**

@@ -36,6 +36,8 @@ export type Paths = {
   gmailFile: string;
   /** Draft requests' instructions and drafts (drafts.ts): kept here, never in the cloud. */
   draftsFile: string;
+  /** Task #612: the versions of the Gmail drafts saved from here and their unanswered saves, as hashes (gmail/draft-copies.ts). */
+  gmailDraftsFile: string;
   /** Files being sent (uploads.ts): kept here until sent, never in the cloud. */
   uploadsDir: string;
   /** Where To do's state was kept until HAC-63 (2026-11-19): the service removes what is left of it at start. */
@@ -92,6 +94,7 @@ function hostedPaths(env: Record<string, string | undefined>): Paths {
     signinHelperApp: join(dir, "J-Inbox Sign-in.app"),
     gmailFile: join(dataDir, "gmail.json"),
     draftsFile: join(dataDir, `drafts${own}.json`),
+    gmailDraftsFile: join(dataDir, "gmail-drafts.json"),
     uploadsDir: join(dataDir, "uploads"),
     todoFile: join(dataDir, `todo${own}.json`),
     gmailCacheFile: join(dataDir, "gmail-cache.json"),
@@ -162,6 +165,7 @@ export function resolvePaths(env: Record<string, string | undefined>): Paths {
     signinHelperApp: override !== undefined ? join(override, "J-Inbox Sign-in.app") : join(home!, "Applications", "J-Inbox Sign-in.app"),
     gmailFile: join(dataDir, "gmail.json"),
     draftsFile: join(dataDir, "drafts.json"),
+    gmailDraftsFile: join(dataDir, "gmail-drafts.json"),
     uploadsDir: join(dataDir, "uploads"),
     todoFile: join(dataDir, "todo.json"),
     gmailCacheFile: join(dataDir, "gmail-cache.json"),

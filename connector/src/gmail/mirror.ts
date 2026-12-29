@@ -5,7 +5,9 @@
 //   - An agent's draft for a Gmail thread kept here (draft_store_set_text) is saved as a Gmail draft in that thread, a
 //     reply as the owner's Send would make it (reply-all to the thread's newest email), its file on it; a newer text of the
 //     same request brings the same Gmail draft up to date. In the background, one request at a time: the agent's call
-//     never waits for Gmail, and a Gmail that fails leaves the draft in Hachi as before.
+//     never waits for Gmail, and a Gmail that fails leaves the draft in Hachi as before. Its earlier file comes off (task
+//     #610, mirror-copy.ts: by what this computer put there); a file a person added stays, and a draft a person changed in
+//     Gmail is left as it is.
 //   - The request forgotten here (draft_store_delete: sent, discarded, replaced, cancelled; or the store's own 7 days) takes
 //     its Gmail draft with it. One sent from Hachi with mailDraftId is gone already, and that is fine.
 //   - Where a mirror stands (draft_store_get with `mail`): still in Drafts, or gone. Gone with an email the owner sent in
@@ -18,6 +20,7 @@ import type { UploadStore } from "../uploads.ts";
 import type { GmailService } from "./service.ts";
 import { MIRROR_CHECK_MS } from "./source.ts";
 import type { OutgoingFile } from "./mime.ts";
+import { CopySave, filePrint, markdownPrint, type CopyPuts } from "./mirror-copy.ts";
 
 /** How long one mirror's save or check may take. */
 const MIRROR_TIMEOUT_MS = 30_000;
@@ -63,15 +66,53 @@ export class DraftMirror {
     return this.run(requestId, work).catch(() => {});
   }
 
+  private filesOf(m: MirrorInfo): OutgoingFile[] {
+    if (!m.attachmentId) return [];
+    try {
+      const f = this.o.uploads.read(m.attachmentId);
+      return [{ fileName: f.fileName, mimeType: f.mimeType, bytes: f.bytes }];
+    } catch {
+      // Its file is not here any more: the mirror goes without it (Send in Hachi says so).
+      return [];
+    }
+  }
+
+  /**
+   * Task #610: what is on a request's Gmail draft from here. One put there by a version that kept no list: what the request
+   * has now, so ask before its text changes (remember).
+   */
+  private putsOf(m: MirrorInfo): CopyPuts {
+    return m.mailPuts ?? { puts: m.text === undefined ? [] : [{ words: markdownPrint(m.text), files: this.filesOf(m).map(filePrint) }], old: true };
+  }
+
+  /** Before a request's instruction or text changes here (draft_store_put, draft_store_set_text). */
+  remember(requestId: string): void {
+    const m = this.o.drafts.mirrorOf(requestId);
+    if (!m?.mailDraftId || m.mailPuts) return;
+    try {
+      this.o.drafts.setMailPuts(requestId, m.mailDraftId, this.putsOf(m));
+    } catch {}
+  }
+
+  /** A save of a request's Gmail draft, or its owner's Send of it. */
+  private copy(m: MirrorInfo, send: boolean): CopySave {
+    const { requestId, mailDraftId: draftId } = m;
+    return new CopySave({ known: draftId ? this.putsOf(m) : null, send, ...(draftId ? { keep: (puts) => this.o.drafts.setMailPuts(requestId, draftId, puts) } : {}) });
+  }
+
   /**
    * Task #356 review: the owner's send of a Gmail draft (send_message mailDraftId). An agent's mirror goes after the mirror's
    * saves on their way, and none after it (update); refused, the agent's next text updates it again. Any other draft: at once.
+   * `work` gets what to tell of a mirror's (task #610).
    */
-  sendAs<T extends { ok: boolean }>(draftId: string, work: () => Promise<T>): Promise<T> {
+  sendAs<T extends { ok: boolean }>(draftId: string, work: (copy?: CopySave) => Promise<T>): Promise<T> {
     const requestId = this.o.drafts.requestOfMirror(draftId);
     if (!requestId) return work();
     this.sending.add(requestId);
-    return this.run(requestId, work).then(
+    return this.run(requestId, () => {
+      const m = this.o.drafts.mirrorOf(requestId);
+      return m?.mailDraftId === draftId ? work(this.copy(m, true)) : work();
+    }).then(
       (r) => {
         if (!r.ok) this.sending.delete(requestId);
         return r;
@@ -90,18 +131,10 @@ export class DraftMirror {
       if (!m?.text || this.sending.has(requestId)) return;
       const where = this.source(m.chatID);
       if (!where) return;
-      const files: OutgoingFile[] = [];
-      if (m.attachmentId) {
-        try {
-          const f = this.o.uploads.read(m.attachmentId);
-          files.push({ fileName: f.fileName, mimeType: f.mimeType, bytes: f.bytes });
-        } catch {
-          // Its file is not here any more: the mirror goes without it (Send in Hachi says so).
-        }
-      }
       const ctx = { signal: AbortSignal.timeout(MIRROR_TIMEOUT_MS) };
-      const content = { threadId: where.threadId, text: m.text, files };
-      let r = await where.s.saveDraft({ ...content, ...(m.mailDraftId ? { draftId: m.mailDraftId } : {}) }, ctx);
+      const content = { threadId: where.threadId, text: m.text, files: this.filesOf(m) };
+      let copy = this.copy(m, false);
+      let r = await where.s.saveDraft({ ...content, ...(m.mailDraftId ? { draftId: m.mailDraftId } : {}) }, ctx, false, copy);
       if (!r.ok && r.error.code === "NOT_FOUND" && m.mailDraftId) {
         // Task #356 review: sent from Gmail meanwhile (an email of the owner's in the thread since): that is where it stands,
         // and no new mirror hides it from the cloud. Deleted in Gmail: a new one (the agent's newer text is a new draft to look at).
@@ -113,12 +146,13 @@ export class DraftMirror {
           }
           return;
         }
-        r = await where.s.saveDraft(content, ctx);
+        copy = this.copy({ requestId, chatID: m.chatID }, false);
+        r = await where.s.saveDraft(content, ctx, false, copy);
       }
       if (!r.ok) return this.o.log?.(`gmail: an agent's draft was not mirrored into Gmail (${r.error.code})`);
       this.checked.delete(requestId);
       // Handled while it was being saved: it goes at once.
-      if (!this.o.drafts.setMirror(requestId, { mailDraftId: r.data.draftId, mailMirroredAt: this.now() })) await where.s.deleteDraft(r.data.draftId, ctx);
+      if (!this.o.drafts.setMirror(requestId, { mailDraftId: r.data.draftId, mailMirroredAt: this.now(), mailPuts: copy.list })) await where.s.deleteDraft(r.data.draftId, ctx);
     });
   }
 

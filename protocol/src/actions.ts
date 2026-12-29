@@ -387,8 +387,9 @@ const textOrFile = (p: { text?: string; attachmentId?: string; attachmentIds?: s
 const attachmentIdList = array(uploadID, { min: 1, max: MAX_EMAIL_FILES });
 const ATTACHMENT_IDS_DOC = `Task #356 (gmail-compose.v1), owner only: several files to send with it, up to ${MAX_EMAIL_FILES} (each the uploadId of a finished upload; all files together at most ${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB); not with attachmentId`;
 const BCC_DOC = `Task #356 (gmail-compose.v1), owner only: Bcc addresses, up to ${MAX_EMAIL_RECIPIENTS}`;
-const MAIL_DRAFT_SEND_DOC = "Send the saved draft from email_draft_save, keeping its files except dropFiles. Outlook requires the reviewed draft version. A missing Gmail draft is sent as new mail.";
+const MAIL_DRAFT_SEND_DOC = "Send the saved draft from email_draft_save, keeping its files except dropFiles. Outlook requires the reviewed draft version. A Gmail draft that is not there any more: NOT_FOUND, nothing sent.";
 const DROP_FILES_DOC = "Task #356 (gmail-drafts.v1), owner only, with mailDraftId: files of the draft (their refs) that do not go";
+const DRAFT_UNSETTLED_DOC = "Set by the cloud only (gmail-draft-send.v1): an earlier save or send of this draft was never answered, so Gmail may still apply it, or did. Save or send only over a copy whose files this computer can account for, else CONFLICT with nothing saved or sent";
 const ATTACHMENT_DOC = `One file to send with it: the uploadId of a finished upload (at most ${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB). Owner only, from the HACHI web page; agents attach files to a draft instead (draft_reply attachmentId)`;
 /** compose_email: an agent may attach its own upload; the owner sees the file on the approval before it goes (task #47). */
 /**
@@ -702,6 +703,7 @@ export const ACTIONS = {
       mailDraftId: optional(mailDraftID),
       dropFiles: optional(array(mailFileRef, { min: 1, max: MAX_EMAIL_FILES * 2 })),
       retryMessageID: optional(messageID),
+      draftUnsettled: optional(boolean()),
     }),
     paramDocs: {
       chatID: "Chat ID",
@@ -717,8 +719,10 @@ export const ACTIONS = {
       mailDraftId: MAIL_DRAFT_SEND_DOC,
       dropFiles: DROP_FILES_DOC,
       retryMessageID: "Owner only: send again this message of the owner's, whose sendStatus is a FAIL one, as it was. Alone with chatID. Chat apps only, and only a computer that says send-outcome.v1",
+      draftUnsettled: DRAFT_UNSETTLED_DOC,
     },
     ownerParams: ["to", "cc", "bcc", "attachmentIds", "mailDraftId", "dropFiles", "retryMessageID"],
+    cloudParams: ["draftUnsettled"],
     defaults: {},
     result: object({ chatID, pendingMessageID: messageID }),
     write: true,
@@ -887,6 +891,7 @@ export const ACTIONS = {
       text: optional(mailDraftText),
       attachmentIds: optional(attachmentIdList),
       dropFiles: optional(array(mailFileRef, { min: 1, max: MAX_EMAIL_FILES * 2 })),
+      draftUnsettled: optional(boolean()),
     }),
     paramDocs: {
       accountID: "The sending accountID for a new email, without chatID",
@@ -903,7 +908,9 @@ export const ACTIONS = {
       text: `The words so far (may be empty). ${EMAIL_MARKDOWN_DOC}`,
       attachmentIds: `New files for the draft, up to ${MAX_EMAIL_FILES} (finished uploads of the owner's)` + ARRAY_DOC,
       dropFiles: "Files of the draft (their refs) to take off" + ARRAY_DOC,
+      draftUnsettled: DRAFT_UNSETTLED_DOC,
     },
+    cloudParams: ["draftUnsettled"],
     defaults: {},
     result: mailDraftView,
     write: true,
@@ -1009,6 +1016,7 @@ export const ACTIONS = {
       attachmentIds: optional(attachmentIdList),
       mailDraftId: optional(mailDraftID),
       dropFiles: optional(array(mailFileRef, { min: 1, max: MAX_EMAIL_FILES * 2 })),
+      draftUnsettled: optional(boolean()),
     }),
     paramDocs: {
       accountID: "The Gmail or Outlook accountID from status.accounts",
@@ -1022,8 +1030,10 @@ export const ACTIONS = {
       attachmentIds: ATTACHMENT_IDS_DOC,
       mailDraftId: MAIL_DRAFT_SEND_DOC,
       dropFiles: DROP_FILES_DOC,
+      draftUnsettled: DRAFT_UNSETTLED_DOC,
     },
     ownerParams: ["bcc", "attachmentIds", "mailDraftId", "dropFiles"],
+    cloudParams: ["draftUnsettled"],
     defaults: {},
     result: object({ accountID, chatID, pendingMessageID: messageID }),
     write: true,

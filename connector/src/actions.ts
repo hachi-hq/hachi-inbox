@@ -89,6 +89,13 @@ async function guard<T>(fn: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
 }
 
 /**
+ * A save or a send of a Gmail draft that was not begun (CONFLICT; gmail/mirror-copy.ts, task #610; gmail/source.ts, task #612)
+ * keeps its own words, with a file too (fileRefused). Only marked here, never on the wire.
+ */
+const UNSENT = new WeakSet<object>();
+export const unsent = <T extends object>(r: T): T => (UNSENT.add(r), r);
+
+/**
  * Per-request context: one cancel/deadline signal shared by every Beeper call of the request, and
  * ("sync.v1") the page's opId for it (reqFrame.opId): the changes the request causes in inbox.db carry it.
  * `stored`: read_chat answers with the messages the chat service holds, and never waits for a network's older history.
@@ -157,7 +164,8 @@ export type UploadSource = { read(id: string): UploadInfo & { bytes: Uint8Array 
  * Beeper refused a send with a file (or the file itself): say so with Beeper's own reason. A 400 or
  * 422 means the chat's network does not take it (NOT_SUPPORTED); nothing was sent either way.
  */
-export function fileRefused(r: { error: ErrorBody; detail?: string }, where = "The chat service"): Outcome<never> {
+export function fileRefused(r: { ok: false; error: ErrorBody; detail?: string }, where = "The chat service"): Outcome<never> {
+  if (UNSENT.has(r)) return r;
   const why = r.detail ? `: ${r.detail}` : "";
   if (r.error.code === "BAD_PARAMS" || r.error.code === "CONFLICT") return err("NOT_SUPPORTED", `${where} refused the file${why}. This chat's network may not take files like this one.`);
   if (r.error.code === "TOO_LARGE") return err("TOO_LARGE", `${where} refused the file as too large${why}.`);

@@ -191,6 +191,7 @@ export function createDispatcher(o: {
       : fail("NOT_SUPPORTED", "Outlook storage is unavailable."),
     draft_store_put: async (p: { requestId: string; chatID: string; instruction: string; deadline: string }) => {
       if (!available(p.chatID)) return fail("NOT_FOUND", "This mailbox has been removed.");
+      mirror.remember(p.requestId);
       drafts.put(p);
       return checked("draft_store_put", { requestId: p.requestId, stored: true });
     },
@@ -209,6 +210,7 @@ export function createDispatcher(o: {
       if (!draft || !available(draft.chatID) || !p.requestId.startsWith("drq_")) return fail("NOT_FOUND", gone);
       // Only the agent's own finished upload, and not one on another draft.
       if (p.attachmentId && !uploads.claim(p.attachmentId, p.owner!, p.requestId, drafts.createdAt(p.requestId) ?? Date.now())) return fail("NOT_FOUND", "That upload is not on this computer, not finished, or not yours. Upload the file again.");
+      mirror.remember(p.requestId);
       const before = drafts.attachmentOf(p.requestId);
       if (!drafts.setText(p.requestId, p.text, p.attachmentId)) return fail("NOT_FOUND", gone);
       if (before && before !== p.attachmentId) uploads.delete([before]);

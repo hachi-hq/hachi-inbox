@@ -86,6 +86,11 @@ const JSON_LIMITS = { maxDepth: 32, maxKeys: 50_000 };
  * "gmail-drafts.v1" (task #356, mail-compose.ts): it answers email_draft_save, email_draft_get and email_draft_delete (real
  * Gmail drafts), send_message and compose_email take mailDraftId and dropFiles (send that draft), it mirrors agents' email
  * drafts into Gmail's Drafts (draft_store_set_text; draft_store_delete deletes the mirror), and draft_store_get takes `mail`.
+ * "gmail-draft-send.v1" (task #612): a send of a Gmail draft (mailDraftId) goes to Gmail as the whole email in one request
+ * (users.drafts.send with the message), so no save on its way can change what goes; send_message, compose_email and
+ * email_draft_save take draftUnsettled (a cloudParam: a save or send of that draft was never answered), with which it saves
+ * or sends only over a copy whose files it can account for (else CONFLICT, nothing saved or sent); and a draft no longer in
+ * Gmail is never answered with another email of its thread. To a computer without it the cloud sends no draft that has an unanswered save (gmail-draft-turns.ts there).
  * "gmail-compose.v1" (task #356): send_message, compose_email and forward_email take bcc and attachmentIds (several files),
  * send_message takes to and cc (a Gmail reply's own recipients), and it answers mail_recipients (recipient suggestions).
  * "mail-signature.v1" (task #507): it puts the owner's Gmail signature under every email it sends from that account, and
@@ -122,7 +127,7 @@ const JSON_LIMITS = { maxDepth: 32, maxKeys: 50_000 };
  * Gone (2026-12-23, task #584), what every computer does by then: "media.v1", "drafts.v1", "delegations.v1", "viewers.v1",
  * "media-lanes.v1", "upload-hold.v1", "draft-recipient-preview.v1", "typing.v1". Older ones still say them; nothing reads them.
  */
-export const CAPABILITIES = { gmail: "gmail.v1", outlook: "outlook.v1", outlookInventory: "outlook-inventory.v1", outlookDraftKey: "outlook-draft-key.v1", attachments: "attachments.v1", listSource: "list-source.v1", uploadRead: "upload-read.v1", emailHtml: "email-html.v1", chatLogin: "chat-login.v1", chatLoginWebsite: "chat-login-website.v1", chatLoginRequest: "chat-login-request.v1", sync: "sync.v1", mediaResolve: "media-resolve.v1", reelStream: "reel-stream.v1", pin: "pin.v1", uploadRelease: "upload-release.v1", emailForward: "email-forward.v1", gmailFolders: "gmail-folders.v1", gmailUnsubscribe: "gmail-unsubscribe.v1", gmailDrafts: "gmail-drafts.v1", gmailCompose: "gmail-compose.v1", mailSignature: "mail-signature.v1", readUpTo: "read-up-to.v3", chatLoginMacWindow: "chat-login-mac-window.v1", outlookUnreadList: "outlook-unread-list.v1", sendOutcome: "send-outcome.v1" } as const;
+export const CAPABILITIES = { gmail: "gmail.v1", outlook: "outlook.v1", outlookInventory: "outlook-inventory.v1", outlookDraftKey: "outlook-draft-key.v1", attachments: "attachments.v1", listSource: "list-source.v1", uploadRead: "upload-read.v1", emailHtml: "email-html.v1", chatLogin: "chat-login.v1", chatLoginWebsite: "chat-login-website.v1", chatLoginRequest: "chat-login-request.v1", sync: "sync.v1", mediaResolve: "media-resolve.v1", reelStream: "reel-stream.v1", pin: "pin.v1", uploadRelease: "upload-release.v1", emailForward: "email-forward.v1", gmailFolders: "gmail-folders.v1", gmailUnsubscribe: "gmail-unsubscribe.v1", gmailDrafts: "gmail-drafts.v1", gmailCompose: "gmail-compose.v1", mailSignature: "mail-signature.v1", readUpTo: "read-up-to.v3", chatLoginMacWindow: "chat-login-mac-window.v1", outlookUnreadList: "outlook-unread-list.v1", sendOutcome: "send-outcome.v1", gmailDraftSend: "gmail-draft-send.v1" } as const;
 
 /**
  * Task #508 (HAC-231): what a computer from before "read-up-to.v2" says: it takes skipReadUpTo, not pageLimit. The cloud

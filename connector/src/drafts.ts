@@ -9,16 +9,19 @@
 import { readFileSync } from "node:fs";
 import { DRAFT_KEEP_MS, parse, storedDraft, uploadID, type StoredDraft } from "@j-inbox/protocol";
 import { writeAtomic } from "./config.ts";
+import { parseCopyPuts, type CopyPuts } from "./gmail/mirror-copy.ts";
 
 /**
  * attachmentId: the upload (uploads.ts) the agent attached to its draft; its name and size live in the upload store.
  * Task #356: a Gmail thread's draft's mirror in Gmail's Drafts (gmail/mirror.ts): its id (mailDraftId) and when it was made
  * or last brought up to date (mailMirroredAt), or where it went (mailDraft: sent, gone).
+ * mailPuts (task #610): what was put on that Gmail draft from here, as hashes (gmail/mirror-copy.ts). In the file it is under
+ * `mirrors`, beside the entries: a version before it reads the entries as they were, and drops it.
  */
-type Entry = Omit<StoredDraft, "attachment"> & { createdAt: number; deadline: number; updatedAt: number; attachmentId?: string; mailMirroredAt?: number };
+type Entry = Omit<StoredDraft, "attachment"> & { createdAt: number; deadline: number; updatedAt: number; attachmentId?: string; mailMirroredAt?: number; mailPuts?: CopyPuts };
 
 /** Task #356: a draft's mirror in Gmail's Drafts, as the store keeps it. */
-export type MirrorInfo = { requestId: string; chatID: string; text?: string; attachmentId?: string; mailDraftId?: string; mailMirroredAt?: number; mailDraft?: "kept" | "sent" | "gone" };
+export type MirrorInfo = { requestId: string; chatID: string; text?: string; attachmentId?: string; mailDraftId?: string; mailMirroredAt?: number; mailPuts?: CopyPuts; mailDraft?: "kept" | "sent" | "gone" };
 
 /** The cloud keeps at most MAX_ACTIVE_DRAFTS (50) drafts and MAX_ACTIVE_DELEGATIONS (50) delegations open; room for those and some that were not purged yet. */
 const MAX_ENTRIES = 200;
@@ -55,13 +58,15 @@ export class DraftStore {
     try {
       const j = JSON.parse(raw);
       if (!j || j.v !== 1 || !Array.isArray(j.entries)) return;
+      const mirrors = (j.mirrors ?? {}) as Record<string, unknown>;
       for (const e of j.entries.slice(-this.max)) {
         if (!e || typeof e !== "object") continue;
         const { createdAt, deadline, updatedAt, attachmentId, mailMirroredAt, ...rest } = e as Record<string, unknown>;
         const d = parse(storedDraft, rest);
         if (!d.ok || d.value.attachment || ![createdAt, deadline, updatedAt].every((t) => Number.isSafeInteger(t) && (t as number) >= 0)) continue;
         if (attachmentId !== undefined && !parse(uploadID, attachmentId).ok) continue;
-        this.entries.set(d.value.requestId, { ...d.value, createdAt: createdAt as number, deadline: deadline as number, updatedAt: updatedAt as number, ...(attachmentId ? { attachmentId: attachmentId as string } : {}), ...(Number.isSafeInteger(mailMirroredAt) ? { mailMirroredAt: mailMirroredAt as number } : {}) });
+        const mailPuts = parseCopyPuts(mirrors[d.value.requestId]);
+        this.entries.set(d.value.requestId, { ...d.value, ...(mailPuts ? { mailPuts } : {}), createdAt: createdAt as number, deadline: deadline as number, updatedAt: updatedAt as number, ...(attachmentId ? { attachmentId: attachmentId as string } : {}), ...(Number.isSafeInteger(mailMirroredAt) ? { mailMirroredAt: mailMirroredAt as number } : {}) });
       }
     } catch {
       // An unreadable file is ignored (and replaced on the next write): the cloud then sees the requests as gone.
@@ -92,7 +97,7 @@ export class DraftStore {
   }
 
   private mirrorInfo(e: Entry): MirrorInfo {
-    return { requestId: e.requestId, chatID: e.chatID, ...(e.text !== undefined ? { text: e.text } : {}), ...(e.attachmentId ? { attachmentId: e.attachmentId } : {}), ...(e.mailDraftId ? { mailDraftId: e.mailDraftId } : {}), ...(e.mailMirroredAt !== undefined ? { mailMirroredAt: e.mailMirroredAt } : {}), ...(e.mailDraft ? { mailDraft: e.mailDraft } : {}) };
+    return { requestId: e.requestId, chatID: e.chatID, ...(e.text !== undefined ? { text: e.text } : {}), ...(e.attachmentId ? { attachmentId: e.attachmentId } : {}), ...(e.mailDraftId ? { mailDraftId: e.mailDraftId } : {}), ...(e.mailMirroredAt !== undefined ? { mailMirroredAt: e.mailMirroredAt } : {}), ...(e.mailPuts ? { mailPuts: e.mailPuts } : {}), ...(e.mailDraft ? { mailDraft: e.mailDraft } : {}) };
   }
 
   /** Task #356: a request's draft and its mirror in Gmail's Drafts (null: not here). */
@@ -113,24 +118,46 @@ export class DraftStore {
   }
 
   /** Task #356: where a request's mirror is now (its id and time, or where it went). false: no such request here. Saved quietly: a lost write only asks Gmail again. */
-  setMirror(requestId: string, m: { mailDraftId: string; mailMirroredAt: number } | { mailDraft: "sent" | "gone" }): boolean {
+  setMirror(requestId: string, m: { mailDraftId: string; mailMirroredAt: number; mailPuts: CopyPuts } | { mailDraft: "sent" | "gone" }): boolean {
     const e = this.entries.get(requestId);
     if (!e) return false;
     if ("mailDraftId" in m) {
       e.mailDraftId = m.mailDraftId;
       e.mailMirroredAt = m.mailMirroredAt;
+      e.mailPuts = m.mailPuts;
       delete e.mailDraft;
     } else {
       delete e.mailDraftId;
+      delete e.mailPuts;
       e.mailDraft = m.mailDraft;
     }
     this.saveQuietly();
     return true;
   }
 
+  /** Task #610: what may be on this draft in Gmail from here. Throws if it cannot be written (then it is as it was). */
+  setMailPuts(requestId: string, draftId: string, puts: CopyPuts): void {
+    const e = this.entries.get(requestId);
+    if (e?.mailDraftId !== draftId) return;
+    const before = e.mailPuts;
+    e.mailPuts = puts;
+    try {
+      this.save();
+    } catch (err) {
+      if (before) e.mailPuts = before;
+      else delete e.mailPuts;
+      throw err;
+    }
+  }
+
   private save() {
     if (!this.o.path) return;
-    const text = JSON.stringify({ v: 1, entries: [...this.entries.values()] });
+    const mirrors: Record<string, CopyPuts> = {};
+    const entries = [...this.entries.values()].map(({ mailPuts, ...e }) => {
+      if (mailPuts) mirrors[e.requestId] = mailPuts;
+      return e;
+    });
+    const text = JSON.stringify({ v: 1, entries, ...(Object.keys(mirrors).length ? { mirrors } : {}) });
     if (text.length > MAX_FILE_BYTES) throw new DraftStoreError("draft store too large");
     writeAtomic(this.o.path, text);
   }
@@ -147,7 +174,7 @@ export class DraftStore {
     const before = this.entries.get(p.requestId);
     this.entries.delete(p.requestId);
     // Task #356: a request asked again keeps its mirror in Gmail's Drafts (its next draft brings it up to date).
-    const mirror = before?.mailDraftId && before.chatID === p.chatID ? { mailDraftId: before.mailDraftId, ...(before.mailMirroredAt !== undefined ? { mailMirroredAt: before.mailMirroredAt } : {}) } : {};
+    const mirror = before?.mailDraftId && before.chatID === p.chatID ? { mailDraftId: before.mailDraftId, ...(before.mailMirroredAt !== undefined ? { mailMirroredAt: before.mailMirroredAt } : {}), ...(before.mailPuts ? { mailPuts: before.mailPuts } : {}) } : {};
     this.entries.set(p.requestId, { requestId: p.requestId, chatID: p.chatID, instruction: p.instruction, createdAt: before?.createdAt ?? now, deadline: Date.parse(p.deadline) || now, updatedAt: now, ...mirror });
     this.purge();
     try {

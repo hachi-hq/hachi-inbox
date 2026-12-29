@@ -9,6 +9,7 @@ import { GmailAccounts } from "./accounts.ts";
 import { createGmailClient, revokeAtGoogle, type RefreshFn } from "./client.ts";
 import { GmailPoller, type PollerOptions } from "./poller.ts";
 import { createGmailSource, type GmailSource } from "./source.ts";
+import { DraftCopies } from "./draft-copies.ts";
 import { ThreadMetaCache } from "./meta-cache.ts";
 import { PEOPLE_REFRESH_MS, PeoplePhotos, type PhotoBytes } from "./people.ts";
 
@@ -38,6 +39,8 @@ export type GmailServiceOptions = {
   log?: (msg: string, fields?: Record<string, string | number | boolean | null>) => void;
   /** Thread metadata for the lists, shared by every account (the service's is kept on disk, sealed). Default: memory only. */
   metaCache?: ThreadMetaCache;
+  /** Task #612: what is known of each draft saved and sent from here, every account's (the service's is kept on disk). Default: memory only. */
+  draftCopies?: DraftCopies;
   /** Lifecycle notes for the local audit log (metadata only). */
   onLifecycle?: (event: "gmail.connected" | "gmail.removed" | "gmail.reauth") => void;
   /** connect brought an account this computer did not have (not a reconnect, which keeps all that is known about it). */
@@ -66,6 +69,7 @@ export function createGmailService(o: GmailServiceOptions) {
   const sources = new Map<string, GmailSource>();
   const photos = new Map<string, PeoplePhotos>();
   const metaCache = o.metaCache ?? new ThreadMetaCache();
+  const draftCopies = o.draftCopies ?? new DraftCopies();
   let poller: GmailPoller | null = null;
   // Each account's name as its own sent mail shows it (sendAsNamesOf), last that Gmail said: it stands while Gmail does not answer.
   const sentNames = new Map<string, string>();
@@ -98,7 +102,7 @@ export function createGmailService(o: GmailServiceOptions) {
     });
     const people = new PeoplePhotos({ email, client, fetchImpl: o.photoFetch ?? o.fetchImpl, now: o.now, log: o.log, onChange: (a) => (o.listsChanged?.(), o.onPhotos?.(email, a)) });
     photos.set(email, people);
-    s = createGmailSource({ email, client, scan: o.scan, now: o.now, metaCache, photo: (a) => people.photoFor(a), contacts: () => people.contacts(), unsubscribeFetch: o.unsubscribeFetch, resolveHost: o.resolveHost, listsChanged: o.listsChanged });
+    s = createGmailSource({ email, client, scan: o.scan, now: o.now, metaCache, photo: (a) => people.photoFor(a), contacts: () => people.contacts(), unsubscribeFetch: o.unsubscribeFetch, resolveHost: o.resolveHost, listsChanged: o.listsChanged, draftCopies });
     sources.set(email, s);
     return s;
   }

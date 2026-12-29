@@ -99,11 +99,12 @@ export function artifactIdOfSandboxLabel(label: string): string | null {
 }
 
 /**
- * Task:#11 (Pup Tests, 2026-12-07): the one other page that may frame the app, set only on dev
- * (the Worker var FRAME_ANCESTORS, "https://ops.hachi.im"): the team's ops page shows the real dev app beside a Pup's test
- * panel. One https origin, nothing else (a space or ";" would add to the policy). Unset (production): never framed.
+ * The other pages that may frame the app (the Worker var FRAME_ANCESTORS): on dev the team's ops page, which shows the real
+ * dev app beside a Pup's test panel (task #11, 2026-12-07); on production a company's own workspace,
+ * which has Hachi in its left rail (task #368, 2026-12-28). Whole https origins, one space between two,
+ * and nothing else (a keyword, "*", a path or ";" would add to the policy): one wrong name and none counts. Unset: never framed.
  */
-const FRAME_ANCESTOR_RE = /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+$/;
+const FRAME_ANCESTOR_RE = /^https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+(?: https:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)+)*$/;
 export const isFrameAncestor = (v: unknown): v is string => typeof v === "string" && FRAME_ANCESTOR_RE.test(v);
 
 /**
@@ -111,7 +112,7 @@ export const isFrameAncestor = (v: unknown): v is string => typeof v === "string
  * browser that knows it closes WebRTC, the others ignore it); frame-ancestors is the app's origin alone.
  */
 export function artifactPageCsp(appOrigin: string, frameAncestor?: string): string {
-  // Pup Tests (dev only): the app itself may sit in the ops page (isFrameAncestor), so a Page in the app has it as an ancestor too.
+  // The app itself may sit in another page (isFrameAncestor), so a Page in the app has that one as an ancestor too.
   const also = frameAncestor && isFrameAncestor(frameAncestor) ? ` ${frameAncestor}` : "";
   return (
     "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; " +
