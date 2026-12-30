@@ -26,6 +26,7 @@ final class InboxModel: ObservableObject {
   private var namesWatch: NSObjectProtocol?
   private var namesDue: DispatchWorkItem?
   private static let controlSkipped = "MessagesControlSkipped"
+  private static let logHasCodes = "LogHasCodes"
 
   let settings: InboxSettings
   let paths: InboxPaths
@@ -42,6 +43,7 @@ final class InboxModel: ObservableObject {
   init(settings: InboxSettings, paths: InboxPaths, programs: URL) {
     self.settings = settings
     self.paths = paths
+    Self.dropLogsWithIDs(paths)
     log = LogFile(url: paths.logFile, old: paths.oldLogFile)
     runner = InboxRunner(settings: settings, paths: paths, programs: programs, log: log)
     runner.onLine = { [weak self] line in self?.line(line) }
@@ -50,6 +52,17 @@ final class InboxModel: ObservableObject {
       self?.refresh()
     }
     readLoginItem()
+  }
+
+  /// The logs from before people and chats had codes in them instead of their IDs (phone numbers, on iMessage) go,
+  /// once (task #626, bridged/internal/logcode).
+  private static func dropLogsWithIDs(_ paths: InboxPaths) {
+    guard !UserDefaults.standard.bool(forKey: logHasCodes) else { return }
+    let fm = FileManager.default
+    for url in [paths.logFile, paths.oldLogFile] where fm.fileExists(atPath: url.path) {
+      do { try fm.removeItem(at: url) } catch { return }  // tried again at the next start
+    }
+    UserDefaults.standard.set(true, forKey: logHasCodes)
   }
 
   func start() {

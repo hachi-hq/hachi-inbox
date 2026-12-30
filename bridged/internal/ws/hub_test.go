@@ -86,6 +86,12 @@ func setup(t *testing.T) (*store.Store, *Hub, string) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
+	// The chats the tests change: a change of a chat that is not there is not told (store.AppendLog).
+	for _, id := range []string{"!a", "!b", "!c", "!live"} {
+		if _, err = st.CreateRoom(context.Background(), store.Room{ID: id, BridgeID: "local-fakenet"}); err != nil {
+			t.Fatal(err)
+		}
+	}
 	h := NewHub(st, fakeRenderer{}, zerolog.Nop())
 	st.SetNotifier(h.Notify)
 	srv := httptest.NewServer(h)

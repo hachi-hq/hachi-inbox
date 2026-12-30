@@ -27,6 +27,10 @@ export const ACCOUNT_AUTH_ROUTES = {
   join: { method: "GET", path: "/api/auth/join" },
   /** HACHI-USER-OPS #10: no live session needed (the cookie's, if any). Response: apiResponse(guestEndedView) (team.ts): whether this is a Guest whose access ended, for the sign-in page. */
   guestEnded: { method: "GET", path: "/api/auth/guest-ended" },
+  /** A seat's sign-in page (seat.ts): the account this browser's own tabs are signed in to, to go on with. Response: apiResponse(seatAccount). No seat: none. */
+  seatAccount: { method: "GET", path: "/api/auth/seat" },
+  /** "Continue as <email>": this seat is signed in with that session (the same one, not a new one). Body: seatContinueRequest. Response: as signInWithCode's; NOT_FOUND when the tabs are signed in to another account by now, or to none. */
+  seatContinue: { method: "POST", path: "/api/auth/seat" },
   /** Raft Desktop: start a Google sign-in that finishes in the system browser (RAFT_HANDOFF below). Body: raftHandoffStartRequest. Response: raftHandoffStarted. */
   raftHandoffStart: { method: "POST", path: "/api/auth/raft-handoff/start" },
   /** The browser's page (WEB_PAGES.raftSignIn): `?h=<id>`, no session. Response: raftHandoffLook (its code and state only, never the secret). */
@@ -48,6 +52,11 @@ export const EMAIL_CODE_FROM = "noreply@hachi.im";
 
 /** One @, a dot in the domain, no spaces; at most 254 characters. The cloud keeps it in lower case. */
 export const accountEmail = string({ min: 3, max: 254, pattern: /^[^\s@]{1,64}@[^\s@]+\.[^\s@]+$/, format: "email" });
+/** ACCOUNT_AUTH_ROUTES.seatAccount: the address of the account a seat may go on with; null: none. */
+export const seatAccount = object({ email: nullable(accountEmail) });
+export type SeatAccount = Infer<typeof seatAccount>;
+/** ACCOUNT_AUTH_ROUTES.seatContinue: the address the button said, so a press never signs in to an account that was not shown. */
+export const seatContinueRequest = object({ email: accountEmail });
 export const emailCodeRequest = object({ email: accountEmail, type: literal("sign-in") });
 
 // ---- invite codes (2026-11-08) ----

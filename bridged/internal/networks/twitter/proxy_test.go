@@ -15,6 +15,7 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/twitter"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/testlog"
 )
 
 // recordingProxy is an HTTP proxy that sends every host it is asked for (a CONNECT's host:port, or a plain request's
@@ -99,7 +100,7 @@ func TestXSignInGoesThroughTheProxy(t *testing.T) {
 	proxy, hosts := recordingProxy(t)
 	t.Setenv(bridges.MetaProxyEnv, proxy.URL)
 	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: token, Networks: []bridges.Network{twitter.Network()},
-		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.ErrorLevel)})
+		Log: testlog.New(t, zerolog.ErrorLevel)})
 	if err != nil {
 		t.Fatal(err)
 	}

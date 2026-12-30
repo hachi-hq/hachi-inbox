@@ -17,7 +17,7 @@
 //     time that the action did not cause carries the opId too: the page's optimistic copy is then
 //     over a little early, never late.
 //   - A chat removed while a read of it is out: that read's answer is dropped (it may predate the removal).
-import { SYNC_MESSAGES_PER_CHAT, type ActionResult, type ChatSummary, type EventFrame, type MessageItem } from "@j-inbox/protocol";
+import { isGmailID, isMailID, SYNC_MESSAGES_PER_CHAT, type ActionResult, type ChatSummary, type EventFrame, type MessageItem } from "@j-inbox/protocol";
 import type { Outcome, RequestContext } from "../actions.ts";
 import type { InboxDB } from "./db.ts";
 import { newestFirst } from "./window.ts";
@@ -44,6 +44,13 @@ export const LINGER_MS = 3_000;
  * 2026-11-10: the chat stayed "archived" in inbox.db, out of All chats, until its next message).
  */
 export const SETTLE_MS: readonly number[] = [300, 1_000, 3_000, 8_000];
+
+/**
+ * Task #625: with this many reads waiting, an email thread with new mail is read behind everything else, and with half as many
+ * one that only changed otherwise (labels, a message deleted). Gmail is read at about 12 threads a second: thousands that
+ * change in a row would else keep the next message of every app waiting for minutes.
+ */
+export const MAIL_AHEAD_MAX = 100;
 
 type Job = { chatID: string; opId?: string; background: boolean; tries: number; waiters: (() => void)[] };
 
@@ -78,7 +85,8 @@ export class InboxIngest {
     if (f.kind === "status" || f.kind === "typing") return;
     if (f.kind === "chat" && f.op === "deleted") return this.removeChat(f.chatID);
     if (f.kind === "message" && f.op === "deleted") this.apply({ op: "messages.remove", chatID: f.chatID, messageIDs: f.messageIDs });
-    void this.refresh(f.chatID);
+    const ahead = f.kind === "message" && f.op === "upserted" ? MAIL_AHEAD_MAX : MAIL_AHEAD_MAX / 2;
+    void this.refresh(f.chatID, { background: isMailID(f.chatID) && this.urgent.size >= ahead });
   }
 
   /** Outlook already has the summary. During a write queue a read so end() can attach its opId. */
@@ -103,8 +111,10 @@ export class InboxIngest {
       const fresh = (): Job => ({ chatID, ...(o.opId ? { opId: o.opId } : {}), background: !!o.background, tries: 0, waiters: [resolve] });
       if (this.running.has(chatID)) {
         const j = this.again.get(chatID);
-        if (j) merge(j);
-        else this.again.set(chatID, fresh());
+        if (j) {
+          merge(j);
+          if (!o.background) j.background = false;
+        } else this.again.set(chatID, fresh());
       } else if (this.urgent.has(chatID)) merge(this.urgent.get(chatID)!);
       else if (this.background.has(chatID)) {
         const j = this.background.get(chatID)!;
@@ -193,6 +203,11 @@ export class InboxIngest {
     return this.urgent.size > 0 || this.again.size > 0;
   }
 
+  /** The chats being read right now: what changed since a read began may not be in it. */
+  get reading(): string[] {
+    return [...this.running];
+  }
+
   /** Stopped (stop): waiters it let go were not read. */
   get isStopped(): boolean {
     return this.stopped;
@@ -276,12 +291,15 @@ export class InboxIngest {
     // A read answers the chat it was asked for; anything else is not applied.
     if (chat.id !== j.chatID) return;
     this.apply({ op: "chat.upsert", chat: withPreview(chat, items) }, opId, bg);
-    if (!items.length || !this.o.db.chat(chat.id)) return;
-    this.apply({ op: "messages.upsert", chatID: chat.id, messages: [...items].sort(newestFirst).slice(0, SYNC_MESSAGES_PER_CHAT) }, opId, bg);
-    // Kept messages in the range this read covered that it did not return: deleted (or hidden) since.
-    const oldest = [...items].sort(newestFirst).at(-1)!;
+    if (!this.o.db.chat(chat.id)) return;
+    if (items.length) this.apply({ op: "messages.upsert", chatID: chat.id, messages: [...items].sort(newestFirst).slice(0, SYNC_MESSAGES_PER_CHAT) }, opId, bg);
+    // Kept messages in the range this read covered that it did not return: deleted (or hidden) since. A Gmail thread's read
+    // with no more behind it is the whole thread, so older emails count too (task #625: deleted with no event of it), and
+    // all of them when only a draft is left.
     const present = new Set(items.map((m) => m.id));
-    const gone = this.o.db.messageIDsFrom(chat.id, oldest.sortKey).filter((id) => !present.has(id));
+    const oldest = [...items].sort(newestFirst).at(-1);
+    const covered = isGmailID(chat.id) && !r.data.hasMore ? this.o.db.messages(chat.id).map((m) => m.id) : oldest ? this.o.db.messageIDsFrom(chat.id, oldest.sortKey) : [];
+    const gone = covered.filter((id) => !present.has(id));
     if (gone.length) this.apply({ op: "messages.remove", chatID: chat.id, messageIDs: gone }, opId, bg);
   }
 

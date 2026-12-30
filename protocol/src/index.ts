@@ -59,6 +59,7 @@ export * from "./hachi-hub.ts";
 export * from "./hachi-box.ts";
 export * from "./email-inline.ts";
 export * from "./web.ts";
+export * from "./seat.ts";
 export * from "./auth.ts";
 export * from "./tools.ts";
 export * from "./web-apps.ts";

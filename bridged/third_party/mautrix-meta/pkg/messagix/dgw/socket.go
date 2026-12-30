@@ -363,7 +363,8 @@ func (s *Socket) readLoop(ctx context.Context, conn *connection) error {
 		case *DataFrame:
 			stream, ok := s.streams.Get(f.StreamID)
 			if !ok {
-				s.Log.Warn().Any("frame", f).Msg("Received data frame for unknown stream")
+				// Hachi patch: not the payload, which can hold a message.
+				s.Log.Warn().Any("stream_id", f.StreamID).Int("payload_length", len(f.Payload)).Msg("Received data frame for unknown stream")
 				if f.RequiresAck {
 					go tryWriteFrame(&AckFrame{
 						StreamID: f.StreamID,

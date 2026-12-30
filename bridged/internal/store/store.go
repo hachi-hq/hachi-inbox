@@ -49,6 +49,11 @@ type Store struct {
 	// writeMu serialises writes that read-then-write (sort keys, unread math), so two bridges
 	// writing into one room at the same millisecond never get the same sort key.
 	writeMu sync.Mutex
+	// written is set while a removed account's people are being deleted (forget.go). Under writeMu.
+	written *written
+	// longReadMu: one read of every message at a time (forget.go), and none while the write-ahead log is emptied.
+	// Taken before writeMu.
+	longReadMu sync.Mutex
 
 	notifyMu sync.RWMutex
 	notify   func(Change)
@@ -68,8 +73,10 @@ func Open(dir string) (*Store, error) {
 	if err := os.MkdirAll(mediaDir, 0o700); err != nil {
 		return nil, err
 	}
+	// secure_delete: what is deleted is overwritten in the file, not only marked free. On every connection, since a removed
+	// account's names are deleted with its chats (DeleteRoom) as well as with its people (task #626).
 	dsn := "file:" + filepath.Join(dir, "store.db") +
-		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_txlock=immediate"
+		"?_pragma=journal_mode(WAL)&_pragma=busy_timeout(10000)&_pragma=foreign_keys(1)&_pragma=synchronous(NORMAL)&_pragma=secure_delete(1)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
@@ -166,12 +173,12 @@ func (s *Store) MessagesChanged(chatID string, ids ...string) {
 }
 
 // schemaVersion 2 added receipts, 3 the media cache, 4 rooms.message_request, 5 the unread indexes (events_unread,
-// events_unread_mentions: speedIndexes), 6 what a chat is and the network's last words (addedColumns). A table or an index added later is created by its CREATE ... IF NOT EXISTS
+// events_unread_mentions: speedIndexes), 6 what a chat is and the network's last words (addedColumns), 7 leaving. A table or an index added later is created by its CREATE ... IF NOT EXISTS
 // on the next start, and a column added later by addedColumns, so an older store.db upgrades in place. The number is
 // only a note in meta, never lowered and never checked: a binary from before a version opens a store.db made after it
 // as its own (it leaves the tables, columns and indexes it does not know, and SQLite keeps those indexes up to date
 // for it). It is written before the speed indexes are built and whether or not they could be.
-const schemaVersion = 6
+const schemaVersion = 7
 
 var schema = []string{
 	`CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)`,
@@ -216,6 +223,14 @@ var schema = []string{
 		is_bot INTEGER NOT NULL DEFAULT 0,
 		remote_id TEXT NOT NULL DEFAULT ''
 	)`,
+	// Who and what may go with an account being removed (NoteLeaving), until it is done (ForgetPeople), and what the next start then deletes (Emptied).
+	`CREATE TABLE IF NOT EXISTS leaving (
+		bridge_id TEXT NOT NULL,
+		login_id TEXT NOT NULL,
+		kind TEXT NOT NULL,
+		id TEXT NOT NULL,
+		PRIMARY KEY (bridge_id, login_id, kind, id)
+	) WITHOUT ROWID`,
 	`CREATE TABLE IF NOT EXISTS events (
 		rowid INTEGER PRIMARY KEY,
 		event_id TEXT NOT NULL UNIQUE,
@@ -440,7 +455,7 @@ func (s *Store) SetMeta(ctx context.Context, key, value string) error {
 func (s *Store) Reset(ctx context.Context) error {
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	for _, t := range []string{"reactions", "receipts", "events", "members", "inbox_state", "rooms", "people", "uploads", "media", "media_cache", "media_unsigned", "outbox", "account_state", "ws_log", "messages_fts", "chats_fts"} {
+	for _, t := range []string{"reactions", "receipts", "events", "members", "inbox_state", "rooms", "people", "leaving", "uploads", "media", "media_cache", "media_unsigned", "outbox", "account_state", "ws_log", "messages_fts", "chats_fts"} {
 		if _, err := s.db.ExecContext(ctx, "DELETE FROM "+t); err != nil {
 			return err
 		}

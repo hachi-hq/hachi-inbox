@@ -120,12 +120,20 @@ export class OutlookActions {
     }
   }
 
+  /** Task #634: a thread is unread by one email, not every one (as gmail/source.ts markRead): its newest in the inbox, else from someone else, else its newest. Unread already: none. */
+  private toUnread(items: GraphMessage[]): GraphMessage[] {
+    const kind = (m: GraphMessage) => this.kind(m.parentFolderId ?? "");
+    const some = [items.filter((m) => kind(m) === "inbox"), items.filter((m) => kind(m) !== "sentitems"), items].find((x) => x.length) ?? [];
+    return some.some((m) => m.isRead === false) ? [] : some.slice(-1);
+  }
+
   async markRead(p: ActionParams<"mark_read">, signal?: AbortSignal): Promise<ActionResult<"mark_read">> {
     const { chatID, read = true, messageID } = p;
     const items = visibleMessages(await this.snapshot(chatID, signal), this.kind);
     const until = messageID === undefined ? items.length - 1 : items.findIndex((m) => itemKey(this.box.accountID, m.id) === messageID);
     if (until < 0) fail("NOT_FOUND");
-    await this.apply(items.slice(0, until + 1).filter((m) => m.isRead !== read).map((message) => ({ message, read })), signal);
+    const change = read ? items.slice(0, until + 1).filter((m) => m.isRead !== true) : this.toUnread(items);
+    await this.apply(change.map((message) => ({ message, read })), signal);
     return { chatID, read };
   }
 

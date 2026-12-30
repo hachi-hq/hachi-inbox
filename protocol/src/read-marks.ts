@@ -13,6 +13,10 @@
 // read mark of its own up to then (listMarkOver). The cloud keeps them beside the chats' marks; a page or
 // an app gets them only when it asks (set_read_marks {lists}, list_read_marks {lists: true}, /live
 // readLists), so one from before never sees them.
+//
+// How far a chat marked unread had been read before that (task #637, added 2026-12-28): the cloud keeps it with
+// the mark (the upTo of the read mark that one of unread took the place of), so a page that was closed meanwhile counts only
+// what came since, as one that was open does. Given only to a caller that asks (list_read_marks {readTo: true}).
 import { array, boolean, isoDateTime, nullable, object, type Infer } from "./schema.ts";
 import { chatID, networkName } from "./model.ts";
 
@@ -40,7 +44,10 @@ export const MAX_SKIP_READ_CHATS = 500;
  * MAX_ID_LENGTH long, more once escaped). The cloud sends the marks that fit, the latest first.
  */
 export const MAX_SKIP_READ_CHATS_BYTES = 200_000;
-/** One chat the owner read in HACHI up to `upTo` (its own mark, read: true): what list_chats `skipReadChats` carries. Never a title or text. */
+/**
+ * One chat the owner read in HACHI up to `upTo`: what list_chats `skipReadChats` carries (its own mark, read: true), and
+ * list_read_marks {readTo: true} answers for a chat marked unread since. Never a title or text.
+ */
 export const chatReadUpTo = object({ chatID, upTo: isoDateTime() });
 export type ChatReadUpTo = Infer<typeof chatReadUpTo>;
 

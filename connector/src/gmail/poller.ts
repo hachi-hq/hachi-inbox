@@ -4,7 +4,8 @@
 // upserted). The first poll of an account with no position kept (`stored`) only records where history
 // starts; one with a position kept (a restart, a reconnect) reads on from it. A 404 (history too old) re-syncs:
 // a fresh start point and a `chat` event for the newest threads, so open pages refetch, and inbox.db reads the
-// account's threads again (historyLost: what changed meanwhile is in no history any more). An account
+// account's threads again (rereadAccount: what changed meanwhile is in no history any more). So it does after a poll that
+// finds more than BULK_THREADS threads changed with no new mail in them (task #625), with no event for each. An account
 // that needs reconnecting is skipped until it is reconnected. The position moves on only when
 // every event of the poll was handed to the cloud (send true); while the link is down (canSend
 // false) nothing is polled, and the poll after the next welcome reads from the last position that
@@ -24,7 +25,7 @@ import type { GmailSource } from "./source.ts";
 
 export type PollerOptions = {
   sources: () => GmailSource[];
-  /** Hand an event to the cloud: true only when it went out on a connected link. */
+  /** Hand an event over: false when there is no connected link to send it on (CloudLink sendEvent: true for one over its limit a minute). */
   send: (f: EventFrame) => boolean;
   /** False while the cloud link is down: accounts are not polled (only a first start point is taken); pollAll after the welcome catches up. */
   canSend?: () => boolean;
@@ -45,16 +46,24 @@ export type PollerOptions = {
    */
   delivery?: { afterSent: (done: (o: DeliveryOutcome) => void) => void };
   /**
-   * An account's history expired, and its position is about to move to "now": what changed before is never listed. The
-   * resync's events name only the newest inbox threads (for open pages); inbox.db reads the account's threads again
-   * (Inbox.gmailHistoryLost). Called before the position moves, so a restart in between only re-syncs again.
+   * inbox.db reads the account's threads again (Inbox.rereadGmail), for changes no event names: the account's history
+   * expired (the resync's events name only the newest inbox threads, for open pages), or a poll found more than
+   * BULK_THREADS changed. Called before the position moves past them, so a restart in between only finds them again.
    */
-  historyLost?: (email: string) => void;
+  rereadAccount?: (email: string) => void;
   /** The clock of `current` (tests). */
   now?: () => number;
 };
 
 const MAX_HISTORY_PAGES = 10;
+/**
+ * Task #625 (a hosted inbox, 2026-12-26: its link closed with 4400 for eight minutes): with more threads than this changed in
+ * one poll and no new mail in them (someone marked years of mail read, archived or deleted it), no event names each: up to
+ * 5,000 a poll went to the cloud, which closes a link with more than 6,000 frames a minute, and inbox.db read each of them
+ * (about 12 a second), before the next new message of any app, though it keeps only the last 30 days. It reads what it
+ * keeps of the account again instead (rereadAccount), behind everything else.
+ */
+export const BULK_THREADS = 500;
 /** Task #508 (HAC-231): a read of an account's history that started at most this long before counts as now (`current`). */
 export const GMAIL_CURRENT_MS = 2_000;
 
@@ -218,13 +227,17 @@ export class GmailPoller {
     // Only once the cloud has heard: else the next poll finds the old position too old and re-syncs again.
     if (!all) return;
     // Archived, read or deleted elsewhere meanwhile, and new mail past those threads: never in history now.
-    // Task #499 review: trouble with inbox.db there must not stop this account's polling: the position moves on regardless.
-    try {
-      this.o.historyLost?.(s.email);
-    } catch {
-      this.o.log?.("gmail: could not start reading an account's threads again after its history expired");
-    }
+    this.reread(s.email);
     this.moveTo(s.email, p.data.historyId, true);
+  }
+
+  /** Task #499 review: trouble with inbox.db there must not stop this account's polling: the position moves on regardless. */
+  private reread(email: string) {
+    try {
+      this.o.rereadAccount?.(email);
+    } catch {
+      this.o.log?.("gmail: could not start reading an account's threads again");
+    }
   }
 
   /**
@@ -350,7 +363,8 @@ export class GmailPoller {
     const ts = new Date().toISOString();
     let n = 0;
     let all = true;
-    for (const [op, map] of [["upserted", added], ["deleted", deleted]] as const)
+    const bulk = !!this.o.rereadAccount && [...touched].filter((id) => !added.has(id)).length > BULK_THREADS;
+    for (const [op, map] of [["upserted", added], ["deleted", bulk ? new Map<string, Set<string>>() : deleted]] as const)
       for (const [threadId, set] of map) {
         const ids = [...set];
         for (let i = 0; i < ids.length; i += MAX_EVENT_IDS) {
@@ -361,12 +375,15 @@ export class GmailPoller {
           else all = false;
         }
       }
-    for (const threadId of touched) {
+    for (const threadId of bulk ? added.keys() : touched) {
       if (this.emit({ type: "event", kind: "chat", op: "upserted", chatID: gmailChatID(s.email, threadId), ts })) n++;
       else all = false;
     }
     // Handed over: next time from here. Not (the link dropped meanwhile): the same changes again next time.
-    if (all && this.historyIds.get(s.email) === start) this.moveTo(s.email, latest, n > 0);
+    if (all && this.historyIds.get(s.email) === start) {
+      if (bulk) this.reread(s.email);
+      this.moveTo(s.email, latest, n > 0);
+    }
     return { n, read: whole, from };
   }
 }

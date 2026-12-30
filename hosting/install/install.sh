@@ -571,6 +571,7 @@ write_unit() {
 start_systemd() {
   write_unit
   stop_background
+  drop_old_log
   sctl daemon-reload
   sctl enable --quiet "$SERVICE.service"
   STARTED_AT=$(date +%s)
@@ -585,6 +586,12 @@ start_systemd() {
       LINGER=no
     fi
   fi
+}
+
+# Versions before the one that makes log.key wrote people's phone numbers into the log. Called while the inbox is
+# stopped: such a log goes, once. (With systemd the log is the system's journal, which is not ours to empty.)
+drop_old_log() {
+  [ -f "$DATA/bridged/log.key" ] || rm -f "$LOG_FILE" "$LOG_FILE.1"
 }
 
 # ---------- the service: no systemd ----------
@@ -633,6 +640,8 @@ EOF
 
 start_background() {
   write_background_script
+  stop_background
+  drop_old_log
   LOG_OFFSET=0
   [ -f "$LOG_FILE" ] && LOG_OFFSET=$(wc -c <"$LOG_FILE")
   "$BACKGROUND_SCRIPT" </dev/null
@@ -767,6 +776,7 @@ start_launchd() {
   stop_launchd
   # Ours is stopped: the next pid in this file is this start's.
   rm -f "$PID_FILE"
+  drop_old_log
   pick_bridged_port
   write_plist
   (umask 077 && touch "$LOG_FILE")

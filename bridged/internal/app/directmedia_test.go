@@ -20,6 +20,7 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/fakenet"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/localmatrix"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/testcontrol"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/testlog"
 )
 
 // startDirect is start with direct media on: the media cache in its own directory, a budget of `budget` bytes.
@@ -31,7 +32,7 @@ func startDirect(t *testing.T, budget int64) *harness {
 // startMedia starts on given directories and network, direct media on or off (a restart, a rollback).
 func startMedia(t *testing.T, fn *fakenet.Connector, dir, cacheDir string, budget int64, direct bool) *harness {
 	t.Helper()
-	log := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
+	log := testlog.New(t, zerolog.WarnLevel)
 	a, err := app.New(app.Options{DataDir: dir, Listen: "127.0.0.1:0", Token: token, Version: "test",
 		Networks: []bridges.Network{fakenet.Network(fn)}, Log: log, Extra: testcontrol.Mount(fn),
 		DirectMedia: direct, CacheDir: cacheDir, MediaCacheBytes: budget})

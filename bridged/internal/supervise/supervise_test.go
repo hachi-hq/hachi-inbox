@@ -205,3 +205,37 @@ func TestRedactLine(t *testing.T) {
 		}
 	}
 }
+
+// Nobody's ID leaves the supervisor, also not half of one: a line cut at the end, or longer than the buffer.
+func TestPeopleAndChatsAreCodesInEveryLine(t *testing.T) {
+	const number = "15550101001"
+	dir := t.TempDir()
+	script := `echo "INF hi portal_id=+` + number + `"; echo "panic: ` + number + `@s.whatsapp.net" >&2
+		head -c 3990 /dev/zero | tr '\0' x; echo " +` + number + `"
+		head -c 65530 /dev/zero | tr '\0' ' '; echo "+` + number + ` end"; echo done; sleep 10`
+	out := &lines{}
+	s := New(Spec{Children: []Child{sh("bridged", script), sh("connector", `echo "cloud: chatID=`+number+`"; sleep 10`)}, LogKeyFile: filepath.Join(dir, "log.key")}, fast(out))
+	go s.Run()
+	until(t, "the lines", func() bool { return out.has("[bridged] done") && out.has("[connector] cloud: chatID=#") })
+	s.Stop()
+	for i := 4; i <= len(number); i++ {
+		if out.has(number[:i]) || out.has(number[len(number)-i:]) {
+			t.Fatalf("%q or %q is in the log", number[:i], number[len(number)-i:])
+		}
+	}
+	code := s.codes.Code(number)
+	if !out.has("[bridged] INF hi portal_id=+"+code) || !out.has("[bridged] panic: "+code+"@s.whatsapp.net") || !out.has("chatID="+code) {
+		t.Fatalf("no codes: %.500s", out.all())
+	}
+	if raw, err := os.ReadFile(filepath.Join(dir, "log.key")); err != nil || len(raw) != 32 {
+		t.Fatalf("the key: %d bytes, %v", len(raw), err)
+	}
+	// The next start gives the same code; without a place for the key it still gives codes, and says so.
+	if again := New(Spec{LogKeyFile: filepath.Join(dir, "log.key")}, fast(&lines{})); again.codes.Code(number) != code {
+		t.Fatal("another code after a restart")
+	}
+	none := &lines{}
+	if New(Spec{}, fast(none)).redact(number) == number || !none.has("change at the next start") {
+		t.Fatalf("without a key: %s", none.all())
+	}
+}

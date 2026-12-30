@@ -176,6 +176,9 @@ func (m *Matrix) ParseGhostMXID(userID id.UserID) (networkid.UserID, bool) {
 	return networkid.UserID(decoded), true
 }
 
+// GhostPrefix is what the user IDs of the network's people start with.
+func (m *Matrix) GhostPrefix() string { return m.ghostPrefix() }
+
 func (m *Matrix) FormatGhostMXID(userID networkid.UserID) id.UserID {
 	return id.UserID(m.ghostPrefix() + id.EncodeUserLocalpart(string(userID)) + ":" + ids.ServerName)
 }

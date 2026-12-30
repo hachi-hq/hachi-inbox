@@ -232,8 +232,8 @@ export function createGmailService(o: GmailServiceOptions) {
       return { ok: true, revoked };
     },
 
-    /** `send` true = handed to a connected cloud link; `canSend` false while the link is down; `delivery`: whether the cloud got it; `historyLost` (see GmailPoller). */
-    startPolling(send: (f: EventFrame) => boolean, canSend?: () => boolean, more: Pick<PollerOptions, "delivery" | "historyLost"> = {}) {
+    /** `send` true = handed to a connected cloud link; `canSend` false while the link is down; `delivery`: whether the cloud got it; `rereadAccount` (see GmailPoller). */
+    startPolling(send: (f: EventFrame) => boolean, canSend?: () => boolean, more: Pick<PollerOptions, "delivery" | "rereadAccount"> = {}) {
       for (const { email } of accounts.list()) if (!knowsOwnAddresses(email)) setOwnAddresses(email, []);
       void refreshOwnAddresses();
       setInterval(() => void refreshOwnAddresses(), OWN_ADDRESSES_REFRESH_MS).unref?.();

@@ -178,6 +178,12 @@ func (s *Store) Space(ctx context.Context, bridgeID, receiver, portalID string) 
 	return roomID, name, err
 }
 
+// CountRooms counts a network's chats.
+func (s *Store) CountRooms(ctx context.Context, bridgeID string) (n int, err error) {
+	err = s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM rooms WHERE bridge_id = ?`, bridgeID).Scan(&n)
+	return n, err
+}
+
 // RoomsOf lists the room IDs of one bridge login.
 func (s *Store) RoomsOf(ctx context.Context, bridgeID, receiver string) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT room_id FROM rooms WHERE bridge_id = ? AND receiver = ?`, bridgeID, receiver)

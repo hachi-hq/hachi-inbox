@@ -548,19 +548,22 @@ export function emailHtmlDocument(markdown: string, signature = ""): string {
  * (gmail_signature_prefix). null: it has none. A draft begun in Gmail has the signature in it already; its words alone
  * come back to the composer, and the send signs once.
  */
-export function withoutSignatureBlock(html: string): string | null {
+export const withoutSignatureBlock = (html: string): string | null => signatureBlock(html)?.rest ?? null;
+
+/**:#32: that HTML (`rest`), and what is inside the block (`inside`): Gmail puts what someone types after the signature in there too. */
+export function signatureBlock(html: string): { rest: string; inside: string } | null {
   const OPEN = /<div\b[^<>]{0,2000}\bgmail_signature\b[^<>]{0,2000}>/i;
   let out = html;
-  let found = false;
+  const inside: string[] = [];
   for (let n = 0; n < 5; n++) {
     const m = OPEN.exec(out);
     if (!m) break;
-    const { after } = elementEnd(out, "div", m.index + m[0].length);
+    const { end, after } = elementEnd(out, "div", m.index + m[0].length);
+    inside.push(out.slice(m.index + m[0].length, end));
     const head = out.slice(0, m.index).replace(/<span\b[^<>]{0,500}\bgmail_signature_prefix\b[^<>]{0,500}>[^<]{0,20}<\/span>\s*(?:<br\s*\/?>)?\s*$/i, "");
     out = head + out.slice(after);
-    found = true;
   }
-  return found ? out : null;
+  return inside.length ? { rest: out, inside: inside.join("<br>") } : null;
 }
 
 /** Where the element whose start tag ends at `from` ends: its end tag (not one of the same elements inside it), and what is after that. With none: the end of the HTML. */
@@ -602,6 +605,9 @@ export function withoutQuoteBlock(html: string): string {
   return `${html.slice(0, m.index)}\n${html.slice(rest, end)}\n${html.slice(after)}`;
 }
 
+/**:#32: what is inside the draft's own signature block, not in those of the emails in the history under it. null: it has none. */
+export const insideSignature = (html: string): string | null => signatureBlock(withoutQuoteBlock(html))?.inside ?? null;
+
 /**
  * Task #507: a signature as the text part carries it: its words (emailHtmlToText; a picture alone leaves none).
  * Gmail's compose box writes each line of a signature as its own <div>, and an empty line as <div><br></div>:
@@ -617,6 +623,25 @@ export function signatureText(signature: string): string {
     .replace(/<br\s*\/?>\s*<\/div>/gi, "</div>")
     .replace(/(?:<\/div>\s*)+(?:<div(?:\s[^<>]{0,500})?>\s*)+/gi, "<br>");
   return emailHtmlToText(lines).replaceAll(EMPTY_LINE, "").replace(/\n{3,}/g, "\n\n").trim();
+}
+
+/**
+ *:#32: what someone wrote in a signature's block (insideSignature) besides the signature: `signatures`,
+ * the ones it may be, the likeliest first. "" when it is none of them: another signature, not words of the email.
+ */
+export function besideSignature(inside: string, signatures: readonly string[]): string {
+  const text = signatureText(inside);
+  // Where each letter of it is: Gmail writes line breaks and spaces its own way.
+  const at = [...text.matchAll(/\S/g)].map((m) => m.index);
+  const letters = text.replace(/\s+/g, "");
+  for (const s of signatures) {
+    const own = signatureText(s).replace(/\s+/g, "");
+    const from = letters.indexOf(own);
+    if (!s || from < 0) continue;
+    const to = from + own.length;
+    return [text.slice(0, at[from] ?? text.length), to < at.length ? text.slice(at[to]) : ""].map((x) => x.trim()).filter(Boolean).join("\n\n");
+  }
+  return "";
 }
 
 /** Task #507: text with the signature under it, after the "-- " line mail clients know a signature by; the text alone when the signature has no words. */

@@ -30,7 +30,8 @@ There is no `/run/hachi` on a Mac, so `hosted run` knows it is self-hosted: it m
 linked with a code, exactly as the container does (`hosting/image/SELF-HOST.md`).
 
 The app's log is `~/Library/Logs/Hachi Inbox/inbox.log` (everything the programs print, and the app's own lines; at
-10 MB it moves to `inbox.1.log`). **Show Logs** opens it.
+10 MB it moves to `inbox.1.log`). **Show Logs** opens it. People and chats have codes in it instead of their IDs
+(`bridged/README.md`); the logs from before that are deleted once, at the first start of a version that does it.
 
 ## What the app does
 

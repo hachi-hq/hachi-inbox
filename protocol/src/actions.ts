@@ -2868,10 +2868,11 @@ export const ACTIONS = {
   list_read_marks: define({
     description: "The owner's read marks in HACHI: per chat, read up to a time or marked unread (the newest 5000). Metadata only. Owner only.",
     // Task #289 (added 2026-12-01): with `lists: true`, the list marks too (a caller from before never gets the key).
-    params: object({ lists: optional(boolean()) }),
-    paramDocs: { lists: "Also the whole lists read up to a time (Mark all read on All chats or an app's list)" },
+    // Task:#637 (added 2026-12-28): with `readTo: true`, how far chats marked unread had been read, likewise.
+    params: object({ lists: optional(boolean()), readTo: optional(boolean()) }),
+    paramDocs: { lists: "Also the whole lists read up to a time (Mark all read on All chats or an app's list)", readTo: "Also how far each chat that is marked unread had been read before that, where the cloud knows it" },
     defaults: {},
-    result: object({ items: array(readMark, { max: MAX_READ_MARKS }), lists: optional(array(listReadMark, { max: MAX_LIST_READ_MARKS })) }),
+    result: object({ items: array(readMark, { max: MAX_READ_MARKS }), lists: optional(array(listReadMark, { max: MAX_LIST_READ_MARKS })), readTo: optional(array(chatReadUpTo, { max: MAX_READ_MARKS })) }),
     write: false,
     needsApprovalForAgents: false,
     humanOnly: true,

@@ -28,16 +28,20 @@ const sha256 = (...parts: (string | Uint8Array)[]): string => {
 
 /**
  * One save of such a draft: its words, its people and subject, the files put on it from here and those that stayed on it, all
- * as hashes; when it began, and the version (message id) Gmail made of it, once it said so.
+ * as hashes; when it began, and the version (message id) Gmail made of it, once it said so. `sign` (:#32): the
+ * signature under the words.
  */
-export type CopyPut = { words: string; mail?: string; files: string[]; kept?: string[]; at?: number; version?: string };
+export type CopyPut = { words: string; mail?: string; sign?: string; files: string[]; kept?: string[]; at?: number; version?: string };
 /**
  * What may be on the draft from here: the last save Gmail confirmed, and those it never answered. `past`: the files the agent
  * had on it before, as they were put there and as Gmail gave them back. `old`: a version before this one had the draft first.
  */
 export type CopyPuts = { puts: CopyPut[]; past?: string[]; old?: true };
-/** The draft as Gmail has it. `ours`: the very message a Hachi Bridge wrote (mime.ts madeHere); a person's change makes it another. */
-export type CopyNow = { version: string; words: string; mail: string; files: string[]; ours: boolean };
+/**
+ * The draft as Gmail has it. `ours`: the very message a Hachi Bridge wrote (mime.ts madeHere); a person's change makes it another.
+ * `sign`: all that is in its signature's block, and `signs`, the owner's signature as it is now.
+ */
+export type CopyNow = { version: string; words: string; mail: string; sign?: string; signs?: string; files: string[]; ours: boolean };
 
 /** Saves kept for one draft at most: of those without an answer the newest. An older one is taken as never to come; its files are remembered (`past`). */
 export const MAX_COPY_PUTS = 20;
@@ -81,12 +85,16 @@ const linkWords = (label: string, url: string): string => (bareLink(decodeEntiti
 export function wordsPrint(html: string | null, text = ""): string {
   let words: string;
   if (html === null) words = splitQuoted(text).main;
-  else {
-    const own = withoutQuoteBlock(withoutSignatureBlock(html) ?? html);
-    words = emailHtmlToText(withoutPictures(own).replace(/&([A-Za-z]+[0-9]*);/g, (m, name: string) => LETTERS.get(name) ?? m), linkWords);
-  }
-  return sha256(words.normalize("NFC").replace(/[\s\u00ad\u200b-\u200f\u2060\ufe0e\ufe0f\ufeff]+/g, ""));
+  else words = htmlWords(withoutQuoteBlock(withoutSignatureBlock(html) ?? html));
+  return lettersPrint(words);
 }
+const htmlWords = (html: string): string => emailHtmlToText(withoutPictures(html).replace(/&([A-Za-z]+[0-9]*);/g, (m, name: string) => LETTERS.get(name) ?? m), linkWords);
+const lettersPrint = (words: string): string => sha256(words.normalize("NFC").replace(/[\s\u00ad\u200b-\u200f\u2060\ufe0e\ufe0f\ufeff]+/g, ""));
+/**
+ *:#32: the same of a signature, or of all that is in a draft's signature block. What a person types under the
+ * signature in Gmail is in that block: more than the signature there is an edit, though the words above it are the same.
+ */
+export const signPrint = (html: string): string => lettersPrint(htmlWords(html));
 /** The same of the Markdown a draft is saved with. */
 export const markdownPrint = (markdown: string): string => wordsPrint(emailHtmlDocument(markdown));
 /** Whom it goes to, in any order, and its subject. */
@@ -101,9 +109,9 @@ export function parseCopyPuts(x: unknown): CopyPuts | null {
   if (!Array.isArray(puts) || puts.length > MAX_COPY_PUTS || (past !== undefined && !isHashes(past, MAX_PAST_FILES)) || (old !== undefined && old !== true)) return null;
   const out: CopyPut[] = [];
   for (const p of puts as Record<string, unknown>[]) {
-    const { words, mail, files, kept, at, version } = p ?? {};
-    if (!isHash(words) || (mail !== undefined && !isHash(mail)) || !isHashes(files, MAX_PUT_FILES) || (kept !== undefined && !isHashes(kept, MAX_PUT_FILES)) || (at !== undefined && !Number.isSafeInteger(at)) || (version !== undefined && typeof version !== "string")) return null;
-    out.push({ words, ...(mail ? { mail } : {}), files, ...(kept?.length ? { kept } : {}), ...(at !== undefined ? { at: at as number } : {}), ...(version ? { version } : {}) });
+    const { words, mail, sign, files, kept, at, version } = p ?? {};
+    if (!isHash(words) || (mail !== undefined && !isHash(mail)) || (sign !== undefined && !isHash(sign)) || !isHashes(files, MAX_PUT_FILES) || (kept !== undefined && !isHashes(kept, MAX_PUT_FILES)) || (at !== undefined && !Number.isSafeInteger(at)) || (version !== undefined && typeof version !== "string")) return null;
+    out.push({ words, ...(mail ? { mail } : {}), ...(sign ? { sign } : {}), files, ...(kept?.length ? { kept } : {}), ...(at !== undefined ? { at: at as number } : {}), ...(version ? { version } : {}) });
   }
   return { puts: out, ...(past?.length ? { past } : {}), ...(old ? { old } : {}) };
 }
@@ -164,7 +172,8 @@ export class CopySave {
     } else {
       // One a version before this one saved, and nobody since: as it wrote it, whatever that was.
       const untouched = !!old && now.ours;
-      const those = untouched ? puts : puts.filter((p) => p.words === now.words && (p.mail ?? now.mail) === now.mail && among(now.files, p.files).all);
+      const signed = (p: CopyPut) => now.sign === undefined || now.sign === now.signs || now.sign === p.sign;
+      const those = untouched ? puts : puts.filter((p) => p.words === now.words && (p.mail ?? now.mail) === now.mail && signed(p) && among(now.files, p.files).all);
       if (!those.length && !untouched) {
         const had = puts.filter((p) => !unanswered(p)).flatMap((p) => p.files);
         return refuse(!send ? CHANGED : earlier(now.files.filter((f) => !had.includes(f))) ? COPY_FILE_UNKNOWN_MESSAGE : COPY_EDITED_MESSAGE);
@@ -174,19 +183,19 @@ export class CopySave {
     }
     const kept = now.files.filter((_, i) => !goes[i]);
     if (send && kept.length && (unsure || earlier(kept))) return refuse(COPY_FILE_UNKNOWN_MESSAGE);
-    this.seen = { words: now.words, mail: now.mail, files: now.files.filter((_, i) => goes[i]), ...(kept.length ? { kept } : {}), version: now.version };
+    this.seen = { words: now.words, mail: now.mail, ...(now.sign ? { sign: now.sign } : {}), files: now.files.filter((_, i) => goes[i]), ...(kept.length ? { kept } : {}), version: now.version };
     return goes;
   }
 
   /** `put` is about to be written, over the draft as look() saw it (or as a new one), with the files that stay on it. Why not, or null. */
-  begin(put: { words: string; mail: string; files: string[] }): CopyRefusal | null {
+  begin(put: { words: string; mail: string; sign?: string; files: string[] }): CopyRefusal | null {
     if (this.unproven !== null && this.unproven !== put.mail) return refuse(this.o.send ? COPY_EDITED_MESSAGE : CHANGED);
     const at = this.o.now?.() ?? Date.now();
     const { seen } = this;
     this.put = { ...put, ...(seen?.kept ? { kept: seen.kept } : {}) };
     if (!seen) return null;
     // The same save again (a Send tried once more) is on the list once.
-    const is = (p: CopyPut) => JSON.stringify([p.words, p.mail, p.files, p.kept ?? []]);
+    const is = (p: CopyPut) => JSON.stringify([p.words, p.mail, p.sign ?? "", p.files, p.kept ?? []]);
     const { puts } = this.before;
     const waiting = puts.filter((p) => unanswered(p) && at - p.at! <= COPY_PUT_KEPT_MS && is(p) !== is(this.put!)).slice(-(MAX_COPY_PUTS - 2));
     const before = withPast({ ...this.before, puts: [seen, ...waiting] }, puts.filter((p) => !waiting.includes(p)).flatMap((p) => p.files));

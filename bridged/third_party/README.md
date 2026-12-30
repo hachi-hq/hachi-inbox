@@ -25,6 +25,7 @@ can be re-copied on upgrade.
     An event's picture comes as a message of its own: `coverEvent` (live) and `putCovers` (history) put it on the event,
     `keepCover` keeps it there when the event is edited. Without its event it stays a message. Call lines: `ConvertMessage`
     and `ConvertEdit` (`events.go`), `convertHistorySyncMessages` (`backfill.go`).
+  - `pkg/connector/login.go`: the log lines of a pairing have the account's IDs, not the whole event (its business name; task #626).
   - `pkg/connector/chatinfo.go` `wrapGroupInfo`: a community's announcement group is read-only for who is not an admin.
   - `pkg/connector/directmedia.go` `unzipSticker`: at most 5 MiB of an animated sticker is read; the limit in `msgconv/wa-sticker.go` `ExtractAnimatedSticker` is on its second file.
 
@@ -260,5 +261,8 @@ can be re-copied on upgrade.
   and small pictures with addresses that can be renewed (`DirectMediaTypeMetaPicture`, `MessageMetadata.Pictures`);
   `PortalMetadata.IsChannel` and `MemberCount`; Messenger's lines by `AdminMsgCtaType`, never by their sentence.
   A group's call says missed, started and video as a call of two does. A file may be 100 MiB (`MaxFileSize`, as `api.MaxMedia`).
+  Log patch (task #626): no names and no message text at info level and above. `messagix/lightspeed/decode.go` `redactForLog`
+  also goes into lists, maps and blobs, and stands on every line that writes what Meta sent; `messagix/dgw/socket.go` (a frame's
+  payload), `connector/handlematrix.go` and `connector/startchat.go` (a whole response). Test: `messagix/lightspeed/redact_hachi_test.go`.
   Drop this copy once upstream lets the caller give the device, resubmits credentials, dials with the
   current proxy, keeps the profile switch's security check typed and says why it asks again.

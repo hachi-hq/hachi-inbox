@@ -20,10 +20,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/rs/zerolog"
-
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/logcode/logtest"
 )
 
 // Everything here runs on made-up people and messages, in a database with the tables macOS 15 makes (the columns read).
@@ -251,7 +250,8 @@ func start(t *testing.T, m *messagesApp, data string) *harness {
 
 func startWith(t *testing.T, m *messagesApp, data string, hands hands) *harness {
 	t.Helper()
-	log := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
+	// In every test here: nobody's number or address is in the inbox's log.
+	log := logtest.New(t, nil, "5550100001", "15550100", bo, "bo=40example")
 	c := &Connector{path: m.path(), contacts: filepath.Join(filepath.Dir(m.dir), "Application Support", "AddressBook"), marker: filepath.Join(data, MarkerFile), mac: m, hands: hands,
 		every: 20 * time.Millisecond, retry: 50 * time.Millisecond,
 		waits: waits{look: 200 * time.Millisecond, words: time.Second, confirm: 2 * time.Second, unsure: 500 * time.Millisecond, slow: 500 * time.Millisecond, fetch: time.Second}}

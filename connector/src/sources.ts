@@ -415,9 +415,23 @@ export function createRouter(o: RouterOptions) {
     });
   }
 
-  async function mark_read(p: Partial<ActionParams<"mark_read">> & { chatID: string }, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"mark_read">>> {
+  /**
+   * Task #634: a thread's reads and unreads one after the other, in the order asked: marking one unread reads it first, so a
+   * read asked right after it (an agent's draft in the thread on screen, with reads told to the apps) would be done before it.
+   */
+  const marking = new Map<string, Promise<unknown>>();
+  function mark_read(p: Partial<ActionParams<"mark_read">> & { chatID: string }, ctx: RequestContext = {}): Promise<Outcome<ActionResult<"mark_read">>> {
+    if (!isOutlookID(p.chatID) && !isMailID(p.chatID)) return b.mark_read(p, ctx);
+    const go = () => markMail(p, ctx);
+    const run = (marking.get(p.chatID) ?? Promise.resolve()).then(go, go);
+    marking.set(p.chatID, run);
+    const over = () => void (marking.get(p.chatID) === run && marking.delete(p.chatID));
+    run.then(over, over);
+    return run;
+  }
+
+  async function markMail(p: Partial<ActionParams<"mark_read">> & { chatID: string }, ctx: RequestContext): Promise<Outcome<ActionResult<"mark_read">>> {
     if (isOutlookID(p.chatID)) return outlookAction(p.chatID, ctx, (s) => s.actions.markRead(p, ctx.signal));
-    if (!isMailID(p.chatID)) return b.mark_read(p, ctx);
     const g = gmailChat(p.chatID, true);
     if ("ok" in g) return g;
     const read = p.read !== false;

@@ -17,6 +17,7 @@
 // come only on stdin and never go to stdout, stderr, argv or env.
 import { randomBytes } from "node:crypto";
 import { mkdirSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { BRIDGED_NETWORKS_ENV, BRIDGED_TOKEN_ENV, CONTAINER, HOSTED_DEVICE_NAME, formatIssues, proxyHost, proxyURL, hostedCommandOutput, hostedProvisionInput, hostedStatusOutput, parse, type HostResult, type Schema } from "@j-inbox/protocol";
 import { bridgedURL, hostedEngine, loadConfig, saveConfig, validateCloudURL } from "../config.ts";
 import { DataKeyError, readDataKey } from "../hosted/sealed-secrets.ts";
@@ -268,7 +269,7 @@ async function supervise(ctx: Ctx, log: (line: string) => void): Promise<number>
   const execve = runOverrides.execve !== undefined ? runOverrides.execve : runOverrides.spawn ? null : realExecve;
   if (execve && deps.env.HACHI_SUPERVISOR !== "bun") {
     // hachi-supervise gives every child its own environment: the proxy goes to both, and out of every line.
-    const spec = { children: [{ name: plan.engine.name, cmd: plan.engine.cmd }, { name: connector.name, cmd: connector.cmd, waitsOn: connector.waitsOn }], redactEnv: [BRIDGED_TOKEN_ENV, META_PROXY_ENV, ...(plan.engine.env?.[META_PROXY_BACKUP_ENV] ? [META_PROXY_BACKUP_ENV] : [])] };
+    const spec = { children: [{ name: plan.engine.name, cmd: plan.engine.cmd }, { name: connector.name, cmd: connector.cmd, waitsOn: connector.waitsOn }], redactEnv: [BRIDGED_TOKEN_ENV, META_PROXY_ENV, ...(plan.engine.env?.[META_PROXY_BACKUP_ENV] ? [META_PROXY_BACKUP_ENV] : [])], logKeyFile: join(plan.dataDir, "log.key") };
     const env: Record<string, string> = {};
     for (const [k, v] of Object.entries(plan.engine.env ?? plan.connectorEnv)) if (v !== undefined && k !== SUPERVISE_SPEC_ENV) env[k] = v;
     env[SUPERVISE_SPEC_ENV] = JSON.stringify(spec);
@@ -289,7 +290,8 @@ async function supervise(ctx: Ctx, log: (line: string) => void): Promise<number>
       connector,
     ],
     // The bridged token is ours, not a shape redactLine knows: taken out of every child's line by value.
-    spawn: runOverrides.spawn ?? realSpawn((l) => deps.out(plan.secrets.reduce((line, s) => line.split(s).join("[redacted]"), l))),
+    // hachi-bridged's lines say who and which chat; only hachi-supervise makes codes of that, so here they are left out.
+    spawn: runOverrides.spawn ?? realSpawn((l) => l.startsWith(`[${plan.engine.name}] `) || deps.out(plan.secrets.reduce((line, s) => line.split(s).join("[redacted]"), l))),
     log,
     ...runOverrides.supervisor,
   });

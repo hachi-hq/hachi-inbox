@@ -14,6 +14,7 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/linkedin"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/testlog"
 )
 
 // A browser's sign-in needs LinkedIn's cookies only (task #363). X-LI-Track and X-LI-Page-Instance come from
@@ -26,7 +27,7 @@ func TestCookieSignInNeedsOnlyTheCookies(t *testing.T) {
 	t.Setenv(bridges.MetaProxyEnv, proxy.URL)
 	t.Cleanup(func() { _ = linkedingo.SetProxy("") })
 	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: token, Networks: []bridges.Network{linkedin.Network()},
-		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.ErrorLevel)})
+		Log: testlog.New(t, zerolog.ErrorLevel)})
 	if err != nil {
 		t.Fatal(err)
 	}

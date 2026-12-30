@@ -91,7 +91,7 @@ func (m *MetaClient) CreateGroup(ctx context.Context, params *bridgev2.GroupCrea
 	if err != nil {
 		return nil, wrapMetaRespError(err)
 	} else if len(resp.LSIssueNewError) > 0 {
-		zerolog.Ctx(ctx).Warn().Any("data", resp).Msg("Server rejected group creation")
+		zerolog.Ctx(ctx).Warn().Int("errors", len(resp.LSIssueNewError)).Msg("Server rejected group creation") // Hachi patch: not the response, which can hold names
 		issueErr := resp.LSIssueNewError[0]
 		msg := issueErr.ErrorMessage
 		if msg == "" {

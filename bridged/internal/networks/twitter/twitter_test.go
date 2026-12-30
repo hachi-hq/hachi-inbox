@@ -20,6 +20,7 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/twitter"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/testlog"
 )
 
 const token = "test-token-0123456789"
@@ -62,7 +63,7 @@ func TestTwitterStartsAndOffersFlows(t *testing.T) {
 		t.Fatalf("settings not applied: %+v", tc.Config)
 	}
 	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: token, Networks: []bridges.Network{n},
-		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)})
+		Log: testlog.New(t, zerolog.WarnLevel)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -175,7 +176,7 @@ func header(h [][2]string, name string) string {
 // through the app presents as that browser (its user agent, no Chrome client hints), the first with those cookies.
 func TestClientHTTPSignIn(t *testing.T) {
 	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: token, Networks: []bridges.Network{twitter.Network()},
-		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)})
+		Log: testlog.New(t, zerolog.WarnLevel)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -330,7 +331,7 @@ func TestClientHTTPSignIn(t *testing.T) {
 // step again, which nobody could answer.
 func TestPhoneLeavesAfterTheWebsite(t *testing.T) {
 	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: token, Networks: []bridges.Network{twitter.Network()},
-		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.ErrorLevel)})
+		Log: testlog.New(t, zerolog.ErrorLevel)})
 	if err != nil {
 		t.Fatal(err)
 	}

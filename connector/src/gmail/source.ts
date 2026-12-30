@@ -64,11 +64,11 @@ import { DraftCopies, refOf, type DraftCopy } from "./draft-copies.ts";
 import { activityMs, charsetOfPart, forwardParts, header, htmlParts, inlineHtmlOf, isDraft, mapGmailMessage, mapGmailThread, messageBody, messageHtml, partsByContentId, primaryAsk, primaryListAnswersAsk, threadLabels, threadMessages, type GMessage, type GPart, type GThread } from "./map.ts";
 import { cidReferences, imageDataUri, inlineCidImages, shownIfDiffers } from "./email-html.ts";
 import { emailMarkdownToText } from "@j-inbox/protocol/email-markdown";
-import { b64urlToBytes, buildMessage, decodeCharset, emailHtmlToText, forwardSubject, forwardText, headerText, madeHere, parseAddressList, rawForGmail, replyAllRecipients, replyReferences, replySenderRecipients, replySubject, signatureText, signedText, splitQuoted, withoutSignatureBlock, type OutgoingFile } from "./mime.ts";
+import { b64urlToBytes, besideSignature, buildMessage, decodeCharset, emailHtmlToText, forwardSubject, forwardText, headerText, insideSignature, madeHere, parseAddressList, rawForGmail, replyAllRecipients, replyReferences, replySenderRecipients, replySubject, signatureText, signedText, splitQuoted, withoutSignatureBlock, type OutgoingFile } from "./mime.ts";
 import { sniffImageType } from "../media.ts";
 import { GMAIL_BATCH_SIZE } from "./batch.ts";
 import { ThreadMetaCache, keptThread } from "./meta-cache.ts";
-import { filePrint, mailPrint, markdownPrint, wordsPrint, type CopyNow, type CopySave } from "./mirror-copy.ts";
+import { filePrint, mailPrint, markdownPrint, signPrint, wordsPrint, type CopyNow, type CopySave } from "./mirror-copy.ts";
 import { accountAddresses, ownSendName, ownSignature, setOwnSignatures, signaturesOf } from "./own.ts";
 
 /** Authentication-Results: whether Gmail found the sender's domain passed DMARC (map.ts dmarcPassed), for the list's sender pictures. */
@@ -259,7 +259,7 @@ export function listFilterFor(p: Partial<ActionParams<"list_chats">>, email?: st
  * Task #356: what an email the owner writes in Hachi may carry beyond a reply's text and one file: their own To and Cc
  * (a reply's, in place of the thread's people), Bcc, several files, a subject, and whether it is a Gmail draft.
  */
-/** `signature` (task #507): the owner's Gmail signature, under the words of an email that goes now (never a draft kept in Drafts). */
+/** `signature` (task #507): the owner's Gmail signature, under the words of an email that goes now, or of a draft kept in Drafts (:#32). */
 export type MailExtra = { to?: string[]; cc?: string[]; bcc?: string[]; subject?: string; files?: OutgoingFile[]; draft?: boolean; signature?: string };
 
 /** Task #356: a Gmail draft's content as the page saves it (email_draft_save, a send with mailDraftId). */
@@ -870,11 +870,22 @@ export function createGmailSource(o: {
   }
 
   async function markRead(threadId: string, read: boolean, messageID: string | undefined, ctx: RequestContext): Promise<Out<null>> {
-    if (!messageID || !read) return modifyThread(threadId, read ? [] : ["UNREAD"], read ? ["UNREAD"] : [], ctx);
-    // Read up to one message: every message of the thread up to and including it.
+    if (!messageID && read) return modifyThread(threadId, [], ["UNREAD"], ctx);
     const t = await client.get(client.path(["threads", threadId], { format: "minimal" }), opts(ctx));
     if (!t.ok) return t;
     const msgs = threadMessages(t.body as GThread);
+    if (!read) {
+      // Task #634: unread is one email, not every one (a thread of 8 said "8 unread"): the newest in the inbox from someone else
+      // (Gmail's `is:unread in:inbox` goes by each email), else in the inbox, else from someone else, else the newest. Unread already: nothing.
+      const has = (m: GMessage, l: string) => (m.labelIds ?? []).includes(l);
+      const inbox = msgs.filter((m) => has(m, "INBOX"));
+      const some = [inbox.filter((m) => !has(m, "SENT")), inbox, msgs.filter((m) => !has(m, "SENT")), msgs].find((x) => x.length);
+      if (!some) return modifyThread(threadId, ["UNREAD"], [], ctx);
+      if (some.some((m) => has(m, "UNREAD"))) return { ok: true, data: null };
+      const r = await client.write(client.path(["messages", some.at(-1)!.id!, "modify"]), { addLabelIds: ["UNREAD"] }, opts(ctx));
+      return r.ok ? { ok: true, data: null } : r;
+    }
+    // Read up to one message: every message of the thread up to and including it.
     const idx = msgs.findIndex((m) => m.id === messageID);
     if (idx < 0) return fail("NOT_FOUND", "That message is not in this email thread.");
     for (const m of msgs.slice(0, idx + 1)) {
@@ -893,6 +904,8 @@ export function createGmailSource(o: {
    * under a new email, and here under replies and forwards too (2026-12-17: every email Hachi sends carries it;
    * an account with no signature in Gmail sends as before). Read from Gmail again when the last read is older than
    * SIGNATURE_FRESH_MS; a Gmail that does not answer leaves the one known.
+   *:#32: a draft kept in Drafts has it too, as Gmail's own has: Gmail adds none when the owner presses Send
+   * there. Opened here it comes back without it (getDraft), and a send from here builds the whole email again, so it signs once.
    */
   let signatureReadAt = -Infinity;
   async function signature(ctx: RequestContext): Promise<string> {
@@ -990,7 +1003,8 @@ export function createGmailSource(o: {
   }
 
   async function draftReply(threadId: string, text: string, ctx: RequestContext): Promise<Out<null>> {
-    const b = await buildReply(threadId, text, undefined, ctx, true);
+    const sig = await signature(ctx);
+    const b = await buildReply(threadId, text, undefined, ctx, true, undefined, true, sig ? { signature: sig } : {});
     if (!b.ok) return b;
     const r = await client.write(client.path(["drafts"]), { message: { raw: b.data.raw, threadId } }, opts(ctx));
     return r.ok ? { ok: true, data: null } : r;
@@ -1296,11 +1310,11 @@ export function createGmailSource(o: {
 
   // ---- Task #356: Gmail drafts (users.drafts.*), several files, recipient suggestions ----
 
-  /** The Markdown of the drafts saved from here (the plain part Gmail keeps is its words without the marks). Memory only, bounded. */
-  const draftWords = new Map<string, string>();
-  const keepWords = (draftId: string, text: string) => {
+  /** The Markdown of the drafts saved from here (the plain part Gmail keeps is its words without the marks), and the signature each has. Memory only, bounded. */
+  const draftWords = new Map<string, { text: string; sig: string }>();
+  const keepWords = (draftId: string, text: string, sig: string) => {
     draftWords.delete(draftId);
-    draftWords.set(draftId, text);
+    draftWords.set(draftId, { text, sig });
     while (draftWords.size > DRAFT_WORDS_KEPT) draftWords.delete(draftWords.keys().next().value!);
   };
   /**
@@ -1432,9 +1446,12 @@ export function createGmailSource(o: {
       if (!copy) return { ok: true, data: { base, kept } };
       // Task #610: an agent's: by its own list of what was put on it from here, the saves never answered among it.
       const p = d.data.payload;
+      const html = messageHtml(p);
+      const inside = html === null ? null : insideSignature(html);
       const was: CopyNow = {
         version: id,
-        words: wordsPrint(messageHtml(p), messageBody(p) ?? ""),
+        words: wordsPrint(html, messageBody(p) ?? ""),
+        ...(inside !== null ? { sign: signPrint(inside), signs: signPrint(ownSignature(email)) } : {}),
         mail: mailPrint({ to: peopleOf(p, "To"), cc: peopleOf(p, "Cc"), bcc: peopleOf(p, "Bcc"), subject: headerText(header(p, "Subject"), MAX_EMAIL_SUBJECT_LENGTH) }),
         files: kept.map((k) => filePrint({ fileName: k.file.fileName, bytes: k.bytes })),
         ours: madeHere(header(p, "Content-Type")),
@@ -1458,7 +1475,7 @@ export function createGmailSource(o: {
   const peopleOf = (payload: GPart | undefined, name: string) => addresses(parseAddressList(header(payload, name)));
 
   /** Task #610: an agent's draft is about to be written or sent: null (it changed since it was read: read it anew), or why not, or go. */
-  async function copyGoes(copy: CopySave | undefined, c: DraftContent, m: DraftMail, was: CopyNow | undefined, ctx: RequestContext): Promise<Out<true> | null> {
+  async function copyGoes(copy: CopySave | undefined, c: DraftContent, sig: string, m: DraftMail, was: CopyNow | undefined, ctx: RequestContext): Promise<Out<true> | null> {
     if (!copy) return { ok: true, data: true };
     if (c.draftId) {
       const v = await draftMessage(c.draftId, "minimal", ctx);
@@ -1466,7 +1483,7 @@ export function createGmailSource(o: {
       if (v.data.id !== was!.version) return null;
     }
     const { head, added } = m;
-    return copy.begin({ words: markdownPrint(c.text), mail: mailPrint({ to: head.to, cc: head.cc, bcc: c.bcc ?? [], subject: headerText(head.subject, MAX_EMAIL_SUBJECT_LENGTH) }), files: added.map(filePrint) }) ?? { ok: true, data: true };
+    return copy.begin({ words: markdownPrint(c.text), ...(sig ? { sign: signPrint(sig) } : {}), mail: mailPrint({ to: head.to, cc: head.cc, bcc: c.bcc ?? [], subject: headerText(head.subject, MAX_EMAIL_SUBJECT_LENGTH) }), files: added.map(filePrint) }) ?? { ok: true, data: true };
   }
 
   /** ...and `run` again while it says null, COPY_TRIES times at most. */
@@ -1542,6 +1559,7 @@ export function createGmailSource(o: {
 
   async function writeDraft(c: DraftContent, unsettled: boolean, ctx: RequestContext, copy?: CopySave): Promise<Out<MailDraftView & { messageId: string }> | null> {
     const { draftId } = c;
+    const sig = await signature(ctx);
     let kept: KeptFile[] = [];
     let base: DraftCopy | null = null;
     let was: CopyNow | undefined;
@@ -1551,9 +1569,9 @@ export function createGmailSource(o: {
       if (!b.data) return unsent(fail("CONFLICT", DRAFT_UNSAVED_MESSAGE));
       ({ base, kept, was } = b.data);
     }
-    const m = await draftMail(c, kept, "", ctx, copy);
+    const m = await draftMail(c, kept, sig, ctx, copy);
     if (!m.ok) return m;
-    const go = await copyGoes(copy, c, m.data, was, ctx);
+    const go = await copyGoes(copy, c, sig, m.data, was, ctx);
     if (!go?.ok) return go && draftId && go.error.code === "NOT_FOUND" ? notThere(draftId, go) : go;
     const { message, head, files, view } = m.data;
     let answered: ((copy?: DraftCopy) => void) | null = null;
@@ -1585,7 +1603,7 @@ export function createGmailSource(o: {
     } catch {
       return fail("UNKNOWN_OUTCOME", "Gmail took the draft, but this computer couldn't note it. Look in Drafts before saving again.");
     }
-    keepWords(id, c.text);
+    keepWords(id, c.text, sig);
     keepFiles(id, msg.id, files);
     return {
       ok: true,
@@ -1634,17 +1652,22 @@ export function createGmailSource(o: {
     const real = threadMessages(t.body as GThread);
     const inReplyTo = header(m.payload, "In-Reply-To").trim();
     const replyTo = real.length ? (real.find((x) => header(x.payload, "Message-ID").trim() === inReplyTo) ?? real.at(-1)!).id : undefined;
-    // Task #507: a draft with the signature in it (begun in Gmail, or one whose send from an older version did not go through): its words
-    // alone come back, by the block the signature is in, so the next send does not sign twice.
+    // Task #507: a draft with the signature in it (saved from here, or begun in Gmail): its words alone come back, by the block the
+    // signature is in, so the next send does not sign twice. Task #633: nor the empty lines Gmail puts above and below them as it
+    // saves a draft of ours.:#32: by that block too the Markdown saved from here is known again when the owner has
+    // another signature in Gmail since; and what they typed there under the signature, which Gmail puts in the block, comes under the words.
     const html = messageHtml(m.payload);
     const bare = html === null ? null : withoutSignatureBlock(html);
     const plain = sanitizeText(messageBody(m.payload) ?? "");
-    const saved = draftWords.get(draftId);
+    const own = bare === null ? null : sanitizeText(emailHtmlToText(bare));
+    const { text: saved, sig: savedSig = "" } = draftWords.get(draftId) ?? {};
     const sig = ownSignature(email);
-    const words =
-      saved !== undefined && (sameWords(emailMarkdownToText(saved), plain) || (sig !== "" && sameWords(signedText(emailMarkdownToText(saved), sig), plain)))
+    const more = html === null ? "" : sanitizeText(besideSignature(insideSignature(html) ?? "", [savedSig, sig]));
+    const above =
+      saved !== undefined && (sameWords(emailMarkdownToText(saved), plain) || (sig !== "" && sameWords(signedText(emailMarkdownToText(saved), sig), plain)) || (own !== null && sameWords(emailMarkdownToText(saved), own)))
         ? saved
-        : unsigned(splitQuoted(bare !== null ? sanitizeText(emailHtmlToText(bare)) : plain).main, sig).replace(/\s+$/, "");
+        : unsigned(splitQuoted(own ?? plain).main, sig).replace(/^\s*\n/, "").replace(/\s+$/, "");
+    const words = more ? `${above}${above.trim() ? "\n\n" : ""}${more}` : above;
     const at = Number(m.internalDate);
     const files = (await draftFilesOf(m.payload)).map((f) => f.file);
     copies.read(copyKey(draftId), was, m.id!, files.map((f) => f.ref));
@@ -1712,7 +1735,7 @@ export function createGmailSource(o: {
    * thread proves nothing: it may be one more they wrote.
    */
   async function sendDraftAs(c: DraftContent & { draftId: string }, ctx: RequestContext, unsettled = false, copy?: CopySave): Promise<Out<{ id: string; threadId: string }>> {
-    // Task #507: only what goes carries the signature (a draft kept in Drafts never does: getDraft).
+    // Task #507: the signature as it is now; the one saved on the draft goes with the rest of it.
     const sig = await signature(ctx);
     return inTurn(c.draftId, DRAFT_UNSURE_MESSAGE, ctx, () => tries(async (): Promise<Out<{ id: string; threadId: string }> | null> => {
       const b = await draftBase(c, unsettled, ctx, copy);
@@ -1720,7 +1743,7 @@ export function createGmailSource(o: {
       if (!b.data) return unsent(fail("CONFLICT", DRAFT_UNSURE_MESSAGE));
       const m = await draftMail(c, b.data.kept, sig, ctx, copy);
       if (!m.ok) return m;
-      const go = await copyGoes(copy, c, m.data, b.data.was, ctx);
+      const go = await copyGoes(copy, c, sig, m.data, b.data.was, ctx);
       if (!go?.ok) return go && go.error.code === "NOT_FOUND" ? notThere(c.draftId, fail("NOT_FOUND", DRAFT_GONE_MESSAGE)) : go;
       const key = copyKey(c.draftId);
       let answered: () => void;

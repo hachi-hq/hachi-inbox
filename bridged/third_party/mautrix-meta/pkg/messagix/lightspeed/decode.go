@@ -2,6 +2,7 @@ package lightspeed
 
 import (
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"reflect"
 	"strconv"
@@ -43,7 +44,7 @@ func (ls *LightSpeedDecoder) Decode(data interface{}) interface{} {
 		for _, blockData := range stepData {
 			stepDataArr, ok := blockData.([]interface{})
 			if !ok {
-				badGlobalLog.Warn().Any("block_data", blockData).Msg("Failed to decode block data")
+				badGlobalLog.Warn().Any("block_data", redactForLog(blockData)).Msg("Failed to decode block data")
 				continue
 			}
 			ls.Decode(stepDataArr)
@@ -67,13 +68,13 @@ func (ls *LightSpeedDecoder) Decode(data interface{}) interface{} {
 	case STORE_ARRAY:
 		key, ok := stepData[0].(float64)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Bad step data in STORE_ARRAY")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Bad step data in STORE_ARRAY")
 			return nil
 		}
 
 		shouldStore, ok := stepData[1].(float64)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Bad step data in STORE_ARRAY")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Bad step data in STORE_ARRAY")
 			return nil
 		}
 
@@ -89,7 +90,7 @@ func (ls *LightSpeedDecoder) Decode(data interface{}) interface{} {
 	case CALL_STORED_PROCEDURE:
 		referenceName, ok := stepData[0].(string)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Unexpected step data in CALL_STORED_PROCEDURE (expected string)")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Unexpected step data in CALL_STORED_PROCEDURE (expected string)")
 			return nil
 		}
 		ls.handleStoredProcedure(referenceName, stepData[1:])
@@ -98,12 +99,12 @@ func (ls *LightSpeedDecoder) Decode(data interface{}) interface{} {
 	case I64_FROM_STRING:
 		strVal, ok := stepData[0].(string)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Unexpected step data in I64_FROM_STRING (expected string)")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Unexpected step data in I64_FROM_STRING (expected string)")
 			return nil
 		}
 		i64, err := strconv.ParseInt(strVal, 10, 64)
 		if err != nil {
-			badGlobalLog.Err(err).Any("input_data", stepData[0]).Msg("[I64_FROM_STRING] failed to convert string to int64")
+			badGlobalLog.Err(errors.Unwrap(err)).Any("input_data", redactForLog(strVal)).Msg("[I64_FROM_STRING] failed to convert string to int64")
 			return 0
 		}
 		return i64
@@ -111,7 +112,7 @@ func (ls *LightSpeedDecoder) Decode(data interface{}) interface{} {
 		statement := stepData[0]
 		result, ok := ls.Decode(statement).(int64)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Failed to decode statement in IF")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Failed to decode statement in IF")
 			return nil
 		}
 		if result > 0 {
@@ -124,7 +125,7 @@ func (ls *LightSpeedDecoder) Decode(data interface{}) interface{} {
 	case NOT:
 		val, ok := ls.Decode(stepData[0]).(int64)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Unexpected step data in NOT (expected int64)")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Unexpected step data in NOT (expected int64)")
 			return nil
 		}
 		// TODO why is this just returning the value?
@@ -132,21 +133,21 @@ func (ls *LightSpeedDecoder) Decode(data interface{}) interface{} {
 	case NATIVE_OP_CURRENT_TIME:
 		return time.Now().UnixMilli()
 	case CALL_NATIVE_OPERATION:
-		badGlobalLog.Warn().Any("step_data", stepData).Msg("Call native operation")
+		badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Call native operation")
 		return nil
 	case NATIVE_OP_MAP_CREATE:
 		return make(map[string]interface{}, 0)
 	case NATIVE_OP_MAP_SET:
 		mapToUpdate, ok := ls.Decode(stepData[0]).(map[string]interface{})
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Unexpected step data in NATIVE_OP_MAP_SET (expected map)")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Unexpected step data in NATIVE_OP_MAP_SET (expected map)")
 			return nil
 		}
 		mapKey := ls.Decode(stepData[1])
 		mapVal := ls.Decode(stepData[2])
 		mapKeyStr, ok := mapKey.(string)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Map set contains non-string key")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Map set contains non-string key")
 			mapKeyStr = fmt.Sprintf("%v", mapKey)
 		}
 		mapToUpdate[mapKeyStr] = mapVal
@@ -155,14 +156,14 @@ func (ls *LightSpeedDecoder) Decode(data interface{}) interface{} {
 	case NATIVE_OP_ARRAY_APPEND:
 		decodedArr, ok := ls.Decode(stepData[0]).([]any)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Unexpected step data in NATIVE_OP_ARRAY_APPEND (expected array)")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Unexpected step data in NATIVE_OP_ARRAY_APPEND (expected array)")
 			return nil
 		}
 		return append(decodedArr, ls.Decode(stepData[1]))
 	case NATIVE_OP_ARRAY_GET_SIZE:
 		decodedArr, ok := ls.Decode(stepData[0]).([]any)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Unexpected step data in NATIVE_OP_ARRAY_GET_SIZE (expected array)")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Unexpected step data in NATIVE_OP_ARRAY_GET_SIZE (expected array)")
 			return nil
 		}
 		return len(decodedArr)
@@ -172,41 +173,41 @@ func (ls *LightSpeedDecoder) Decode(data interface{}) interface{} {
 	case I64_ADD:
 		first, ok := ls.Decode(stepData[0]).(int64)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Unexpected step data in I64_ADD (expected int64)")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Unexpected step data in I64_ADD (expected int64)")
 			return nil
 		}
 		second, ok := ls.Decode(stepData[1]).(int64)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Unexpected step data in I64_ADD (expected int64)")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Unexpected step data in I64_ADD (expected int64)")
 			return nil
 		}
 		return first + second
 	case I64_EQUAL:
 		first, ok := ls.Decode(stepData[0]).(int64)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Unexpected step data in I64_EQUAL (expected int64)")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Unexpected step data in I64_EQUAL (expected int64)")
 			return nil
 		}
 		second, ok := ls.Decode(stepData[1]).(int64)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Unexpected step data in I64_EQUAL (expected int64)")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Unexpected step data in I64_EQUAL (expected int64)")
 			return nil
 		}
 		return first == second
 	case TO_BLOB:
 		blobBase64, ok := stepData[0].(string)
 		if !ok {
-			badGlobalLog.Warn().Any("step_data", stepData).Msg("Unexpected step data in TO_BLOB (expected string)")
+			badGlobalLog.Warn().Any("step_data", redactForLog(stepData)).Msg("Unexpected step data in TO_BLOB (expected string)")
 			return nil
 		}
 		blob, err := base64.StdEncoding.DecodeString(blobBase64)
 		if err != nil {
-			badGlobalLog.Err(err).Str("blob_base64", blobBase64).Msg("Failed to decode blob")
+			badGlobalLog.Err(err).Any("blob_base64", redactForLog(blobBase64)).Msg("Failed to decode blob")
 			return nil
 		}
 		return blob
 	default:
-		badGlobalLog.Error().Int("step_type", int(stepType)).Any("step_data", stepData).Msg("Got unknown step type")
+		badGlobalLog.Error().Int("step_type", int(stepType)).Any("step_data", redactForLog(stepData)).Msg("Got unknown step type")
 	}
 
 	return nil
@@ -353,7 +354,7 @@ func (ls *LightSpeedDecoder) handleStoredProcedure(referenceName string, data []
 				unrecMap := unrec.Interface().(map[int]any)
 				unrecMap[i] = item
 			} else {
-				badGlobalLog.Warn().Str("struct_name", depFieldsType.Name()).Int("index", i).Any("item", item).Type("item_type", item).Msg("Found unknown non-nil field")
+				badGlobalLog.Warn().Str("struct_name", depFieldsType.Name()).Int("index", i).Any("item", redactForLog(item)).Type("item_type", item).Msg("Found unknown non-nil field")
 			}
 		}
 	}
@@ -362,9 +363,33 @@ func (ls *LightSpeedDecoder) handleStoredProcedure(referenceName string, data []
 }
 
 func redactForLog(val any) any {
-	strVal, isString := val.(string)
-	if badGlobalLog.Logger.GetLevel() != zerolog.TraceLevel && isString && len(strVal) > 0 {
-		return "<redacted string>"
+	if badGlobalLog.Logger.GetLevel() == zerolog.TraceLevel {
+		return val
+	}
+	return redact(val)
+}
+
+// Hachi patch: also the strings inside lists and maps, and blobs.
+func redact(val any) any {
+	switch v := val.(type) {
+	case string:
+		if len(v) > 0 {
+			return "<redacted string>"
+		}
+	case []byte:
+		return "<redacted bytes>"
+	case []any:
+		list := make([]any, len(v))
+		for i, item := range v {
+			list[i] = redact(item)
+		}
+		return list
+	case map[string]any:
+		items := make([]any, 0, len(v))
+		for _, item := range v {
+			items = append(items, redact(item))
+		}
+		return map[string]any{"<redacted keys>": items}
 	}
 	return val
 }

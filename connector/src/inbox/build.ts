@@ -60,15 +60,15 @@ export const RECHECK_RECENT_MS = 3 * 24 * 3600_000;
 export const RECHECK_RECENT_MAX = 100;
 
 export class FirstBuild {
-  private running = false;
-  private again = false;
   private rechecking = false;
   private recheckAgain = false;
   private stopped = false;
-  private retryTimer?: ReturnType<typeof setTimeout>;
-  private failures = 0;
+  /** Per source that failed: how often in a row, and its next try. */
+  private readonly retries = new Map<string, { failures: number; timer: ReturnType<typeof setTimeout> }>();
   /** Sources to walk again from the start (rewalkAccount): a walk of one under way stops. */
-  private rewalk = new Set<string>();
+  private readonly rewalk = new Set<string>();
+  /** Sources being walked now; true: asked for again meanwhile. */
+  private readonly walking = new Map<string, boolean>();
   /** Per progress key, bumped when it is forgotten (forgetAccount): a walk started before stops and saves nothing more. */
   private readonly forgotten = new Map<string, number>();
   private readonly now: () => number;
@@ -93,14 +93,14 @@ export class FirstBuild {
     return this.sources().every((s) => this.progress(s.key).done);
   }
 
-  /** Run again: a new Gmail account, or a source that failed. */
+  /**
+   * Walk what is left of every source: at the start, for a new Gmail account, for one that failed. Each on its own, side by
+   * side: Beeper's may wait for its first sync, as long as that takes.
+   */
   kick() {
     if (this.stopped) return;
-    if (this.running) {
-      this.again = true;
-      return;
-    }
-    void this.loop();
+    for (const s of this.sources()) void this.build(s.key);
+    this.finish();
   }
 
   /**
@@ -190,13 +190,16 @@ export class FirstBuild {
   forgetAccount(email: string) {
     const key = `build:gmail:${email}`;
     this.forgotten.set(key, (this.forgotten.get(key) ?? 0) + 1);
+    this.noRetry(key);
     if (this.o.db.isOpen) this.o.db.setMeta(key, null);
+    // It may have been the last one not built.
+    this.finish();
   }
 
   /**
-   * Gmail could no longer say what changed in this account (its history position expired): its window is walked again
+   * The account's changes were not told one by one (Inbox.rereadGmail): its window is walked again
    * from the start, and the threads not kept (new mail) are read. A walk of it under way stops without saving where it
-   * was (its pages were listed before), and the next round starts it again.
+   * was (its pages were listed before), and starts again at once.
    */
   rewalkAccount(email: string) {
     const key = `build:gmail:${email}`;
@@ -207,7 +210,7 @@ export class FirstBuild {
 
   stop() {
     this.stopped = true;
-    clearTimeout(this.retryTimer);
+    for (const r of this.retries.values()) clearTimeout(r.timer);
   }
 
   private progress(key: string): Progress {
@@ -256,45 +259,45 @@ export class FirstBuild {
     return out;
   }
 
-  private async loop() {
-    this.running = true;
-    try {
-      do {
-        this.again = false;
-        let failed = false;
-        // The sources side by side: a Gmail account connected while Beeper is still being read (or
-        // waited for) is read now, not after it.
-        await Promise.all(
-          this.sources().map(async (s) => {
-            if (this.stopped || !this.o.db.isOpen) return;
-            this.rewalk.delete(s.key);
-            const p = this.progress(s.key);
-            if (p.done) return;
-            try {
-              await s.walk(p);
-            } catch {
-              failed = true;
-              this.o.log?.(`inbox: the first build of a source failed; trying again later`);
-            }
-          }),
-        );
-        if (this.stopped || !this.o.db.isOpen) return;
-        if (failed) this.retryLater();
-        else this.failures = 0;
-      } while (this.again && !this.stopped);
-    } finally {
-      this.running = false;
-    }
-    if (!this.stopped && this.done && this.o.db.isOpen && !this.o.db.meta("build.done")) {
-      this.o.db.setMeta("build.done", new Date(this.now()).toISOString());
-      this.o.log?.(`inbox: first build done (${this.o.db.chatCount()} chats)`);
-    }
+  /** One source's walk, and at once again when it was asked for meanwhile (to walk it again, or removed and connected again). */
+  private async build(key: string) {
+    if (this.walking.has(key)) return void this.walking.set(key, true);
+    do {
+      this.walking.set(key, false);
+      this.rewalk.delete(key);
+      // As it is now: a removed account is not walked, one connected again is walked with its new link.
+      const s = this.sources().find((x) => x.key === key);
+      const p = this.progress(key);
+      if (!s || p.done || this.stopped || !this.o.db.isOpen) break;
+      try {
+        await s.walk(p);
+        this.noRetry(key);
+      } catch {
+        this.o.log?.(`inbox: the first build of a source failed; trying again later`);
+        this.retryLater(key);
+      }
+    } while (this.walking.get(key));
+    this.walking.delete(key);
+    this.finish();
   }
 
-  private retryLater() {
-    clearTimeout(this.retryTimer);
-    const wait = Math.min(this.o.maxRetryMs ?? 30 * 60_000, (this.o.retryMs ?? 60_000) * 2 ** this.failures++);
-    this.retryTimer = setTimeout(() => this.kick(), wait);
+  private finish() {
+    if (this.stopped || !this.o.db.isOpen || !this.done || this.o.db.meta("build.done")) return;
+    this.o.db.setMeta("build.done", new Date(this.now()).toISOString());
+    this.o.log?.(`inbox: first build done (${this.o.db.chatCount()} chats)`);
+  }
+
+  private retryLater(key: string) {
+    if (this.stopped) return;
+    const { failures, timer } = this.retries.get(key) ?? { failures: 0 };
+    clearTimeout(timer);
+    const wait = Math.min(this.o.maxRetryMs ?? 30 * 60_000, (this.o.retryMs ?? 60_000) * 2 ** failures);
+    this.retries.set(key, { failures: failures + 1, timer: setTimeout(() => void this.build(key), wait) });
+  }
+
+  private noRetry(key: string) {
+    clearTimeout(this.retries.get(key)?.timer);
+    this.retries.delete(key);
   }
 
   private async pace() {

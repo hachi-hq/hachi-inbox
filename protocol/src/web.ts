@@ -592,6 +592,8 @@ export function legalRedirectOf(pathname: string): string | null {
 
 /** Sign out: expire the session cookie (expiredSessionCookie), drop the server-side session, send LOGOUT_RESPONSE_HEADERS. CSRF header required. */
 export const AUTH_LOGOUT = { method: "POST", path: "/auth/logout" } as const;
+/** In a seat (seat.ts), on the answer: "1" when the browser's own tabs were signed out with it (its last seat of that account), so the page drops what they kept. */
+export const AUTH_LOGOUT_TABS_HEADER = "x-hachi-tabs-out";
 
 /** `lane: "avatar"`: a picture of a person or a chat, in the room's avatar lane (media-lanes.ts); absent: a file. */
 export const mediaRequest = object({ url: assetUrl(), lane: optional(literal("avatar")) });

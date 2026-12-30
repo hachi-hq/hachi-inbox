@@ -24,6 +24,7 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/egress"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/egress/egresstest"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/fakenet"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/testlog"
 )
 
 // pushServer is a network's live server: it numbers its messages, pushes them over a websocket, and keeps them for a
@@ -145,7 +146,7 @@ func startBehind(t *testing.T, opts egress.Options, more ...bridges.Network) *be
 	t.Helper()
 	b := &behindProxies{}
 	dir := t.TempDir()
-	log := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
+	log := testlog.New(t, zerolog.WarnLevel)
 	opts.DataDir, opts.Log = dir, log
 	var err error
 	if b.eg, err = egress.Start(opts); err != nil {

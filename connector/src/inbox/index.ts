@@ -68,11 +68,12 @@ export type Inbox = SyncHooks & {
   onEvent(f: EventFrame): void;
   /**
    * Gmail could no longer say what changed in this account (its history position expired: a week off, a long
-   * reconnect). What changed meanwhile (mail archived, read or deleted elsewhere, more new mail than the poller's resync
-   * names) would stay wrong here for good: every thread kept for the account is read again in the background, and its
-   * window is walked again for the threads not kept. Marked in inbox.db until those reads are done: a restart goes on.
+   * reconnect), or so much changed at once that no event names it (task #625: poller.ts BULK_THREADS). It (mail archived,
+   * read or deleted elsewhere, more new mail than the poller's resync names) would stay wrong here for good: every thread
+   * kept for the account is read again in the background, and its window is walked again for the threads not kept. Marked in
+   * inbox.db until each was read, or failed to read (it is tried a few times more: ingest.ts retry): a restart goes on.
    */
-  gmailHistoryLost(email: string): void;
+  rereadGmail(email: string): void;
   /** Take out the chats time took out of the window. */
   sweep(): number;
   stop(): void;
@@ -132,13 +133,15 @@ export function openInbox(o: InboxOptions): Inbox {
     return out.length;
   };
   const sweeper = setInterval(sweep, o.sweepMs ?? 3600_000);
-  // Gmail accounts whose kept threads are being read again (gmailHistoryLost): `recheck:gmail:<address>` -> which ask.
+  // Gmail accounts whose kept threads are being read again (rereadGmail): `recheck:gmail:<address>` -> which ask.
   let asks = 0;
   const rereadKept = (email: string, mark: string) => {
     // Task #499 review: a read of inbox.db that throws here (a corrupt page) is logged; it never reaches Gmail's poller or a timer.
     const ids = guard("the reread of an account's email threads", () => db.chatIDsOfAccounts([`gmail:${email}`]), null as string[] | null);
     if (!ids) return;
-    o.log?.(`inbox: reading ${ids.length} kept email threads again (Gmail no longer had their changes)`);
+    // A thread read for the first time right now is not kept yet, and may come as it was before.
+    ids.push(...ingest.reading.filter((id) => id.startsWith(`gmail:${email}:`) && !ids.includes(id)));
+    o.log?.(`inbox: reading ${ids.length} kept email threads again (too much changed at once, or Gmail no longer had the changes)`);
     void Promise.all(ids.map((id) => ingest.refresh(id, { background: true })))
       .then(() => {
         // Only this ask's: one made since reads them all again.
@@ -146,7 +149,7 @@ export function openInbox(o: InboxOptions): Inbox {
       })
       .catch(() => o.log?.("inbox: the reread of an account's email threads could not read inbox.db at its end; it is tried again at the next start"));
   };
-  const gmailHistoryLost = (email: string) => {
+  const rereadGmail = (email: string) => {
     if (!db.isOpen) return;
     const mark = `${(o.now ?? Date.now)()}.${++asks}`;
     db.setMeta(RECHECK_PREFIX + email, mark);
@@ -174,7 +177,7 @@ export function openInbox(o: InboxOptions): Inbox {
     pusher,
     ready: () => !blocked.size && db.isOpen && build.started,
     onEvent: (f) => ingest.onEvent(f),
-    gmailHistoryLost,
+    rereadGmail,
     sweep,
     pull: (p) => blocked.size ? { ok: false, error: makeError("NOT_SUPPORTED", "Inbox sync is unavailable.") } : syncPull(db, p, { allow: o.allow }),
     forgetOutlook,
@@ -257,7 +260,7 @@ export function allowKept(db: InboxDB, allow: (url: string) => void, log?: (msg:
  * is set when the reads are over: a restart in between begins them again. A new inbox.db is marked at once.
  */
 export const CONTENT_MARK = "content.v2";
-/** inbox.db meta: a Gmail account's kept threads are being read again (Inbox.gmailHistoryLost), `recheck:gmail:<address>`. */
+/** inbox.db meta: a Gmail account's kept threads are being read again (Inbox.rereadGmail), `recheck:gmail:<address>`. */
 export const RECHECK_PREFIX = "recheck:gmail:";
 export const REREAD_AFTER_MS = 60_000;
 

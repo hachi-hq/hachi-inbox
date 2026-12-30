@@ -19,7 +19,6 @@ import (
 	"time"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/third_party/mautrix-telegram/pkg/connector"
-	"github.com/rs/zerolog"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/exchange"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/telegram/updates"
 	"go.mau.fi/mautrix-telegram/pkg/gotd/tg"
@@ -31,6 +30,7 @@ import (
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/logcode/logtest"
 )
 
 const token = "test-token-0123456789"
@@ -269,7 +269,8 @@ func bridgedAt(t *testing.T, s *server) *bridged {
 		tc.Config.ProxyConfig = connector.ProxyConfig{Type: "socks5", Address: s.proxy}
 		return tc, nil
 	}
-	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: token, Networks: []bridges.Network{n}, Log: zerolog.Nop()})
+	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: token, Networks: []bridges.Network{n},
+		Log: logtest.New(t, nil, "15550177", "15550178", "15550100", "tester", "4242")}) // the number, name and ID: not in the inbox's log
 	if err != nil {
 		t.Fatal(err)
 	}

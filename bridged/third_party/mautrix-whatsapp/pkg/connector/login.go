@@ -308,10 +308,11 @@ func (wl *WALogin) handleEvent(rawEvt any) {
 		wl.Log.Err(evt.Error).Msg("Got passkey error")
 		wl.LoginError = evt.Error
 	case *events.PairSuccess:
-		wl.Log.Info().Any("event_data", evt).Msg("Got pair successful event")
+		// Hachi patch, here and below: not the whole event, which has the account's business name.
+		wl.Log.Info().Stringer("user_jid", evt.ID).Stringer("user_lid", evt.LID).Str("platform", evt.Platform).Msg("Got pair successful event")
 		wl.LoginSuccess = evt
 	case *events.PairError:
-		wl.Log.Error().Any("event_data", evt).Msg("Got pair error event")
+		wl.Log.Err(evt.Error).Stringer("user_jid", evt.ID).Stringer("user_lid", evt.LID).Str("platform", evt.Platform).Msg("Got pair error event")
 		wl.LoginError = bridgev2.RespError{
 			ErrCode:    "FI.MAU.WHATSAPP.PAIR_ERROR",
 			Err:        evt.Error.Error(),

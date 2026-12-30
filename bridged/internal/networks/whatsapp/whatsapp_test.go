@@ -16,6 +16,7 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/whatsapp"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/testlog"
 )
 
 // The real WhatsApp connector compiles in, starts with no login (offline) and offers its flows.
@@ -34,7 +35,7 @@ func TestWhatsAppStartsAndOffersFlows(t *testing.T) {
 		}
 	}
 	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: "test-token-0123456789", Networks: []bridges.Network{n},
-		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)})
+		Log: testlog.New(t, zerolog.WarnLevel)})
 	if err != nil {
 		t.Fatal(err)
 	}

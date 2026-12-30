@@ -13,6 +13,7 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/telegram"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/testlog"
 )
 
 const token = "test-token-0123456789"
@@ -41,7 +42,7 @@ func TestTelegramStartsInBridged(t *testing.T) {
 	t.Setenv("HACHI_TELEGRAM_API_HASH", "0123456789abcdef0123456789abcdef")
 	n := telegram.Network()
 	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: token, Networks: []bridges.Network{n},
-		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)})
+		Log: testlog.New(t, zerolog.WarnLevel)})
 	if err != nil {
 		t.Fatal(err)
 	}

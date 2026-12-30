@@ -191,6 +191,13 @@ const STOP_REASONS: Record<number, StopReason> = {
   [CLOSE_CODES.VERSION_UNSUPPORTED]: "version",
 };
 const SUPERSEDED_DELAY_MS = 60_000;
+/**
+ * Task #625: the most chat and message events sent in a minute, across reconnects. The cloud passes on 1,200 a minute and
+ * drops the rest (then it tells the pages once to fetch again), and past 6,000 frames of any kind it closes the link and
+ * refuses the next ones until the minute is over (cloud/src/ratelimit.ts). So more than it passes on, for it to notice, and
+ * few enough that a restart, which counts from 0 again, stays under the 6,000 too.
+ */
+export const EVENTS_PER_MINUTE = 2_000;
 
 /**
  * Task #499 (afterSent): what became of the frames sent on a socket so far. "heard": the cloud answered a ping sent after
@@ -211,6 +218,9 @@ export class CloudLink {
   /** Task #499: the `t` of the last ping sent (strictly increasing, so a pong names one ping); afterSent's callers waiting for an answer. */
   private lastPingT = 0;
   private awaiting: Array<{ gen: number; after: number; done: (o: DeliveryOutcome) => void }> = [];
+  /** When the chat and message events of the last minute went (EVENTS_PER_MINUTE), and when one over was last logged. */
+  private eventTimes: number[] = [];
+  private eventsOverAt = -Infinity;
   private reconnectTimer?: ReturnType<typeof setTimeout>;
   private heartbeatTimer?: ReturnType<typeof setInterval>;
   private welcomeTimer?: ReturnType<typeof setTimeout>;
@@ -443,6 +453,9 @@ export class CloudLink {
     clearTimeout(this.welcomeTimer);
     clearTimeout(this.connectTimer);
     clearInterval(this.heartbeatTimer);
+    // Task #625: a close code the link comes back from (4400) does not say what the cloud refused. One that ends it does.
+    const said = reason?.replace(/[^\x20-\x7e]/g, "").slice(0, 123);
+    const why: Record<string, string> = said ? { reason: said } : {};
     const lived = this.welcome ? Date.now() - this.welcomedAt : 0;
     const wasWelcomed = !!this.welcome;
     this.welcome = null;
@@ -457,7 +470,7 @@ export class CloudLink {
     if (code === CLOSE_CODES.UNAUTHENTICATED && ++this.unauthStreak <= this.o.unauthRetries) {
       const delay = (this.o.backoff ?? backoffDelay)(this.attempt++);
       this.setState({ status: "disconnected", closeCode: code });
-      this.log("cloud: credential refused, checking again", { code, retryMs: delay, attempt: this.unauthStreak });
+      this.log("cloud: credential refused, checking again", { code, ...why, retryMs: delay, attempt: this.unauthStreak });
       this.reconnectTimer = setTimeout(() => this.connect(), delay);
       return;
     }
@@ -472,7 +485,7 @@ export class CloudLink {
     const delay = code === CLOSE_CODES.SUPERSEDED ? Math.max(this.o.supersededDelayMs, (this.o.backoff ?? backoffDelay)(this.attempt++)) : (this.o.backoff ?? backoffDelay)(this.attempt++);
     if (code === CLOSE_CODES.SUPERSEDED) this.log("cloud: another connection of this computer took over; retrying later", { retryMs: delay });
     this.setState({ status: "disconnected", closeCode: code });
-    this.log("cloud: disconnected", { code, retryMs: delay });
+    this.log("cloud: disconnected", { code, ...why, retryMs: delay });
     this.reconnectTimer = setTimeout(() => this.connect(), delay);
   }
 
@@ -659,14 +672,31 @@ export class CloudLink {
   /**
    * Metadata-only event to the cloud. Dropped (false) unless connected; Beeper events are
    * at-most-once anyway. Under backpressure chat/message events are dropped, never a (rare, small)
-   * Beeper status event: the owner's "Beeper is not running" banner depends on it.
+   * Beeper status event: the owner's "Beeper is not running" banner depends on it. True for one over
+   * EVENTS_PER_MINUTE, which is not sent: the cloud would drop it, so sending it again later helps no one.
    */
   sendEvent(f: EventFrame): boolean {
     if (this.state.status !== "connected" || !this.ws) return false;
     // A typing event only where the cloud said it takes them: an older cloud closes the socket on the kind.
     if (f.kind === "typing" && !this.typingOk) return false;
     if (f.kind !== "status" && (this.ws.bufferedAmount ?? 0) > this.o.maxBufferedEventBytes) return false;
+    if ((f.kind === "chat" || f.kind === "message") && this.tooManyEvents()) return true;
     return this.sendFrame(f);
+  }
+
+  /** Counts one more chat or message event of the last minute; true (not counted) when it is over EVENTS_PER_MINUTE. */
+  private tooManyEvents(): boolean {
+    const now = performance.now();
+    while (this.eventTimes.length && now - this.eventTimes[0]! >= 60_000) this.eventTimes.shift();
+    if (this.eventTimes.length < EVENTS_PER_MINUTE) {
+      this.eventTimes.push(now);
+      return false;
+    }
+    if (now - this.eventsOverAt >= 60_000) {
+      this.eventsOverAt = now;
+      this.log("cloud: too many events in a minute; the ones over are not sent", { limit: EVENTS_PER_MINUTE });
+    }
+    return true;
   }
 
   /**

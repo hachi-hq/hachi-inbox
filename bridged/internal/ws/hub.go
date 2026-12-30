@@ -183,6 +183,9 @@ func (h *Hub) publishLocked(ctx context.Context, typ, chatID string, ids []strin
 	evt := domainEvent{Type: typ, TS: isoNow(now), ChatID: chatID, IDs: ids, Entries: entries}
 	raw, _ := json.Marshal(evt)
 	seq, err := h.store.AppendLog(ctx, now.UnixMilli(), typ, chatID, string(raw))
+	if errors.Is(err, store.ErrNotFound) {
+		return // the chat was deleted meanwhile: chat.deleted says so
+	}
 	if err != nil {
 		h.log.Err(err).Str("type", typ).Msg("Failed to log ws event")
 		return

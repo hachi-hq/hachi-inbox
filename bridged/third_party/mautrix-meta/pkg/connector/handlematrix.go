@@ -198,7 +198,8 @@ func (m *MetaClient) HandleMatrixMessage(ctx context.Context, msg *bridgev2.Matr
 				}
 			}
 			if len(msgID) == 0 {
-				log.Warn().Any("response", resp).Msg("Message send response didn't include message ID")
+				// Hachi patch: not the response, which can hold names and messages (it is in the trace line above).
+				log.Warn().Msg("Message send response didn't include message ID")
 				for _, failed := range resp.LSMarkOptimisticMessageFailed {
 					log.Warn().Str("message", failed.Message).Msg("Sending message failed (optimistic)")
 					return nil, fmt.Errorf("%w: %s", ErrServerRejectedMessage, failed.Message)

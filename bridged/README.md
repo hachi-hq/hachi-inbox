@@ -48,6 +48,7 @@ HACHI_BRIDGED_TOKEN=$(openssl rand -hex 24) \
 | `--cache-dir` | `<user cache dir>/hachi-bridged/media` | the media cache (`~/Library/Caches` on a Mac, `$XDG_CACHE_HOME` on Linux: in the hosted image `/data/home/.cache`, which nightly backups leave out) |
 | `--media-cache-mb` | `500` | the media cache's budget; over it, the least recently shown go first. Avatars are not counted |
 | `--trim-old-media` | off | also count the files of messages saved before direct media in the budget and remove them first, oldest first, when over it (they cannot be fetched again and answer `MEDIA_UNAVAILABLE`); off, they are kept |
+| `--clear-leftovers` | off | at the start, delete the people that accounts removed earlier left on a network without an account (off: they are only counted, in the log); env `HACHI_BRIDGED_CLEAR_LEFTOVERS=1` turns it on. It cannot be undone |
 
 Every route except `GET /v1/info` needs `Authorization: Bearer <token>` (401
 `{message, code: "UNAUTHORIZED"}` otherwise). `GOMEMLIMIT` is honoured; without it the GC limit is
@@ -57,6 +58,13 @@ Every route except `GET /v1/info` needs `Authorization: Bearer <token>` (401
 `connector/src/hosted/supervisor.ts`): `j-inbox hosted run` execve's it with the children in
 `HACHI_SUPERVISE_SPEC`. Its own small binary (no network libraries: ~2 MB running).
 
+It writes the inbox's log, and puts a short code (`#ab3k9x2m`) in the place of every ID of a person, a chat, a message
+or an account (`internal/logcode`): the libraries log them, and on iMessage and WhatsApp they are phone numbers. The same
+ID has the same code everywhere in one inbox, so a chat can still be followed. The codes are made with a random key,
+`log.key` in the data directory; without it nobody can find an ID by trying them all. `hachi-bridged` started by itself, as
+in development, writes the IDs. When `hachi-supervise` cannot start, the connector supervises (`HACHI_SUPERVISOR=bun`) and
+leaves `hachi-bridged`'s lines out.
+
 Diagnostics (same bearer, sizes and function names only, no chat content): `GET /v1/debug/memory`
 (the Go runtime's memory figures in bytes), `GET /v1/debug/pprof/{heap|allocs|goroutine}` (pprof;
 `?debug=1` or `2` for text).
@@ -65,7 +73,7 @@ Data directory:
 
 ```
 <data>/store.db         ours: rooms, members, people, events, reactions, receipts, inbox_state, media, media_cache,
-                        uploads, outbox, account_state, ws_log, messages_fts, chats_fts, meta. A table or
+                        uploads, outbox, account_state, ws_log, messages_fts, chats_fts, leaving, meta. A table or
                         index a newer binary adds is made on the first start after an update (the unread
                         indexes of task #508 take about a second per million messages, once; if one
                         cannot be built, say on a full disk, the start goes on without it, slower, with
@@ -79,6 +87,8 @@ Data directory:
                         when over --media-cache-mb (index: store.db media_cache; each fetch a file of its own,
                         <hash>-<random>); a cache that cannot start answers MEDIA_CACHE_UNAVAILABLE (503)
 <data>/cache/           scratch files
+<data>/log.key          32 random bytes (0600) that make the codes for people and chats in the log (hachi-supervise);
+                        lost, they get other codes from then on
 <data>/media.key        32 random bytes (0600) that sign direct-media references; lost, the references
                         already in messages are refused (not misread). Unsigned references made before
                         signing (334b7ab to 3b53f0f) are recorded once from where only a bridge writes one
@@ -173,6 +183,21 @@ theirs is when the receipt reached us; history the network backfills (a first
 sync, catch-up after downtime) is announced as `chat.upserted` only, not one `message.upserted`
 per old message; a deleted chat (a removed account) also leaves the replay log, except its
 `chat.deleted`.
+
+Removing an account (`POST .../logins/{l}/remove`) also deletes the people only its chats named: from store.db with their
+pictures, and their names in `net/<network>.db`. Whoever another account's chat names (a member, also one who left, a
+writer, a reaction) stays. A stop in between is finished at the next start. What is deleted is overwritten on the disk
+(`secure_delete`, and the write-ahead logs are emptied); only the message search index keeps words of deleted messages for
+a while.
+
+The next start after a removal deletes what is left in `net/<network>.db`, where an ID alone can be a phone number
+(iMessage): everything, if the network has no account any more (also what earlier removals left there), otherwise the
+rows the removal emptied. Not covered: with another account of the same network still there, the network library's
+own tables keep what they learned from the removed account, as they do not say whose it is and the other account may need
+it. `whatsmeow_lid_map` (WhatsApp, Messenger) and `telegram_phone_number` hold phone numbers: the log says how many rows. On a network nobody removed an account from since, what earlier removals
+left is only counted in the log (numbers only) once the accounts have started, without holding up writes.
+`--clear-leftovers` deletes that too, on a network without any account; no image turns it on for everyone (task #626,
+`internal/bridges/forget.go`).
 
 ## Test control (`-tags testcontrol`)
 

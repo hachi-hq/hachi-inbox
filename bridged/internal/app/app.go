@@ -50,6 +50,10 @@ type Options struct {
 	// TrimOldMedia counts the message files saved before direct media in the budget (removing them first when over
 	// it); off, they are kept.
 	TrimOldMedia bool
+	// ClearLeftovers deletes, at the start, what removed accounts left on a network without an account. Off, it is only
+	// counted and logged, unless an account was removed there since the last start (task #626: off everywhere unless
+	// --clear-leftovers).
+	ClearLeftovers bool
 	// Egress (optional) moves the proxied networks to a backup address (the caller closes it, after the App).
 	Egress *egress.Forwarder
 }
@@ -71,6 +75,8 @@ type App struct {
 	server *http.Server
 	cancel context.CancelFunc
 	done   chan struct{}
+	// Counted is closed once what removed accounts left has been counted, or the app closes (for tests).
+	Counted chan struct{}
 }
 
 // New opens the store and prepares every bridge (nothing connects yet).
@@ -83,7 +89,7 @@ func New(opts Options) (*App, error) {
 	for _, e := range st.IndexErrors() {
 		opts.Log.Warn().Err(e).Msg("Could not build a store index; chats are listed without it (slower) and the next start tries again")
 	}
-	a := &App{Opts: opts, Store: st, Log: opts.Log, done: make(chan struct{})}
+	a := &App{Opts: opts, Store: st, Log: opts.Log, done: make(chan struct{}), Counted: make(chan struct{})}
 	a.Sender = send.New(st, opts.Log.With().Str("component", "send").Logger())
 	a.API = &api.API{Token: opts.Token, Version: opts.Version, BaseURL: "http://" + opts.Listen, Store: st, Sender: a.Sender,
 		Egress: opts.Egress, Log: opts.Log.With().Str("component", "api").Logger()}
@@ -119,6 +125,7 @@ func New(opts Options) (*App, error) {
 			_ = st.Close()
 			return nil, fmt.Errorf("%s: %w", n.Name, err)
 		}
+		b.ClearLeftovers = opts.ClearLeftovers
 		a.Bridges = append(a.Bridges, b)
 	}
 	a.API.Bridges = a.Bridges
@@ -270,6 +277,15 @@ func (a *App) StartBridges(ctx context.Context) error {
 	bg, cancel := context.WithCancel(context.Background())
 	a.cancel = cancel
 	go a.background(bg)
+	// Task #626. Now that every account has started; one network after the other, since each count is a long read.
+	go func() {
+		defer close(a.Counted)
+		for _, b := range a.Bridges {
+			if bg.Err() == nil {
+				b.CountLeftovers(bg)
+			}
+		}
+	}()
 	if a.Opts.Egress != nil {
 		go a.afterMoves(bg)
 	}
@@ -359,6 +375,7 @@ func (a *App) Close() {
 	if a.cancel != nil {
 		a.cancel()
 		<-a.done
+		<-a.Counted
 	}
 	a.Logins.Cleanup()
 	a.Sender.Drain(5 * time.Second)

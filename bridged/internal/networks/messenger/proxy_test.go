@@ -13,6 +13,7 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/networks/messenger"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/testlog"
 )
 
 // With HACHI_META_PROXY set, a Messenger sign-in's requests to Facebook go to that proxy (it answers 403 here, so
@@ -32,7 +33,7 @@ func TestMessengerSignInGoesThroughTheProxy(t *testing.T) {
 	t.Setenv(bridges.MetaProxyEnv, proxy.URL)
 
 	a, err := app.New(app.Options{DataDir: t.TempDir(), Listen: "127.0.0.1:0", Token: token, Networks: []bridges.Network{messenger.Network()},
-		Log: zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.ErrorLevel)})
+		Log: testlog.New(t, zerolog.ErrorLevel)})
 	if err != nil {
 		t.Fatal(err)
 	}

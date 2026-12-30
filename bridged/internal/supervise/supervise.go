@@ -8,7 +8,8 @@
 // of those files changes or IdleRetry passes, not counted as a failure. When every child keeps failing
 // (GiveUpAfter quick failures in a row each), it stops them all and returns 1: the container exits and
 // Docker's restart policy and hostd's alerts take it from there. SIGTERM/SIGINT stop the children (SIGTERM,
-// then SIGKILL after StopGrace). Children's output goes to stdout line by line as "[name] line", redacted.
+// then SIGKILL after StopGrace). Children's output goes to stdout line by line as "[name] line", redacted, and with a
+// short code for every person and chat (package logcode): this is the one place the inbox's log is written.
 package supervise
 
 import (
@@ -25,6 +26,8 @@ import (
 	"sync"
 	"syscall"
 	"time"
+
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/logcode"
 )
 
 // SpecEnv carries the Spec (JSON) from `j-inbox hosted run`. It holds no secret: those stay in the environment.
@@ -40,6 +43,8 @@ type Spec struct {
 	Children []Child `json:"children"`
 	// RedactEnv names environment variables whose values are taken out of every child's line (the bearer).
 	RedactEnv []string `json:"redactEnv,omitempty"`
+	// LogKeyFile keeps the key that makes the codes for people and chats in the children's lines (package logcode).
+	LogKeyFile string `json:"logKeyFile,omitempty"`
 }
 
 type Options struct {
@@ -89,6 +94,7 @@ type Supervisor struct {
 	cancel  context.CancelFunc
 	slots   []*slot
 	secrets []string
+	codes   *logcode.Coder
 	mu      sync.Mutex
 	gaveUp  bool
 	outMu   sync.Mutex
@@ -121,6 +127,10 @@ func New(spec Spec, o Options) *Supervisor {
 				s.secrets = append(s.secrets, v)
 			}
 		}
+	}
+	var err error
+	if s.codes, err = logcode.New(spec.LogKeyFile); err != nil {
+		s.log("the codes for people and chats in this log change at the next start (%s)", errName(err))
 	}
 	return s
 }
@@ -334,15 +344,24 @@ const maxLine = 4000
 
 func (s *Supervisor) pump(name string, r io.Reader) {
 	br := bufio.NewReaderSize(r, 64*1024)
+	cut := false // the last piece ended in the middle of a line
 	for {
 		line, err := br.ReadSlice('\n')
 		if len(line) > 0 {
 			l := strings.TrimRight(string(line), "\n")
-			// A line longer than the buffer comes in pieces: each piece its own line (as the TS cut at 16 000).
-			if len(l) > maxLine {
+			// A line longer than the buffer comes in pieces: each piece its own line (as the TS cut at 16 000). A number
+			// cut in two is not known as one: neither half is written.
+			if cut {
+				l = strings.TrimLeftFunc(l, notSpace)
+			}
+			if cut = errors.Is(err, bufio.ErrBufferFull); cut {
+				l = strings.TrimRightFunc(l, notSpace)
+			}
+			// Cut to maxLine only once every ID in it has its code, for the same reason.
+			if l = s.redact(l); len(l) > maxLine {
 				l = l[:maxLine]
 			}
-			s.out("[" + name + "] " + s.redact(l))
+			s.out("[" + name + "] " + l)
 		}
 		if err != nil {
 			if errors.Is(err, bufio.ErrBufferFull) {
@@ -353,11 +372,13 @@ func (s *Supervisor) pump(name string, r io.Reader) {
 	}
 }
 
+func notSpace(r rune) bool { return r != ' ' }
+
 func (s *Supervisor) redact(l string) string {
 	for _, v := range s.secrets {
 		l = strings.ReplaceAll(l, v, "[redacted]")
 	}
-	return RedactLine(l)
+	return s.codes.Line(RedactLine(l))
 }
 
 var (

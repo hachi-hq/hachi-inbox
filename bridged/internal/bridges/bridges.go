@@ -209,6 +209,9 @@ type Bridge struct {
 	Log       zerolog.Logger
 	// DataDir is hachi-bridged's data directory.
 	DataDir string
+	// ClearLeftovers: at the start, delete what removed accounts left on a network without an account (off: only where
+	// one was removed since the last start, and the rest is counted, CountLeftovers).
+	ClearLeftovers bool
 
 	db       *dbutil.Database
 	activity sync.Map // login ID -> time.Time of the last write into its rooms
@@ -227,7 +230,8 @@ func Open(net Network, dataDir string, st *store.Store, log zerolog.Logger, hook
 			return nil, err
 		}
 	}
-	db, err := dbutil.NewWithDialect("file:"+filepath.Join(netDir, net.Name+".db")+"?_txlock=immediate", "sqlite3-fk-wal")
+	// _secure_delete: the names of a removed account's people are overwritten in the file, as in store.db (task #626).
+	db, err := dbutil.NewWithDialect("file:"+filepath.Join(netDir, net.Name+".db")+"?_txlock=immediate&_secure_delete=on", "sqlite3-fk-wal")
 	if err != nil {
 		return nil, err
 	}
@@ -262,8 +266,20 @@ func Open(net Network, dataDir string, st *store.Store, log zerolog.Logger, hook
 	return b, nil
 }
 
-// Start upgrades the database and connects every saved login.
-func (b *Bridge) Start(ctx context.Context) error { return b.BR.Start(ctx) }
+// Start upgrades the database and connects every saved login. As bridgev2's own Start, with what removed accounts left
+// cleared in between: bridgev2 has nobody in memory yet, and nothing writes.
+func (b *Bridge) Start(ctx context.Context) error {
+	ctx = b.BR.Log.WithContext(ctx)
+	if err := b.BR.StartConnectors(ctx); err != nil {
+		return err
+	}
+	b.BeforeLogins(ctx)
+	if err := b.BR.StartLogins(ctx); err != nil {
+		return err
+	}
+	go b.BR.PostStart(ctx)
+	return nil
+}
 
 // Stop disconnects and closes the database.
 func (b *Bridge) Stop() {

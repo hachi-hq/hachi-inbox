@@ -165,6 +165,15 @@ export const HUMAN_SESSION_ABSOLUTE_SECONDS = 365 * 24 * 3600;
 export const LOGIN_INIT_TTL_SECONDS = 600;
 /** A request's Cookie header, characters at most: a longer one is read as no cookie at all (shapes-fn.ts readCookie). */
 export const COOKIE_HEADER_MAX = 16_384;
+/** A seat's server id (seat.ts), characters at most. */
+export const SEAT_SERVER_ID_MAX = 64;
+/**
+ * Seats one browser is signed in to at most (seat.ts): a new one past it signs the oldest out. With SEAT_MARKS_MAX it keeps
+ * the cookies (some 125 characters a sign-in, 45 a mark) far below COOKIE_HEADER_MAX and a browser's own limit for a site.
+ */
+export const SEATS_MAX = 20;
+/** Seats a browser keeps as signed out at most; past it the oldest are forgotten. */
+export const SEAT_MARKS_MAX = 40;
 
 // ---------- Hachi's own agent: its chat, its pups, its skills, its memory ----------
 // These limits are read by the cloud, the pages and Hachi's agent Worker (agent/). The Worker takes this file and no

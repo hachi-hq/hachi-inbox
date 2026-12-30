@@ -17,6 +17,7 @@ import (
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/app"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/testlog"
 )
 
 const token = "test-token-0123456789"
@@ -51,7 +52,7 @@ type harness struct {
 
 func start(t *testing.T, dir string) *harness {
 	t.Helper()
-	log := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
+	log := testlog.New(t, zerolog.WarnLevel)
 	a, err := app.New(app.Options{DataDir: dir, Listen: "127.0.0.1:0", Token: token, Version: "test", Networks: []bridges.Network{Network(log)}, Log: log})
 	if err != nil {
 		t.Fatal(err)

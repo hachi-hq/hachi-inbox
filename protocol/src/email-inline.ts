@@ -14,8 +14,8 @@ export const MAX_EMAIL_HTML_BYTES = 2 * 1024 * 1024;
  * pictures from its own origin only (img-src has no https:) and the sender never sees the owner's address.
  */
 export const EMAIL_IMAGE_PATH = "/api/email/image";
-/** A sealed picture's address as the page may load it: this path and a token, nothing else (no query, no more path). */
-export const EMAIL_IMAGE_RE = /^\/api\/email\/image\/[A-Za-z0-9_-]{40,4000}$/;
+/** A sealed picture's address as the page may load it: this path and a token, and the page's seat (seat.ts) when it has one; nothing else (no other query, no more path). */
+export const EMAIL_IMAGE_RE = /^\/api\/email\/image\/[A-Za-z0-9_-]{40,4000}(?:\?seat=[a-z0-9.-]{1,253}~[A-Za-z0-9_-]{1,64})?$/;
 
 /** One cid: image made into a data: URI, and all of one message's. */
 export const MAX_EMAIL_CID_IMAGE_BYTES = 4 * 1024 * 1024;

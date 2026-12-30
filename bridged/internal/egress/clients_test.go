@@ -29,6 +29,7 @@ import (
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/egress"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/egress/egresstest"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/testlog"
 )
 
 // liveServer plays the four networks' live endpoints just far enough for their clients to hold a connection: it
@@ -94,7 +95,7 @@ func TestRealClientsReconnectThroughTheBackup(t *testing.T) {
 	}
 	defer f.Close()
 
-	log := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
+	log := testlog.New(t, zerolog.WarnLevel)
 	ctx, cancel := context.WithCancel(log.WithContext(context.Background()))
 	defer cancel()
 	connectX(t, ctx, f.URL(), log)

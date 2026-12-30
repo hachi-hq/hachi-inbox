@@ -409,18 +409,18 @@ func TestWSLogSeqSurvivesReset(t *testing.T) {
 	ctx := context.Background()
 	now := time.Now().UnixMilli()
 	for i := 0; i < 3; i++ {
-		if _, err := s.AppendLog(ctx, now, "chat.upserted", "!r", "{}"); err != nil {
+		if _, err := s.AppendLog(ctx, now, "chat.deleted", "!r", "{}"); err != nil {
 			t.Fatal(err)
 		}
 	}
 	if err := s.Reset(ctx); err != nil {
 		t.Fatal(err)
 	}
-	seq, _ := s.AppendLog(ctx, now, "chat.upserted", "!r", "{}")
+	seq, _ := s.AppendLog(ctx, now, "chat.deleted", "!r", "{}")
 	if seq != 4 {
 		t.Fatalf("seq after reset = %d, want 4", seq)
 	}
-	_, _ = s.AppendLog(ctx, now-8*24*3600*1000, "chat.upserted", "!r", "{}")
+	_, _ = s.AppendLog(ctx, now-8*24*3600*1000, "chat.deleted", "!r", "{}")
 	if err := s.PruneLog(ctx, now-7*24*3600*1000); err != nil {
 		t.Fatal(err)
 	}

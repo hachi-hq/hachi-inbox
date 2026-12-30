@@ -244,6 +244,7 @@ func (s *Store) insertEventTx(ctx context.Context, tx execQuerier, e *Event, bac
 	if e.Content == "" {
 		e.Content = "{}"
 	}
+	s.noteWritten(e.Sender, e.Content)
 	res, err := tx.ExecContext(ctx, `INSERT INTO events (event_id, room_id, sender, sort_key, ts_ms, type, text, content, reply_to, net_msg_id, net_part_id,
 			edited_ms, deleted, hidden, is_sender, mentions_me, send_status, send_reason, send_message, send_ms)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -328,6 +329,7 @@ func (s *Store) EditEvent(ctx context.Context, eventID, text, content, typ strin
 	if typ == "" {
 		typ = e.Type
 	}
+	s.noteWritten(e.Sender, content)
 	_, err = s.db.ExecContext(ctx, `UPDATE events SET text = ?, content = ?, type = ?, edited_ms = CASE WHEN ? > 0 THEN ? ELSE edited_ms END WHERE rowid = ?`, text, content, typ, editedMS, editedMS, e.RowID)
 	if err == nil {
 		_, err = s.db.ExecContext(ctx, `DELETE FROM messages_fts WHERE rowid = ?`, e.RowID)

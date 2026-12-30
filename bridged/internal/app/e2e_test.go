@@ -22,6 +22,7 @@ import (
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/fakenet"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/testcontrol"
+	"github.com/hachi-hq/hachi-inbox/bridged/internal/testlog"
 )
 
 const token = "test-token-0123456789"
@@ -36,14 +37,24 @@ type harness struct {
 
 func start(t *testing.T, dir string, tweak ...func(*bridges.Network)) *harness {
 	t.Helper()
+	return startWith(t, dir, nil, tweak...)
+}
+
+// startWith is start with other options (opt may be nil).
+func startWith(t *testing.T, dir string, opt func(*app.Options), tweak ...func(*bridges.Network)) *harness {
+	t.Helper()
 	fn := fakenet.New()
-	log := zerolog.New(zerolog.NewTestWriter(t)).Level(zerolog.WarnLevel)
+	log := testlog.New(t, zerolog.WarnLevel)
 	net := fakenet.Network(fn)
 	for _, f := range tweak {
 		f(&net)
 	}
-	a, err := app.New(app.Options{DataDir: dir, Listen: "127.0.0.1:0", Token: token, Version: "test",
-		Networks: []bridges.Network{net}, Log: log, Extra: testcontrol.Mount(fn)})
+	opts := app.Options{DataDir: dir, Listen: "127.0.0.1:0", Token: token, Version: "test",
+		Networks: []bridges.Network{net}, Log: log, Extra: testcontrol.Mount(fn)}
+	if opt != nil {
+		opt(&opts)
+	}
+	a, err := app.New(opts)
 	if err != nil {
 		t.Fatal(err)
 	}

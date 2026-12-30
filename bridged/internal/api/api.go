@@ -20,7 +20,6 @@ import (
 
 	"github.com/rs/zerolog"
 	"maunium.net/go/mautrix/bridgev2"
-	"maunium.net/go/mautrix/bridgev2/status"
 
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/accounts"
 	"github.com/hachi-hq/hachi-inbox/bridged/internal/bridges"
@@ -784,8 +783,7 @@ func (a *API) removeBridgeLogin(w http.ResponseWriter, r *http.Request) error {
 		return bad("scope must be one of current-device")
 	}
 	accountID := b.AccountID(string(ul.ID))
-	// Logs out on the network too, then deletes the login and its chats (CleanupOnLogout).
-	ul.Delete(r.Context(), status.BridgeState{StateEvent: status.StateLoggedOut, Reason: "LOGOUT"}, bridgev2.DeleteOpts{LogoutRemote: true, BlockingCleanup: true})
+	b.RemoveLogin(r.Context(), ul)
 	_ = a.Store.DeleteAccountState(r.Context(), b.Net.BridgeID, string(ul.ID))
 	// Its media in the cache go too (the app's logged-out hook does it as well, without waiting): once this
 	// answers, nothing of the account is served.

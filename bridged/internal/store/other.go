@@ -314,11 +314,18 @@ type LogEntry struct {
 }
 
 // AppendLog stores an event and returns its seq. Payload must not yet contain the seq; the
-// caller adds it when sending.
+// caller adds it when sending. What a chat or its messages look like (*.upserted) is not stored once the chat is
+// deleted (ErrNotFound): it was made just before, holds names and text, and DeleteRoom has already cleared the log.
 func (s *Store) AppendLog(ctx context.Context, tsMS int64, typ, chatID, payload string) (int64, error) {
-	res, err := s.db.ExecContext(ctx, `INSERT INTO ws_log (ts_ms, type, chat_id, payload) VALUES (?, ?, ?, ?)`, tsMS, typ, chatID, payload)
+	res, err := s.db.ExecContext(ctx, `INSERT INTO ws_log (ts_ms, type, chat_id, payload) SELECT ?1, ?2, ?3, ?4
+		WHERE ?3 = '' OR ?2 NOT LIKE '%.upserted' OR EXISTS (SELECT 1 FROM rooms WHERE room_id = ?3)`, tsMS, typ, chatID, payload)
 	if err != nil {
 		return 0, err
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		return 0, err
+	} else if n == 0 {
+		return 0, ErrNotFound
 	}
 	return res.LastInsertId()
 }

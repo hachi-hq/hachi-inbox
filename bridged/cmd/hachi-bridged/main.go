@@ -41,6 +41,10 @@ import (
 
 var version = "dev"
 
+// clearLeftoversEnv is --clear-leftovers for an inbox in the cloud, whose arguments the connector gives: an image made for
+// one inbox sets it (task #626). No other image does.
+const clearLeftoversEnv = "HACHI_BRIDGED_CLEAR_LEFTOVERS"
+
 // networks are the --networks names this binary knows. testcontrol.go adds fakenet.
 var networks = map[string]func() bridges.Network{
 	"whatsapp":  whatsapp.Network,
@@ -72,6 +76,7 @@ func run() error {
 	cacheDir := flag.String("cache-dir", "", "the media cache's directory (default <user cache dir>/hachi-bridged/media: ~/Library/Caches on a Mac, $XDG_CACHE_HOME on Linux)")
 	cacheMB := flag.Int64("media-cache-mb", 500, "the media cache's budget in MB")
 	trimOld := flag.Bool("trim-old-media", false, "count the message files saved before direct media in the budget and remove them first, oldest first, when over it (they cannot be fetched again; off: they are kept)")
+	clearLeft := flag.Bool("clear-leftovers", os.Getenv(clearLeftoversEnv) == "1", "at the start, delete what removed accounts left on a network without an account (off: it is only counted; "+clearLeftoversEnv+"=1 turns it on)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
 	flag.Parse()
 	if *showVersion {
@@ -139,7 +144,7 @@ func run() error {
 		*cacheDir = filepath.Join(base, "hachi-bridged", "media")
 	}
 	a, err := app.New(app.Options{DataDir: *dataDir, Listen: *listen, Token: token, Version: version, Networks: selected, Log: log, Extra: extraRoutes,
-		DirectMedia: *directMedia, CacheDir: *cacheDir, MediaCacheBytes: *cacheMB << 20, TrimOldMedia: *trimOld, Egress: eg})
+		DirectMedia: *directMedia, CacheDir: *cacheDir, MediaCacheBytes: *cacheMB << 20, TrimOldMedia: *trimOld, ClearLeftovers: *clearLeft, Egress: eg})
 	if err != nil {
 		return err
 	}

@@ -327,7 +327,7 @@ export async function startService(o: ServiceOptions): Promise<Service> {
   // Task #508: every event sent (status, chats, messages, the Reconciler's) may say a list changed (agent-copy.ts).
   const emit = (f: EventFrame) => (listsChanged(), inbox.onEvent(f), link.sendEvent(f) || (!connected() && pending.add(f)));
   const send = (f: EventFrame) => emit(f);
-  // Gmail keeps its own place in history instead: true only when the event really went out (and see delivery below).
+  // Gmail keeps its own place in history instead: false when the event could not go out (and see delivery below; one over the link's limit a minute counts as gone).
   const sendNow = (f: EventFrame) => (listsChanged(), inbox.onEvent(f), link.sendEvent(f));
   let lastBeeper = "";
   const health = new HealthMonitor({
@@ -480,7 +480,7 @@ export async function startService(o: ServiceOptions): Promise<Service> {
   health.start();
   events.start();
   // Task #499: a socket takes frames for a while after the path to the cloud died: Gmail's place in history is kept only once the cloud answered a ping sent after its events.
-  gmail.startPolling(sendNow, connected, { delivery: { afterSent: (done) => link.afterSent(done) }, historyLost: (email) => inbox.gmailHistoryLost(email) });
+  gmail.startPolling(sendNow, connected, { delivery: { afterSent: (done) => link.afterSent(done) }, rereadAccount: (email) => inbox.rereadGmail(email) });
   link.start();
   writeState();
 
