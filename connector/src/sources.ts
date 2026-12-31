@@ -26,6 +26,7 @@ import {
   type ActionResult,
   type ChatSummary,
   type ErrorBody,
+  type MailDraftView,
   type MessageItem,
 } from "@j-inbox/protocol";
 import { createWriteDedupe, fileRefused, sendFingerprint, type BeeperActions, type Outcome, type RequestContext, type UploadSource } from "./actions.ts";
@@ -346,11 +347,16 @@ export function createRouter(o: RouterOptions) {
   // ---------------------------------------------------------------- one Gmail chat
 
   /** An email's file from the upload store (read() throws NOT_FOUND when it is gone). */
-  function emailFile(id: string | undefined): Outcome<{ fileName: string; mimeType: string; bytes: Uint8Array }> | null {
+  function emailFile(id: string | undefined): Outcome<OutgoingFile> | null {
     if (!id) return null;
     if (!o.uploads) return err("NOT_SUPPORTED", "This connector cannot send files.");
-    const f = o.uploads.read(id);
-    return { ok: true, data: { fileName: f.fileName, mimeType: f.mimeType, bytes: f.bytes } };
+    return { ok: true, data: outgoing(o.uploads, id) };
+  }
+
+  function outgoing(uploads: UploadSource, id: string): OutgoingFile {
+    const { fileName, mimeType, bytes } = uploads.read(id);
+    const source = uploads.requestOf?.(id);
+    return { fileName, mimeType, bytes, ...(source ? { source } : {}) };
   }
 
   /** Task #356: several files of one email (attachmentIds) from the upload store, all together at most MAX_UPLOAD_BYTES. */
@@ -360,10 +366,10 @@ export function createRouter(o: RouterOptions) {
     const out: OutgoingFile[] = [];
     let total = 0;
     for (const id of new Set(ids)) {
-      const f = o.uploads.read(id);
+      const f = outgoing(o.uploads, id);
       total += f.bytes.length;
       if (total > MAX_UPLOAD_BYTES) return err("TOO_LARGE", `These files are larger than an email may carry (${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB all together).`);
-      out.push({ fileName: f.fileName, mimeType: f.mimeType, bytes: f.bytes });
+      out.push(f);
     }
     return { ok: true, data: out };
   }
@@ -529,7 +535,7 @@ export function createRouter(o: RouterOptions) {
         // they stop (DraftMirror.sendAs).
         const draftId = p.mailDraftId;
         const viaDraft = draftId
-          ? (copy?: CopySave) => g.s.sendDraftAs({ threadId: g.threadId, draftId, ...(p.replyToMessageID ? { replyTo: p.replyToMessageID } : {}), all: p.replyAll !== false, ...(p.to ? { to: p.to, cc: p.cc ?? [] } : p.cc ? { cc: p.cc } : {}), ...(p.bcc ? { bcc: p.bcc } : {}), text: p.text ?? "", ...(p.dropFiles ? { drop: p.dropFiles } : {}), files: [...(file ? [file.data] : []), ...files.data] }, ctx, p.draftUnsettled === true, copy)
+          ? (copy?: CopySave) => g.s.sendDraftAs({ threadId: g.threadId, draftId, ...(p.replyToMessageID ? { replyTo: p.replyToMessageID } : {}), all: p.replyAll !== false, ...(p.to ? { to: p.to, cc: p.cc ?? [] } : p.cc ? { cc: p.cc } : {}), ...(p.bcc ? { bcc: p.bcc } : {}), text: p.text ?? "", ...(p.dropFiles ? { drop: p.dropFiles } : {}), ...(p.draftVersion ? { version: p.draftVersion } : {}), files: [...(file ? [file.data] : []), ...files.data] }, ctx, p.draftUnsettled === true, copy)
           : null;
         const r = draftId && viaDraft ? await (o.mirrors ? o.mirrors.sending(draftId, viaDraft) : viaDraft()) : await g.s.sendReply(g.threadId, p.text ?? "", p.replyToMessageID, ctx, file?.data, p.replyAll !== false, extra);
         if (!r.ok) return uploads.length ? fileRefused(r, "Gmail") : r;
@@ -623,7 +629,7 @@ export function createRouter(o: RouterOptions) {
         const uploads = [...(p.attachmentId ? [p.attachmentId] : []), ...(p.attachmentIds ?? [])];
         // Task #356: a Gmail draft goes as that very draft, with all this send says; gone from Gmail, NOT_FOUND
         // (sendDraftAs): never a new email without the owner's say, nor without the draft's own files.
-        const r = p.mailDraftId ? await s.sendDraftAs({ draftId: p.mailDraftId, to: p.to, cc: p.cc ?? [], bcc: p.bcc ?? [], subject: p.subject, text: p.text ?? "", ...(p.dropFiles ? { drop: p.dropFiles } : {}), files: [...(file ? [file.data] : []), ...files.data] }, ctx, p.draftUnsettled === true) : await s.compose(p, ctx, file?.data, files.data);
+        const r = p.mailDraftId ? await s.sendDraftAs({ draftId: p.mailDraftId, to: p.to, cc: p.cc ?? [], bcc: p.bcc ?? [], subject: p.subject, text: p.text ?? "", ...(p.dropFiles ? { drop: p.dropFiles } : {}), ...(p.draftVersion ? { version: p.draftVersion } : {}), files: [...(file ? [file.data] : []), ...files.data] }, ctx, p.draftUnsettled === true) : await s.compose(p, ctx, file?.data, files.data);
         if (!r.ok) return uploads.length ? fileRefused(r, "Gmail") : r;
         if (uploads.length) o.uploads?.delete(uploads);
         return { ok: true, data: { accountID: p.accountID, chatID: gmailChatID(email, r.data.threadId), pendingMessageID: r.data.id } };
@@ -664,14 +670,21 @@ export function createRouter(o: RouterOptions) {
         ...(p.subject !== undefined ? { subject: p.subject } : {}),
         text: p.text ?? "",
         ...(p.dropFiles ? { drop: p.dropFiles } : {}),
+        ...(p.draftVersion ? { version: p.draftVersion } : {}),
         files: files.data,
       };
       const r = await where.s.saveDraft(c, ctx, p.draftUnsettled === true);
       if (!r.ok) return files.data.length ? fileRefused(r, "Gmail") : r;
       if (p.attachmentIds) o.uploads?.delete(p.attachmentIds);
-      const { messageId: _m, ...view } = r.data;
-      return { ok: true, data: view };
+      return { ok: true, data: draftAnswer(r.data, p.withVersion) };
     });
+  }
+
+  /** Task #633: a page of before gets the draft without what it does not know (withVersion). */
+  function draftAnswer(view: MailDraftView, withVersion: true | undefined): MailDraftView {
+    if (withVersion) return view;
+    const { version: _version, moreFiles: _more, ...rest } = view;
+    return { ...rest, files: view.files.map(({ source: _source, ...f }) => f) };
   }
 
   /** Task #356: a Gmail draft as the composer resumes it, by id or a thread's newest. */
@@ -686,7 +699,8 @@ export function createRouter(o: RouterOptions) {
         if (!d.ok) return d;
         draftId = d.data;
       }
-      return where.s.getDraft(draftId, ctx);
+      const r = await where.s.getDraft(draftId, ctx);
+      return r.ok ? { ok: true, data: draftAnswer(r.data, p.withVersion) } : r;
     });
   }
 
@@ -696,7 +710,7 @@ export function createRouter(o: RouterOptions) {
     const a = gmailAccount(p.accountID, true);
     if ("ok" in a) return a;
     return guarded(async (): Promise<Outcome<ActionResult<"email_draft_delete">>> => {
-      const r = await a.s.deleteDraft(p.draftId, ctx);
+      const r = await a.s.deleteDraft(p.draftId, ctx, p.draftVersion);
       return r.ok ? { ok: true, data: { accountID: p.accountID, draftId: p.draftId, deleted: r.data } } : r;
     });
   }

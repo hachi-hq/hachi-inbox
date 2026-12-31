@@ -9,6 +9,7 @@
 //   - A person who changed the words, the people or the subject in Gmail, or took the agent's file off, made that draft
 //     theirs: a rewrite leaves it as it is, and Send in Hachi sends nothing. One who only added files did not: Send delivers
 //     what was approved, with the files a person added.
+//   - The request over: its draft goes from Gmail, unless a person changed it or put a file on it (task #652): then it is theirs.
 //   - A Gmail window opened before a rewrite may save what it shows: the agent's earlier file is back. Every file the agent
 //     ever had on that draft is remembered (`past`), and Send sends nothing while one of those is there.
 //   - Gmail has no save that depends on the version it replaces, so the draft's version is read once more just before
@@ -185,6 +186,16 @@ export class CopySave {
     if (send && kept.length && (unsure || earlier(kept))) return refuse(COPY_FILE_UNKNOWN_MESSAGE);
     this.seen = { words: now.words, mail: now.mail, ...(now.sign ? { sign: now.sign } : {}), files: now.files.filter((_, i) => goes[i]), ...(kept.length ? { kept } : {}), version: now.version };
     return goes;
+  }
+
+  /**
+   * Task #652: whether anything on the draft is a person's: its words, people or subject changed, a file put on it or taken
+   * off. One that can't be told from the agent's counts as theirs.
+   */
+  static hasTheirs(known: CopyPuts, now: CopyNow): boolean {
+    const copy = new CopySave({ known, send: false });
+    const goes = copy.look(now, []);
+    return !Array.isArray(goes) || goes.includes(false) || copy.unproven !== null;
   }
 
   /** `put` is about to be written, over the draft as look() saw it (or as a new one), with the files that stay on it. Why not, or null. */

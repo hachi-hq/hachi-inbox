@@ -366,7 +366,7 @@ fi
 # icons' places, no toolbar). dmgbuild writes the window's .DS_Store itself (no Finder, so it runs without a screen),
 # run by uv at a fixed version. Without uv, a test build gets the plain DMG of before; a release needs uv. ----
 say "making $(basename "$dmg")"
-rm -f "$dmg" "$dmg.sha256"
+rm -f "$dmg" "$dmg.sha256" "$dmg.commit"
 if command -v uvx >/dev/null 2>&1; then
   uvx --quiet --from "dmgbuild==$dmgbuild_version" dmgbuild -s "$here/Resources/dmg/settings.py" \
     -D app="$app" -D background="$here/Resources/dmg/background.png" "$name" "$dmg" >/dev/null
@@ -390,6 +390,8 @@ if [ -n "${NOTARY_PROFILE:-}" ]; then
   spctl --assess --type open --context context:primary-signature "$dmg" || die "Gatekeeper does not accept $dmg."
 fi
 (cd "$dist" && shasum -a 256 "$(basename "$dmg")" >"$(basename "$dmg").sha256")
+# The commit it was built from, for publish-downloads.sh (it stays here): only a commit that passed CI on main is published.
+git -C "$root" rev-parse HEAD >"$dmg.commit"
 
 # ---- 5. the appcast entry (Sparkle) ----
 if [ "$appcast" = 1 ]; then

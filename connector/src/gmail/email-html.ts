@@ -8,7 +8,7 @@
 //   tokenizer): what is removed with its content, hidden, off the page or only a tracking picture says nothing.
 //   Lengths are capped before any pattern looks at them; too complex or nested too deep is null (no answer: the
 //   plain part stands). The rules about trackers and hidden things are the page's too (protocol email-inline.ts).
-import { MAX_EMAIL_CID_IMAGE_BYTES, encodeBase64, hidesBy, isTrackerHost, offPageBy, tinyImageBy } from "@j-inbox/protocol";
+import { MAX_EMAIL_CID_IMAGE_BYTES, MAX_EMAIL_CID_TOTAL_BYTES, encodeBase64, hidesBy, isTrackerHost, offPageBy, tinyImageBy } from "@j-inbox/protocol";
 import { MAX_STYLE_ATTR_LENGTH, cleanDeclarations, declarationsOf, rawDeclarations } from "./email-css.ts";
 import { sniffImageType } from "../media.ts";
 import { decodeEntities } from "./mime.ts";
@@ -109,19 +109,24 @@ export function cidReferences(html: string, max = 32): string[] {
 
 /**
  * The HTML with each <img src="cid:..."> whose part was found (`images`: id -> data: URI) pointing at its data: URI. Nothing
- * else is touched: every other byte goes as it came. A cid: not found stays, and the page leaves that picture out. null: the
+ * else is touched: every other byte goes as it came. A cid: not found stays, and the page leaves that picture out, as one
+ * past the limit on them all together (MAX_EMAIL_CID_TOTAL_BYTES; a picture shown twice counts twice). null: the
  * HTML could not be read (the caller sends it as it is: the page's sanitizer is what makes it safe either way).
  */
 export function inlineCidImages(html: string, images: ReadonlyMap<string, string>): string | null {
   if (!images.size) return html;
+  // One picture may be shown any number of times: what is put in has a limit too, not only the pictures themselves.
+  let room = Math.ceil((MAX_EMAIL_CID_TOTAL_BYTES * 4) / 3) + 32 * 64;
   try {
     return new HTMLRewriter()
       .on("img", {
         element(el) {
           const id = cidOf(decodeEntities(el.getAttribute("src") ?? ""));
           const uri = id === null ? undefined : images.get(id);
+          if (uri === undefined || uri.length > room) return;
+          room -= uri.length;
           // A data: URI of base64 has no quote, no & and no <: it is written as it is.
-          if (uri !== undefined) el.setAttribute("src", uri);
+          el.setAttribute("src", uri);
         },
       })
       .transform(html);

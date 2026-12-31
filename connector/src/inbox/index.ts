@@ -9,13 +9,14 @@
 //   - The owner's actions (dispatcher.ts): `begin` holds a chat's reads while an action on it runs,
 //     then reads it with the request's opId; `caused` covers what is not one chat's (a new email's
 //     thread, a removed account's chats).
-import { isMailID, makeError, type ActionResult, type ConnectorActionName, type EventFrame, type SyncChange, type SyncFrame, type SyncPullParams } from "@j-inbox/protocol";
+import { gmailChatID, isGmailID, isMailID, makeError, type ActionResult, type ConnectorActionName, type EventFrame, type SyncChange, type SyncFrame, type SyncPullParams } from "@j-inbox/protocol";
 import type { RequestContext } from "../actions.ts";
 import { InboxDB } from "./db.ts";
-import { FirstBuild, type FirstBuildOptions } from "./build.ts";
+import { FirstBuild, type FirstBuildOptions, type GmailWalk } from "./build.ts";
 import { InboxIngest, type ReadChat } from "./ingest.ts";
 import { invalidateSnapshots, syncPull, urlsOf, type PullOutcome } from "./pull.ts";
 import { SyncPusher } from "./push.ts";
+import { WINDOW_MS } from "./window.ts";
 
 export { InboxDB, type SyncIntent } from "./db.ts";
 export { InboxIngest } from "./ingest.ts";
@@ -74,6 +75,8 @@ export type Inbox = SyncHooks & {
    * inbox.db until each was read, or failed to read (it is tried a few times more: ingest.ts retry): a restart goes on.
    */
   rereadGmail(email: string): void;
+  /** A draft was put in these Gmail threads (gmail/poller.ts): those kept without its mark are read again (markDrafts). */
+  draftsAdded(chatIDs: string[]): void;
   /** Take out the chats time took out of the window. */
   sweep(): number;
   stop(): void;
@@ -86,7 +89,10 @@ export function openInbox(o: InboxOptions): Inbox {
   const db = InboxDB.open({ path: o.path, key: o.key, now: o.now, keep: o.keep, log: o.log, onChanges: (c: SyncChange[], background: boolean) => pusher?.push(c, background) });
   if (db.created) o.log?.("inbox: a new inbox.db (a new epoch)");
   pusher = new SyncPusher({ epoch: db.epoch, send: o.send, connected: () => !blocked.size && o.connected(), coalesceMs: o.coalesceMs, buildCoalesceMs: o.buildCoalesceMs });
-  const ingest = new InboxIngest({ db, read: o.read, now: o.now, log: o.log });
+  const ingest = new InboxIngest({
+    db, read: o.read, now: o.now, log: o.log,
+    roomIn: (chatID) => (isGmailID(chatID) ? (o.gmail?.().find((g) => chatID.startsWith(`gmail:${g.email}:`))?.threadRoomIn?.() ?? 0) : 0),
+  });
   const forgetOutlook = (id: string, opId?: string) => {
     try {
       invalidateSnapshots(db);
@@ -159,8 +165,9 @@ export function openInbox(o: InboxOptions): Inbox {
   const reread = setTimeout(() => {
     guard("the reread of the kept chats", () => readForContent({ db, ingest }, o.log), 0);
     guard("the reread for Gmail labels", () => readForMailLabels({ db, ingest }, o.log), 0);
-    guard("the reread for Gmail's Primary tab", () => readForGmailPrimary({ db, ingest }, o.log), 0);
+    guard("the reread for Gmail's Primary tab", () => void readForGmailPrimary({ db, ingest }, o.gmail?.() ?? [], o.log, o.now), undefined);
     guard("the reread of the email threads with a draft", () => readForDrafts({ db, ingest }, o.log), 0);
+    void readForNewDrafts({ db, ingest }, o.gmail?.() ?? [], o.log);
     // A re-read a restart cut short goes on.
     guard(
       "the list of Gmail rereads a restart cut short",
@@ -178,6 +185,7 @@ export function openInbox(o: InboxOptions): Inbox {
     ready: () => !blocked.size && db.isOpen && build.started,
     onEvent: (f) => ingest.onEvent(f),
     rereadGmail,
+    draftsAdded: (chatIDs) => void guard("the email threads with a new draft", () => markDrafts({ db, ingest }, chatIDs, true), 0),
     sweep,
     pull: (p) => blocked.size ? { ok: false, error: makeError("NOT_SUPPORTED", "Inbox sync is unavailable.") } : syncPull(db, p, { allow: o.allow }),
     forgetOutlook,
@@ -310,26 +318,52 @@ export function readForMailLabels(inbox: Pick<Inbox, "db" | "ingest">, log?: (ms
 
 /**
  * Task #395 (2026-12-08: a Stripe Tax setup email in Other mail that his Gmail shows in Primary): kept Gmail threads in
- * the Inbox said in a category other than Primary by their labels alone, before the connector asked Gmail's Primary tab
- * (gmail/source.ts placePrimary), are read again once per inbox.db, newest first, as readForMailLabels does; done
- * (MAIL_PRIMARY_MARK) once the reads came back, the connector not stopped meanwhile (else it reads them at its next start).
- * A new inbox.db is built with the answers.
+ * the Inbox said to be in a category other than Primary that Gmail's Primary tab does show are read again, once per inbox.db.
+ * Task #651: once more (v2), for emails asked about together with others were all said not to be in Primary, and a thread read
+ * again after that (a new email, read, unread) was kept so, out of the Inbox. Only those Gmail lists are read, and the list
+ * alone costs a call per 100 threads: reading every thread in another category again (950 in one inbox) used up what Gmail
+ * allows an account a minute (6,000 units, 130 for each) for a quarter of an hour, and the owner's own lists were refused.
+ * Done (MAIL_PRIMARY_MARK) once every such thread's account was listed to its end and the reads came back, the connector not
+ * stopped meanwhile; else the next start asks again. A new inbox.db is built with the answers. Not async itself: a read of
+ * inbox.db that throws is its caller's to log. Returns how many.
  */
-export const MAIL_PRIMARY_MARK = "mail-primary.v1";
+export const MAIL_PRIMARY_MARK = "mail-primary.v2";
 
-export function readForGmailPrimary(inbox: Pick<Inbox, "db" | "ingest">, log?: (msg: string) => void): number {
+export function readForGmailPrimary(inbox: Pick<Inbox, "db" | "ingest">, accounts: GmailWalk[], log?: (msg: string) => void, now: () => number = Date.now): Promise<number> {
   const { db, ingest } = inbox;
-  if (!db.isOpen || db.meta(MAIL_PRIMARY_MARK) === "1") return 0;
-  const ids = db.created
-    ? []
-    : db.chatIDsWhere((c) => c.accountID.startsWith("gmail:") && !!c.mailCategory && c.mailCategory !== "primary" && !!c.mailLabels?.includes("INBOX") && !c.mailLabels.includes("SPAM") && !c.mailLabels.includes("TRASH"));
-  const done = () => {
-    if (db.isOpen && !ingest.isStopped) db.setMeta(MAIL_PRIMARY_MARK, "1");
+  if (!db.isOpen || db.meta(MAIL_PRIMARY_MARK) === "1") return Promise.resolve(0);
+  const kept = new Set(
+    db.created
+      ? []
+      : db.chatIDsWhere((c) => c.accountID.startsWith("gmail:") && !!c.mailCategory && c.mailCategory !== "primary" && !!c.mailLabels?.includes("INBOX") && !c.mailLabels.includes("SPAM") && !c.mailLabels.includes("TRASH")),
+  );
+  const q = `in:inbox category:primary after:${Math.floor((now() - WINDOW_MS) / 1000)}`;
+  const listed = async (): Promise<number> => {
+    const wrong: string[] = [];
+    let missed = false;
+    for (const g of accounts) {
+      const its = [...kept].filter((id) => id.startsWith(`gmail:${g.email}:`));
+      if (!its.length) continue;
+      try {
+        let page: string | null = null;
+        do {
+          const got: Awaited<ReturnType<GmailWalk["threadIDs"]>> = await g.threadIDs(q, page, { signal: AbortSignal.timeout(LIST_PAGE_TIMEOUT_MS) });
+          wrong.push(...got.ids.map((id) => gmailChatID(g.email, id)).filter((id) => kept.delete(id)));
+          page = got.next;
+        } while (page && !ingest.isStopped);
+        for (const id of its) kept.delete(id);
+      } catch {
+        missed = true;
+      }
+    }
+    if (missed) log?.("inbox: an account's Primary tab could not be looked through; it is at the next start");
+    if (wrong.length) log?.(`inbox: reading ${wrong.length} kept email threads again for Gmail's Primary tab`);
+    await Promise.all(wrong.map((id) => ingest.refresh(id, { background: true })));
+    // Left in `kept`: those of an account not listed (its list failed, or it needs reconnecting).
+    if (!kept.size && db.isOpen && !ingest.isStopped) db.setMeta(MAIL_PRIMARY_MARK, "1");
+    return wrong.length;
   };
-  if (!ids.length) return done(), 0;
-  void Promise.all(ids.map((id) => ingest.refresh(id, { background: true }))).then(done);
-  log?.(`inbox: reading ${ids.length} kept email threads again for Gmail's Primary tab`);
-  return ids.length;
+  return listed().catch(() => (log?.("inbox: the reread for Gmail's Primary tab could not use inbox.db at its end; it is tried again at the next start"), 0));
 }
 
 /**
@@ -347,6 +381,57 @@ export function readForDrafts(inbox: Pick<Inbox, "db" | "ingest">, log?: (msg: s
   for (const id of ids) void ingest.refresh(id, { background: true });
   if (ids.length) log?.(`inbox: reading ${ids.length} kept email threads with a draft again`);
   return ids.length;
+}
+
+/**
+ * Task #645: these Gmail threads have a draft now. The kept ones whose row does not say so are read again (background), so the
+ * row gets its pencil. One that says so already is left alone: Gmail puts a new draft in the old one's place at every pause in
+ * typing. One not kept stays so: a new email's draft is a thread of its own, and no row of a list. `justNow`, the draft was
+ * put in a moment ago: one being read right now is read once more, whatever its row says, for that read may answer what was
+ * there before (its first read; or the draft before this one gone, and its row about to lose the pencil). Returns how many.
+ */
+export function markDrafts(inbox: Pick<Inbox, "db" | "ingest">, chatIDs: readonly string[], justNow = false): number {
+  const { db, ingest } = inbox;
+  if (!db.isOpen || ingest.isStopped) return 0;
+  const reading = new Set(justNow ? ingest.reading : []);
+  const ids = chatIDs.filter((id) => {
+    if (reading.has(id)) return true;
+    const c = db.chat(id);
+    return !!c && c.hasDraft !== true;
+  });
+  for (const id of ids) void ingest.refresh(id, { background: true });
+  return ids.length;
+}
+
+/** One page of the lists a start looks through (Gmail's Primary tab, Drafts). */
+const LIST_PAGE_TIMEOUT_MS = 30_000;
+/** The most pages (100 threads each) of an account's Drafts one start looks through. */
+const DRAFT_PAGES = 10;
+
+/**
+ * Task #645 (one inbox, 2026-12-28: 7 of its 9 kept threads with a draft had no pencil): a draft put in a thread was told to
+ * nobody before draftsAdded, and one put there since is missed when its read failed for good or a restart cut it short. So at
+ * every start each Gmail account's Drafts are listed (the list alone, a call per 100 threads), and the kept threads in it
+ * that do not say so are read again (markDrafts). A list that fails changes nothing; the next start asks again. The other way
+ * round, a mark whose draft is gone, is readForDrafts. Returns how many.
+ */
+export async function readForNewDrafts(inbox: Pick<Inbox, "db" | "ingest">, accounts: GmailWalk[], log?: (msg: string) => void): Promise<number> {
+  let n = 0;
+  for (const g of accounts) {
+    try {
+      let page: string | null = null;
+      for (let i = 0; i < DRAFT_PAGES && !inbox.ingest.isStopped; i++) {
+        const got: Awaited<ReturnType<GmailWalk["threadIDs"]>> = await g.threadIDs("in:drafts", page, { signal: AbortSignal.timeout(LIST_PAGE_TIMEOUT_MS) });
+        n += markDrafts(inbox, got.ids.map((id) => gmailChatID(g.email, id)));
+        page = got.next;
+        if (!page) break;
+      }
+    } catch {
+      log?.("inbox: an account's Drafts could not be looked through; they are at the next start");
+    }
+  }
+  if (n) log?.(`inbox: reading ${n} kept email threads again for their new draft`);
+  return n;
 }
 
 /** The most kept threads one change of people's photos reads again (in the background, behind everything else). */

@@ -31,6 +31,7 @@ import { cloudTokenRefresher, type RefreshFn } from "./gmail/client.ts";
 import { createGmailService } from "./gmail/service.ts";
 import { GmailAccounts } from "./gmail/accounts.ts";
 import { DraftCopies } from "./gmail/draft-copies.ts";
+import { DraftFiles } from "./gmail/draft-files.ts";
 import { ThreadMetaCache } from "./gmail/meta-cache.ts";
 import { isStorableSecret } from "./secrets.ts";
 import { randomBytes } from "node:crypto";
@@ -53,6 +54,8 @@ export type ServiceOptions = {
   gmailActivePollIntervalMs?: number;
   /** The inbox's first build: between two reads (tests; default 100 ms). */
   inboxPaceMs?: number;
+  /** What its Gmail reads may cost in a minute (tests, whose first build does not wait for it; default gmail/client.ts BACKGROUND_UNITS). */
+  gmailBackgroundUnits?: number;
   /**
    * Hosted (a tenant's container): the image's engine (HACHI_ENGINE) at the container's URL; no Contacts helper, and no sign-in
    * window but the self-hosted Mac app's (task #414: hosted/self-hosted.ts hostedSigninWindow).
@@ -239,6 +242,7 @@ export async function startService(o: ServiceOptions): Promise<Service> {
     secrets: o.secrets,
     path: o.paths.gmailFile,
     draftCopies: new DraftCopies({ path: o.paths.gmailDraftsFile }),
+    draftFiles: new DraftFiles({ path: o.paths.gmailDraftFilesFile }),
     refresh,
     gmailURL: google.gmailURL,
     oauthURL: google.oauthURL,
@@ -249,6 +253,7 @@ export async function startService(o: ServiceOptions): Promise<Service> {
     // People's photos came, went or changed: inbox.db reads again the kept threads they show in (photosChanged).
     onPhotos: (email, addresses) => photosChanged(inbox, email, addresses),
     activePollIntervalMs: o.gmailActivePollIntervalMs,
+    pacing: { backgroundUnits: o.gmailBackgroundUnits },
     log: (m) => log(m),
     onLifecycle: (e) => {
       audit.lifecycle(e);
@@ -467,12 +472,7 @@ export async function startService(o: ServiceOptions): Promise<Service> {
   // Before the link: the hello says "sync.v1" once the first build has started.
   if (outlook) {
     // Also remove orphan rows written before durable cleanup intents were available.
-    const missing = new Set<string>();
-    inbox.db.chatIDsWhere((c) => {
-      if (isOutlookID(c.accountID) && !outlook!.has(c.accountID)) missing.add(c.accountID);
-      return false;
-    });
-    for (const id of missing) inbox.forgetOutlook?.(id);
+    for (const id of inbox.db.openedWith) if (isOutlookID(id) && !outlook.has(id)) inbox.forgetOutlook?.(id);
   }
   inbox.build.start();
   inbox.sweep();
@@ -480,7 +480,7 @@ export async function startService(o: ServiceOptions): Promise<Service> {
   health.start();
   events.start();
   // Task #499: a socket takes frames for a while after the path to the cloud died: Gmail's place in history is kept only once the cloud answered a ping sent after its events.
-  gmail.startPolling(sendNow, connected, { delivery: { afterSent: (done) => link.afterSent(done) }, rereadAccount: (email) => inbox.rereadGmail(email) });
+  gmail.startPolling(sendNow, connected, { delivery: { afterSent: (done) => link.afterSent(done) }, rereadAccount: (email) => inbox.rereadGmail(email), draftsAdded: (ids) => inbox.draftsAdded(ids) });
   link.start();
   writeState();
 

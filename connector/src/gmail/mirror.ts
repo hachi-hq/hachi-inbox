@@ -9,7 +9,8 @@
 //     #610, mirror-copy.ts: by what this computer put there); a file a person added stays, and a draft a person changed in
 //     Gmail is left as it is.
 //   - The request forgotten here (draft_store_delete: sent, discarded, replaced, cancelled; or the store's own 7 days) takes
-//     its Gmail draft with it. One sent from Hachi with mailDraftId is gone already, and that is fine.
+//     its Gmail draft with it, unless a person changed it in Gmail or put a file on it (task #652): that one stays there, as
+//     any other draft of theirs. One sent from Hachi with mailDraftId is gone already, and that is fine.
 //   - Where a mirror stands (draft_store_get with `mail`): still in Drafts, or gone. Gone with an email the owner sent in
 //     the thread after the mirror was made: the owner sent it from Gmail (sent), and the cloud ends the request as sent;
 //     else the owner deleted it in Gmail (gone): the request stays in Hachi, now with no mirror.
@@ -33,6 +34,8 @@ export class DraftMirror {
    */
   private sending = new Set<string>();
   private checked = new Map<string, { at: number; state: "kept" | "sent" | "gone" }>();
+  /** Task #652: what is on a request's Gmail draft by the save or Send on its way, which its request may not live to be told. */
+  private puts = new Map<string, { draftId: string; puts: CopyPuts }>();
   private readonly now: () => number;
 
   constructor(private readonly o: { gmail: () => GmailService | null; drafts: DraftStore; uploads: UploadStore; now?: () => number; log?: (msg: string) => void }) {
@@ -57,7 +60,9 @@ export class DraftMirror {
     );
     this.chains.set(requestId, next);
     void next.then(() => {
-      if (this.chains.get(requestId) === next) this.chains.delete(requestId);
+      if (this.chains.get(requestId) !== next) return;
+      this.chains.delete(requestId);
+      this.puts.delete(requestId);
     });
     return out;
   }
@@ -70,7 +75,7 @@ export class DraftMirror {
     if (!m.attachmentId) return [];
     try {
       const f = this.o.uploads.read(m.attachmentId);
-      return [{ fileName: f.fileName, mimeType: f.mimeType, bytes: f.bytes }];
+      return [{ fileName: f.fileName, mimeType: f.mimeType, bytes: f.bytes, source: m.requestId }];
     } catch {
       // Its file is not here any more: the mirror goes without it (Send in Hachi says so).
       return [];
@@ -97,7 +102,12 @@ export class DraftMirror {
   /** A save of a request's Gmail draft, or its owner's Send of it. */
   private copy(m: MirrorInfo, send: boolean): CopySave {
     const { requestId, mailDraftId: draftId } = m;
-    return new CopySave({ known: draftId ? this.putsOf(m) : null, send, ...(draftId ? { keep: (puts) => this.o.drafts.setMailPuts(requestId, draftId, puts) } : {}) });
+    if (!draftId) return new CopySave({ known: null, send });
+    const keep = (puts: CopyPuts) => {
+      this.o.drafts.setMailPuts(requestId, draftId, puts);
+      this.puts.set(requestId, { draftId, puts });
+    };
+    return new CopySave({ known: this.putsOf(m), send, keep });
   }
 
   /**
@@ -152,11 +162,11 @@ export class DraftMirror {
       if (!r.ok) return this.o.log?.(`gmail: an agent's draft was not mirrored into Gmail (${r.error.code})`);
       this.checked.delete(requestId);
       // Handled while it was being saved: it goes at once.
-      if (!this.o.drafts.setMirror(requestId, { mailDraftId: r.data.draftId, mailMirroredAt: this.now(), mailPuts: copy.list })) await where.s.deleteDraft(r.data.draftId, ctx);
+      if (!this.o.drafts.setMirror(requestId, { mailDraftId: r.data.draftId, mailMirroredAt: this.now(), mailPuts: copy.list })) await where.s.deleteCopy(r.data.draftId, copy.list, ctx);
     });
   }
 
-  /** Before draft_store_delete, and for what the store forgets by itself: their Gmail drafts go (in the background). */
+  /** Before draft_store_delete, and for what the store forgets by itself: their Gmail drafts go (in the background), but those a person changed there. */
   forget(gone: readonly MirrorInfo[]): void {
     for (const m of gone) {
       this.checked.delete(m.requestId);
@@ -165,8 +175,11 @@ export class DraftMirror {
       const id = m.mailDraftId;
       const where = this.source(m.chatID);
       if (!where) continue;
+      // Now: its file goes with the request.
+      const had = this.putsOf(m);
       void this.chain(m.requestId, async () => {
-        const r = await where.s.deleteDraft(id, { signal: AbortSignal.timeout(MIRROR_TIMEOUT_MS) });
+        const last = this.puts.get(m.requestId);
+        const r = await where.s.deleteCopy(id, last?.draftId === id ? last.puts : had, { signal: AbortSignal.timeout(MIRROR_TIMEOUT_MS) });
         if (!r.ok) this.o.log?.(`gmail: an agent's mirrored draft was not deleted (${r.error.code})`);
       });
     }

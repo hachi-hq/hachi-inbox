@@ -89,7 +89,7 @@ async function guard<T>(fn: () => Promise<Outcome<T>>): Promise<Outcome<T>> {
 }
 
 /**
- * A save or a send of a Gmail draft that was not begun (CONFLICT; gmail/mirror-copy.ts, task #610; gmail/source.ts, task #612)
+ * A save or a send of a Gmail draft that was not begun (gmail/mirror-copy.ts, task #610; gmail/source.ts, tasks #612 and #633)
  * keeps its own words, with a file too (fileRefused). Only marked here, never on the wire.
  */
 const UNSENT = new WeakSet<object>();
@@ -158,7 +158,13 @@ export function connectedNetworks(accounts: Account[], rawChats: unknown[]): str
 }
 
 /** Finished uploads by id (uploads.ts UploadStore): the file a send's attachmentId names. read() throws UploadError (NOT_FOUND) when it is gone. */
-export type UploadSource = { read(id: string): UploadInfo & { bytes: Uint8Array }; sent(id: string): void; delete(ids: readonly string[]): number };
+export type UploadSource = {
+  read(id: string): UploadInfo & { bytes: Uint8Array };
+  sent(id: string): void;
+  delete(ids: readonly string[]): number;
+  /** Task #633: the agent's request whose file this is (an upload on its draft), or undefined: the owner's own. */
+  requestOf?(id: string): string | undefined;
+};
 
 /**
  * Beeper refused a send with a file (or the file itself): say so with Beeper's own reason. A 400 or

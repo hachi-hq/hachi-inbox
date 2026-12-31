@@ -15,13 +15,18 @@
 // Once Beeper's is done, its list is walked again at every subscription to Beeper's events (recheck): what changed while
 // nobody listened (a chat deleted or archived on the phone) does not stay in inbox.db, and the chats active lately are read
 // again (a message unsent meanwhile leaves them). A message deleted in a chat quiet for longer waits for its next change.
-import { gmailChatID, type ChatSummary } from "@j-inbox/protocol";
+import { gmailChatID, isMailID, type ChatSummary } from "@j-inbox/protocol";
 import type { RequestContext } from "../actions.ts";
 import type { InboxDB } from "./db.ts";
 import type { InboxIngest } from "./ingest.ts";
 import { WINDOW_MS, activityOf, inWindow } from "./window.ts";
 
-export type GmailWalk = { email: string; threadIDs(q: string, pageToken: string | null, ctx: RequestContext): Promise<{ ids: string[]; next: string | null }> };
+export type GmailWalk = {
+  email: string;
+  threadIDs(q: string, pageToken: string | null, ctx: RequestContext): Promise<{ ids: string[]; next: string | null }>;
+  /** In how many ms a thread nobody waits for may be read without taking what the owner's own reads need; 0: now. */
+  threadRoomIn?(): number;
+};
 
 export type FirstBuildOptions = {
   db: InboxDB;
@@ -159,7 +164,8 @@ export class FirstBuild {
       read,
     );
     if (!walked || this.stopped || !this.o.db.isOpen) return;
-    const kept = this.o.db.chatIDsWhere((c) => !c.id.startsWith("gmail:"));
+    // The chat apps' only: Beeper lists no email, and Outlook's conversations counted as missing stopped this for whoever keeps many.
+    const kept = this.o.db.chatIDsWhere((c) => !isMailID(c.id));
     const missing = kept.filter((id) => !listed.has(id));
     if (missing.length > Math.max(RECHECK_MAX_MISSING, kept.length / 2)) {
       this.o.log?.(`inbox: Beeper listed only ${kept.length - missing.length} of ${kept.length} kept chats; not reading the others now`);
@@ -173,7 +179,7 @@ export class FirstBuild {
     // Messages deleted while nobody listened, in the chats active lately (newest first, as chatIDsWhere answers).
     const since = this.now() - RECHECK_RECENT_MS;
     const recent = this.o.db
-      .chatIDsWhere((c) => !c.id.startsWith("gmail:") && activityOf(c) >= since)
+      .chatIDsWhere((c) => !isMailID(c.id) && activityOf(c) >= since)
       .filter((id) => listed.has(id) && !read.has(id))
       .slice(0, RECHECK_RECENT_MAX);
     for (const id of recent) {

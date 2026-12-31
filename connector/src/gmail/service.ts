@@ -10,6 +10,7 @@ import { createGmailClient, revokeAtGoogle, type RefreshFn } from "./client.ts";
 import { GmailPoller, type PollerOptions } from "./poller.ts";
 import { createGmailSource, type GmailSource } from "./source.ts";
 import { DraftCopies } from "./draft-copies.ts";
+import { DraftFiles } from "./draft-files.ts";
 import { ThreadMetaCache } from "./meta-cache.ts";
 import { PEOPLE_REFRESH_MS, PeoplePhotos, type PhotoBytes } from "./people.ts";
 
@@ -35,12 +36,14 @@ export type GmailServiceOptions = {
   activePollIntervalMs?: number;
   now?: () => number;
   /** Each account's request pacing (GmailClientOptions): tests that do not test the pacing go faster than Gmail allows. */
-  pacing?: { maxRequestsPerSecond?: number; retryDelaysMs?: number[] };
+  pacing?: { maxRequestsPerSecond?: number; retryDelaysMs?: number[]; backgroundUnits?: number };
   log?: (msg: string, fields?: Record<string, string | number | boolean | null>) => void;
   /** Thread metadata for the lists, shared by every account (the service's is kept on disk, sealed). Default: memory only. */
   metaCache?: ThreadMetaCache;
   /** Task #612: what is known of each draft saved and sent from here, every account's (the service's is kept on disk). Default: memory only. */
   draftCopies?: DraftCopies;
+  /** Task #633: which file is which on those drafts, every account's (the service's is kept on disk). Default: memory only. */
+  draftFiles?: DraftFiles;
   /** Lifecycle notes for the local audit log (metadata only). */
   onLifecycle?: (event: "gmail.connected" | "gmail.removed" | "gmail.reauth") => void;
   /** connect brought an account this computer did not have (not a reconnect, which keeps all that is known about it). */
@@ -70,6 +73,7 @@ export function createGmailService(o: GmailServiceOptions) {
   const photos = new Map<string, PeoplePhotos>();
   const metaCache = o.metaCache ?? new ThreadMetaCache();
   const draftCopies = o.draftCopies ?? new DraftCopies();
+  const draftFiles = o.draftFiles ?? new DraftFiles();
   let poller: GmailPoller | null = null;
   // Each account's name as its own sent mail shows it (sendAsNamesOf), last that Gmail said: it stands while Gmail does not answer.
   const sentNames = new Map<string, string>();
@@ -102,7 +106,7 @@ export function createGmailService(o: GmailServiceOptions) {
     });
     const people = new PeoplePhotos({ email, client, fetchImpl: o.photoFetch ?? o.fetchImpl, now: o.now, log: o.log, onChange: (a) => (o.listsChanged?.(), o.onPhotos?.(email, a)) });
     photos.set(email, people);
-    s = createGmailSource({ email, client, scan: o.scan, now: o.now, metaCache, photo: (a) => people.photoFor(a), contacts: () => people.contacts(), unsubscribeFetch: o.unsubscribeFetch, resolveHost: o.resolveHost, listsChanged: o.listsChanged, draftCopies });
+    s = createGmailSource({ email, client, scan: o.scan, now: o.now, metaCache, photo: (a) => people.photoFor(a), contacts: () => people.contacts(), unsubscribeFetch: o.unsubscribeFetch, resolveHost: o.resolveHost, listsChanged: o.listsChanged, draftCopies, draftFiles });
     sources.set(email, s);
     return s;
   }
@@ -115,17 +119,21 @@ export function createGmailService(o: GmailServiceOptions) {
   /** Each connected account, its aliases and the names they send under (own.ts). An alias Gmail will not list costs nothing: the address itself still counts. */
   async function refreshOwnAddresses(): Promise<void> {
     for (const { email } of accounts.list()) {
+      // Removed while Google answered (here, or for an account before it): what was forgotten must not come back.
+      const gone = () => !accounts.get(email);
+      if (gone()) continue;
       // What was known stands until there is an answer: a moment without an account's aliases would make them someone else's.
       if (!knowsOwnAddresses(email)) setOwnAddresses(email, []);
       const s = sourceFor(email);
       const r = await s.sendAs().catch(() => null);
-      if (!r?.ok) continue;
+      if (!r?.ok || gone()) continue;
       const aliases = aliasesOf(r.data);
       let names = sendAsNamesOf(r.data);
       if (!names.has(email)) {
         // Gmail's default: no "send mail as" name, so the Google account's, which only the mail it sent shows.
         const nameless = new Set([email, ...aliases.map((a) => a.trim().toLowerCase())].filter((a) => !names.has(a)));
         const found = await s.sentName(nameless).catch(() => null);
+        if (gone()) continue;
         if (found?.ok) sentNames.set(email, found.name);
         names = sendAsNamesOf(r.data, sentNames.get(email));
       }
@@ -225,6 +233,7 @@ export function createGmailService(o: GmailServiceOptions) {
       photos.delete(email);
       poller?.forget(email);
       metaCache.forget(email);
+      draftCopies.end(...draftFiles.forget(email));
       forgetOwnAddresses(email);
       sentNames.delete(email);
       o.listsChanged?.();
@@ -232,8 +241,8 @@ export function createGmailService(o: GmailServiceOptions) {
       return { ok: true, revoked };
     },
 
-    /** `send` true = handed to a connected cloud link; `canSend` false while the link is down; `delivery`: whether the cloud got it; `rereadAccount` (see GmailPoller). */
-    startPolling(send: (f: EventFrame) => boolean, canSend?: () => boolean, more: Pick<PollerOptions, "delivery" | "rereadAccount"> = {}) {
+    /** `send` true = handed to a connected cloud link; `canSend` false while the link is down; `delivery`: whether the cloud got it; `rereadAccount`, `draftsAdded` (see GmailPoller). */
+    startPolling(send: (f: EventFrame) => boolean, canSend?: () => boolean, more: Pick<PollerOptions, "delivery" | "rereadAccount" | "draftsAdded"> = {}) {
       for (const { email } of accounts.list()) if (!knowsOwnAddresses(email)) setOwnAddresses(email, []);
       void refreshOwnAddresses();
       setInterval(() => void refreshOwnAddresses(), OWN_ADDRESSES_REFRESH_MS).unref?.();

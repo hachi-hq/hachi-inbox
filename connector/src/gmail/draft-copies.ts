@@ -90,6 +90,11 @@ export class DraftCopies {
     return this.drafts.get(key)?.told ?? null;
   }
 
+  /** A save or a send of it is on its way. */
+  busy(key: string): boolean {
+    return this.lines.has(key);
+  }
+
   maybeSent(key: string): boolean {
     return this.drafts.get(key)?.sent === true;
   }
@@ -169,9 +174,9 @@ export class DraftCopies {
     if (!this.maybeSent(key)) this.end(key);
   }
 
-  /** Sent, or deleted. */
-  end(key: string): void {
-    if (this.drafts.delete(key)) this.saveQuietly();
+  /** Sent, or deleted; or their account was removed from this computer. */
+  end(...keys: string[]): void {
+    if (keys.filter((key) => this.drafts.delete(key)).length) this.saveQuietly();
   }
 
   /** `k` with `copy` as the version told: every unanswered save is from before it. */

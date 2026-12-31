@@ -56,6 +56,17 @@ import {
 export const RAFT_MANIFEST_PATH = "/.well-known/raft-agent-manifest.json";
 /** The one registered Login with Raft return URL (agents signing in, and people connecting Raft). Must match the registration byte-for-byte. */
 export const RAFT_CALLBACK_PATH = "/auth/raft/callback";
+/** The Rafts whose agents Hachi works with (task #38): Raft itself, and the one a company's Hachi workspace runs on (cloud raft-hosts.ts). */
+export type RaftHostName = "raft" | "workspace";
+/**
+ * A server's or an agent's id from the workspace's Raft as Hachi keeps it and shows it: its host before it, so an id says
+ * which of an account's two connections it is of. Raft itself never says one that reads so (cloud raft-hosts.ts keptID).
+ */
+export const WORKSPACE_ID_PREFIX = "workspace:";
+/** Which Raft a kept server's or agent's id is of (an agent connected over MCP is of neither: isMcpAgentID). */
+export const raftHostName = (id: string): RaftHostName => (id.startsWith(WORKSPACE_ID_PREFIX) ? "workspace" : "raft");
+/** The return URL registered at the workspace's Raft: its own, as an agent comes back with a code and nothing that says whose it is. */
+export const RAFT_WORKSPACE_CALLBACK_PATH = "/auth/raft/callback/workspace";
 /**
  * The manifest's login_url. People no longer sign in with Raft (they have their own account, task
  * #13): the cloud sends this path to the sign-in page. Agents sign in with the CLI, at the callback.
@@ -63,6 +74,8 @@ export const RAFT_CALLBACK_PATH = "/auth/raft/callback";
 export const RAFT_LOGIN_PATH = "/auth/raft/login";
 /** A signed-in person connects their Raft server (Settings > Connections): sets login-init state, then redirects to Raft's authorize endpoint. */
 export const RAFT_CONNECT_PATH = "/auth/raft/connect";
+/** `?host=workspace` at the connect start and the disconnect: the workspace's Raft. Without it: Raft itself. */
+export const RAFT_HOST_PARAM = "host";
 export const AGENT_ACTION_PATH_PREFIX = "/api/raft/actions/";
 
 export const APPROVAL_ACTIONS = ACTION_NAMES.filter((n) => ACTIONS[n].needsApprovalForAgents);
@@ -461,7 +474,8 @@ export type RaftLinkRefusal = "role" | "taken" | "linked" | "identity";
 
 /**
  * May this Raft person connect their server to the account `userID`? Only a server owner or admin,
- * only a server no other account has, and only while the account has no other server (one to one).
+ * only a server no other account has, and only while the account has no other server of that Raft
+ * (`forUser`: its connection there; an account may have one at Raft and one at its Hachi workspace).
  * The same server again (a fresh token) is fine.
  */
 export function canLinkRaft(raft: RaftPrincipal, userID: string, existing: { forServer: { userID: string } | null; forUser: { serverID: string } | null }): { ok: true } | { ok: false; reason: RaftLinkRefusal } {

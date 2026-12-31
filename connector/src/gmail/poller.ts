@@ -51,6 +51,12 @@ export type PollerOptions = {
    * BULK_THREADS changed. Called before the position moves past them, so a restart in between only finds them again.
    */
   rereadAccount?: (email: string) => void;
+  /**
+   * Task #645: the threads (chat ids) a draft was put in and is still in, and nothing else changed in: inbox.db reads those
+   * it keeps without a draft's mark again (Inbox.draftsAdded). Never an event: a draft is no new mail, and a save, a new draft
+   * in the old one's place, is told here too. Called before the position moves past them, as rereadAccount is.
+   */
+  draftsAdded?: (chatIDs: string[]) => void;
   /** The clock of `current` (tests). */
   now?: () => number;
 };
@@ -88,6 +94,8 @@ export class GmailPoller {
   /** Task #508: an account's poll in progress (the timer's round and `current` share it), and when the last one that read its whole history started. */
   private reads = new Map<string, Promise<Read>>();
   private readAt = new Map<string, number>();
+  /** Task #645: the drafts an account's last poll with changes found added and not deleted since, per thread, and where in its history that poll ended. */
+  private draftsAt = new Map<string, { at: string; kept: Map<string, Set<string>> }>();
 
   constructor(private readonly o: PollerOptions) {}
 
@@ -128,6 +136,7 @@ export class GmailPoller {
     this.historyIds.delete(email);
     this.unconfirmed.delete(email);
     this.replayed.delete(email);
+    this.draftsAt.delete(email);
   }
 
   /**
@@ -220,10 +229,11 @@ export class GmailPoller {
     const p = await s.profile({});
     if (!p.ok) return;
     const r = await s.client.get(s.client.path(["threads"], { q: "in:inbox", maxResults: String(this.o.resyncThreads ?? 20) }));
-    if (!r.ok || !Array.isArray(r.body?.threads)) return;
+    // Gmail leaves `threads` out when the inbox is empty: that is an answer too (or no change would be heard of again).
+    if (!r.ok || !r.body || !(r.body.threads === undefined || Array.isArray(r.body.threads))) return;
     const ts = new Date().toISOString();
     let all = true;
-    for (const t of r.body.threads) if (typeof t?.id === "string" && /^[A-Za-z0-9]{1,64}$/.test(t.id)) all = this.emit({ type: "event", kind: "chat", op: "upserted", chatID: gmailChatID(s.email, t.id), ts }) && all;
+    for (const t of r.body.threads ?? []) if (typeof t?.id === "string" && /^[A-Za-z0-9]{1,64}$/.test(t.id)) all = this.emit({ type: "event", kind: "chat", op: "upserted", chatID: gmailChatID(s.email, t.id), ts }) && all;
     // Only once the cloud has heard: else the next poll finds the old position too old and re-syncs again.
     if (!all) return;
     // Archived, read or deleted elsewhere meanwhile, and new mail past those threads: never in history now.
@@ -237,6 +247,16 @@ export class GmailPoller {
       this.o.rereadAccount?.(email);
     } catch {
       this.o.log?.("gmail: could not start reading an account's threads again");
+    }
+  }
+
+  /** Task #645: as reread: trouble with inbox.db never stops the polling. */
+  private drafted(chatIDs: string[]) {
+    if (!chatIDs.length) return;
+    try {
+      this.o.draftsAdded?.(chatIDs);
+    } catch {
+      this.o.log?.("gmail: could not have the threads with a new draft read again");
     }
   }
 
@@ -292,8 +312,11 @@ export class GmailPoller {
     const senders = new Map<string, "others" | "self" | "unknown">();
     const deleted = new Map<string, Set<string>>();
     const touched = new Set<string>();
-    // Drafts by message id, per thread: added and not deleted since (`kept`), and the threads a draft went from.
-    const drafts = { kept: new Map<string, Set<string>>(), wentFrom: new Set<string>() };
+    // Drafts by message id, per thread: added and not deleted since (`kept`), those deleted, and the threads a draft went from.
+    const drafts = { kept: new Map<string, Set<string>>(), deleted: new Set<string>(), wentFrom: new Set<string>() };
+    // Those the poll that ended right where this one starts found added (not after a resync or a replay: other history).
+    const at = this.draftsAt.get(s.email);
+    const before = at?.at === start ? at.kept : null;
     let pageToken: string | undefined;
     let latest = start;
     // The last history record read: as far as this poll really got.
@@ -316,11 +339,12 @@ export class GmailPoller {
           for (const x of list) {
             const m = x?.message;
             if (typeof m?.id !== "string" || typeof m?.threadId !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(m.id) || !/^[A-Za-z0-9]{1,64}$/.test(m.threadId)) continue;
-            // Drafts are the owner's unsent text: never announced.
+            // Drafts are the owner's unsent text: never announced (inbox.db alone hears of one: draftsAdded).
             if (Array.isArray(m.labelIds) && m.labelIds.includes("DRAFT")) {
               if (into === added) drafts.kept.set(m.threadId, (drafts.kept.get(m.threadId) ?? new Set<string>()).add(m.id));
               if (into === deleted) {
                 drafts.kept.get(m.threadId)?.delete(m.id);
+                drafts.deleted.add(m.id);
                 drafts.wentFrom.add(m.threadId);
               }
               continue;
@@ -348,8 +372,11 @@ export class GmailPoller {
       if (!pageToken) break;
     }
     // A draft sent or discarded: its thread is read again, for a new email's draft was all of it (Gmail gives the sent one a
-    // thread of its own) and its row stayed in All mail, opening nothing. Not for a save, which puts a new draft in its place.
-    for (const threadId of drafts.wentFrom) if (!drafts.kept.get(threadId)?.size) touched.add(threadId);
+    // thread of its own) and its row stayed in All mail, opening nothing. Not for a save, which puts a new draft in its place:
+    // in this poll, or in the one before when a poll came between the two (task #645: that announced a plain save, and gave a
+    // new email's draft a row).
+    const stays = (threadId: string) => !!drafts.kept.get(threadId)?.size || [...(before?.get(threadId) ?? [])].some((id) => !drafts.deleted.has(id));
+    for (const threadId of drafts.wentFrom) if (!stays(threadId)) touched.add(threadId);
     // More history than a poll reads (bug hunt, 2026-11-16): the position used to jump to the mailbox's current id all the
     // same, so with more than MAX_HISTORY_PAGES pages between two polls (about 5,000 records: a long sleep, a big import)
     // the rest was never announced. Only as far as was read; the next poll reads on from there. Records always carry
@@ -382,6 +409,8 @@ export class GmailPoller {
     // Handed over: next time from here. Not (the link dropped meanwhile): the same changes again next time.
     if (all && this.historyIds.get(s.email) === start) {
       if (bulk) this.reread(s.email);
+      this.drafted([...drafts.kept].filter(([threadId, ids]) => ids.size && !touched.has(threadId)).map(([threadId]) => gmailChatID(s.email, threadId)));
+      if (latest !== start) this.draftsAt.set(s.email, { at: latest, kept: drafts.kept });
       this.moveTo(s.email, latest, n > 0);
     }
     return { n, read: whole, from };

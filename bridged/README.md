@@ -59,10 +59,11 @@ Every route except `GET /v1/info` needs `Authorization: Bearer <token>` (401
 `HACHI_SUPERVISE_SPEC`. Its own small binary (no network libraries: ~2 MB running).
 
 It writes the inbox's log, and puts a short code (`#ab3k9x2m`) in the place of every ID of a person, a chat, a message
-or an account (`internal/logcode`): the libraries log them, and on iMessage and WhatsApp they are phone numbers. The same
-ID has the same code everywhere in one inbox, so a chat can still be followed. The codes are made with a random key,
-`log.key` in the data directory; without it nobody can find an ID by trying them all. `hachi-bridged` started by itself, as
-in development, writes the IDs. When `hachi-supervise` cannot start, the connector supervises (`HACHI_SUPERVISOR=bun`) and
+or an account, and of every name in a `...name` field (`internal/logcode`): the libraries log them, and on iMessage and
+WhatsApp the IDs are phone numbers. `TestNameFields` fails when a library logs a new `...name` field. The same ID has
+the same code everywhere in one inbox, so a chat can still be followed. The codes are made with a random key, `log.key`
+in the data directory; without it nobody can find an ID by trying them all. `hachi-bridged` started by itself, as in
+development, writes the IDs. When `hachi-supervise` cannot start, the connector supervises (`HACHI_SUPERVISOR=bun`) and
 leaves `hachi-bridged`'s lines out.
 
 Diagnostics (same bearer, sizes and function names only, no chat content): `GET /v1/debug/memory`

@@ -150,6 +150,10 @@ export const raftAgentsResult = object({
   fetchedAt: nullable(isoDateTime()),
   /** The owner's Raft sign-in does not allow reading the agent list (older session, or the scope was not granted): sign in again. */
   signInNeeded: boolean(),
+  /** The same of the Hachi workspace's connection (task #38); absent: no. */
+  workspaceSignInNeeded: optional(boolean()),
+  /** When the workspace's directory was read; absent: never. */
+  workspaceFetchedAt: optional(isoDateTime()),
 });
 
 /** A draft request as the owner's web page sees it. The cloud keeps none of `instruction` and `text`. */

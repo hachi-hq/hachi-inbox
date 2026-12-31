@@ -112,6 +112,29 @@ export function cloudTokenRefresher(o: { cloudURL: string; deviceToken: string; 
   };
 }
 
+/**
+ * What Gmail allows an account, all its calls together, in a minute, and what a call costs (Google's page of 1 May 2026,
+ * https://developers.google.com/workspace/gmail/api/reference/quota). One refused costs too. So 50 whole threads a minute are
+ * the most: a first copy of an account, or its kept threads read again, goes on for many minutes, and took everything the
+ * owner's own reads needed (task #651: a third of them were refused meanwhile). BACKGROUND_UNITS is what reads nobody waits
+ * for may bring the last minute's use to (roomIn); the rest is the owner's.
+ */
+export const UNITS_PER_MINUTE = 6_000;
+export const BACKGROUND_UNITS = 4_500;
+/** After Gmail refused a call (another Hachi, or another program of the same project, reads the account too), reads nobody waits for wait this long. */
+export const REFUSED_WAIT_MS = 30_000;
+
+export function unitsOf(method: string, path: string): number {
+  const url = new URL(path, "https://x");
+  const [what, id, sub] = url.pathname.replace(/^(\/upload)?\/gmail\/v1\/users\/[^/]+\//, "").split("/");
+  const whole = !["metadata", "minimal"].includes(url.searchParams.get("format") ?? "full");
+  if (id === "send") return 100;
+  if (method !== "GET") return id === "batchModify" || id === "batchDelete" ? 50 : what === "drafts" ? 15 : sub === "trash" || (what === "threads" && method === "DELETE") ? 20 : 10;
+  if (what === "threads") return !id ? 10 : whole ? 120 : 40;
+  if (what === "messages" || what === "drafts") return !id ? 5 : sub ? 20 : whole ? 60 : 20;
+  return what === "history" ? 2 : 1;
+}
+
 export type GmailClientOptions = {
   email: string;
   refreshToken: () => Promise<string | null>;
@@ -127,8 +150,10 @@ export type GmailClientOptions = {
   /** A refresh worked again after onReauth. */
   onHealthy?: () => void;
   now?: () => number;
-  /** Gmail's per-user quota is about 25 thread/message reads a second: stay below it (default 12/s). */
+  /** How many calls start in a second at most (default 12): no bursts. What a minute may cost is UNITS_PER_MINUTE. */
   maxRequestsPerSecond?: number;
+  /** What reads nobody waits for may bring a minute's use to (roomIn; default BACKGROUND_UNITS). */
+  backgroundUnits?: number;
   /** Waits for GET retries after Gmail says "slow down" (default 1 s, then 3 s). Tests pass shorter ones. */
   retryDelaysMs?: number[];
   sleep?: (ms: number, signal?: AbortSignal) => Promise<void>;
@@ -239,6 +264,33 @@ export function createGmailClient(o: GmailClientOptions) {
   }
   const retryDelays = o.retryDelaysMs ?? [1000, 3000];
 
+  // What the calls of the last minute cost, oldest first, and when Gmail last refused one for having no more to give.
+  const spent: { at: number; units: number }[] = [];
+  let slowedAt = -Infinity;
+  /** Those over a minute old go (and all of them, if the clock was put back). */
+  const forget = (t: number) => {
+    while (spent.length && (t - spent[0]!.at >= 60_000 || spent[0]!.at > t)) spent.shift();
+    if (slowedAt > t) slowedAt = -Infinity;
+  };
+  const spend = (method: string, path: string) => {
+    const t = now();
+    forget(t);
+    spent.push({ at: t, units: unitsOf(method, path) });
+  };
+  /** In how many ms a read nobody waits for, of `units`, may start; 0: now. */
+  function roomIn(units: number): number {
+    const t = now();
+    forget(t);
+    let wait = Math.max(0, slowedAt + REFUSED_WAIT_MS - t);
+    let over = spent.reduce((n, x) => n + x.units, units) - (o.backgroundUnits ?? BACKGROUND_UNITS);
+    for (const x of spent) {
+      if (over <= 0) break;
+      over -= x.units;
+      wait = Math.max(wait, x.at + 60_000 - t);
+    }
+    return wait;
+  }
+
   /** Which Google API a call is for: Gmail's (the default), or the People API's, whose refusals never ask for a reconnect. */
   type Api = { base: URL; people: boolean };
   const GMAIL: Api = { base, people: false };
@@ -263,6 +315,7 @@ export function createGmailClient(o: GmailClientOptions) {
     if (ctx.signal?.aborted) return fail("TIMEOUT");
     await pace(ctx.signal);
     if (ctx.signal?.aborted) return fail("TIMEOUT");
+    if (!api.people) spend(method, path);
     // A write with the request's own signal runs to that request's deadline (a send with files has 120 s, and its upload
     // may take longer than the flat timeout on a slow uplink): the flat timer is then only a backstop. So does a file's
     // download (`download`): a draft's save or send, and a forward, read their files within the same 120 s. Other reads,
@@ -304,6 +357,7 @@ export function createGmailClient(o: GmailClientOptions) {
       // The People API without its scope (or not enabled, or no directory): no photos, and Gmail is as it was.
       if (api.people) return fail(res.status === 429 || res.status >= 500 ? gmailErrorCode({ status: res.status, write: false }) : res.status === 404 ? "NOT_FOUND" : res.status === 400 ? "BAD_PARAMS" : "NOT_ALLOWED");
       const code = gmailErrorCode({ status: res.status, write, reason });
+      if (code === "RATE_LIMITED") slowedAt = now();
       if (code === "REAUTH_REQUIRED") refused();
       return fail(code);
     }
@@ -330,6 +384,7 @@ export function createGmailClient(o: GmailClientOptions) {
     if (ctx.signal?.aborted) return all(fail("TIMEOUT"));
     await pace(ctx.signal, paths.length);
     if (ctx.signal?.aborted) return all(fail("TIMEOUT"));
+    for (const p of paths) spend("GET", p);
     const boundary = batchBoundary();
     let res: Response;
     try {
@@ -362,6 +417,7 @@ export function createGmailClient(o: GmailClientOptions) {
         if (typeof j?.error?.errors?.[0]?.reason === "string") reason = j.error.errors[0].reason;
       } catch {}
       const code = gmailErrorCode({ status: res.status, write: false, reason });
+      if (code === "RATE_LIMITED") slowedAt = now();
       if (code === "REAUTH_REQUIRED") refused();
       return all(fail(code));
     }
@@ -424,6 +480,7 @@ export function createGmailClient(o: GmailClientOptions) {
     },
     /** Task #508: a count that moves each time Google refuses this account's access, and on reset (source.ts listing). */
     refusals: (): number => refusals,
+    roomIn,
   };
 }
 

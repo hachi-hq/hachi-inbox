@@ -178,11 +178,14 @@ export function hasVisibleText(s: string): boolean {
   return SHOWS.test(decodeEntities(bare));
 }
 
+/** HTML with its A to Z in small letters, every place where it was: toLowerCase makes two characters of the Turkish İ, and what is then cut by place loses letters. */
+const lowerTags = (html: string): string => html.replace(/[A-Z]+/g, (s) => s.toLowerCase());
+
 const RAW_BLOCKS = ["head", "style", "script", "title", "template", "noscript"];
 
 /** The HTML without its comments and the elements whose text is no text. Each search goes forward only: one that finds no end is not made again. */
 function withoutRawBlocks(html: string): string {
-  const lower = html.toLowerCase();
+  const lower = lowerTags(html);
   const noEnd = new Set<string>();
   let out = "";
   let at = 0;
@@ -220,7 +223,7 @@ export const linkText = (label: string, url: string): string => (!label || decod
 
 /** Links as `say` writes them (http(s) and mailto only; any other as its words). */
 function linksAsText(s: string, say = linkText): string {
-  const lower = s.toLowerCase();
+  const lower = lowerTags(s);
   let out = "";
   let at = 0;
   for (let i = lower.indexOf("<a", at); i >= 0; i = lower.indexOf("<a", i + 2)) {
@@ -501,8 +504,11 @@ export type OutgoingEmail = {
   boundary?: string;
 };
 
-/** A file to attach: a cleaned name (protocol fileName) and a validated MIME type (MIME_RE: no quotes, spaces or ;). */
-export type OutgoingFile = { fileName: string; mimeType: string; bytes: Uint8Array };
+/**
+ * A file to attach: a cleaned name (protocol fileName) and a validated MIME type (MIME_RE: no quotes, spaces or ;).
+ * `source`: the agent's request it came with (uploads.ts requestOf), for this computer's own record: the email says nothing of it.
+ */
+export type OutgoingFile = { fileName: string; mimeType: string; bytes: Uint8Array; source?: string };
 
 /**
  * Content-Type and Content-Disposition for an attached file. An ASCII name goes as it is, quotes and backslashes escaped;
@@ -568,7 +574,7 @@ export function signatureBlock(html: string): { rest: string; inside: string } |
 
 /** Where the element whose start tag ends at `from` ends: its end tag (not one of the same elements inside it), and what is after that. With none: the end of the HTML. */
 function elementEnd(html: string, tag: string, from: number): { end: number; after: number } {
-  const lower = html.toLowerCase();
+  const lower = lowerTags(html);
   // The next <div or </div that is a div's own tag (not <divider>), from `at`; -1: none.
   const next = (start: string, at: number): number => {
     for (let i = lower.indexOf(start, at); i >= 0; i = lower.indexOf(start, i + start.length)) if (/[\s>/]/.test(lower[i + start.length] ?? "")) return i;

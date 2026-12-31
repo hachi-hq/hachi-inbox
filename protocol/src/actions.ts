@@ -65,7 +65,7 @@ import { HACHI_CHAT_AT_DOCS, HACHI_CHAT_FILES_MAX, HACHI_CHAT_WITH_WHO_DOC, HACH
 import { microsoftGuid, outlookAccount, outlookDraftMessageID, outlookGrant, outlookKey, parseOutlookAccountID, parseOutlookChatID } from "./outlook.ts";
 import { oauthToken, parseGmailAccountID } from "./gmail.ts";
 import { MAIL_FOLDERS, MAIL_LABELS, MAIL_LABEL_OPS, mailInboxSettings, mailInboxShown } from "./mail.ts";
-import { MAIL_RECIPIENTS_DEFAULT, MAIL_RECIPIENTS_MAX, MAX_EMAIL_FILES, MAX_MAIL_SIGNATURE_TEXT, MAX_EMAIL_RECIPIENTS, MAX_MAIL_RECIPIENT_QUERY, mailDraftID, mailDraftText, mailDraftView, mailFileRef, mailRecipient, mailRecipients, mailSubject } from "./mail-compose.ts";
+import { MAIL_RECIPIENTS_DEFAULT, MAIL_RECIPIENTS_MAX, MAX_EMAIL_FILES, MAX_MAIL_SIGNATURE_TEXT, MAX_EMAIL_RECIPIENTS, MAX_MAIL_RECIPIENT_QUERY, mailDraftID, mailDraftText, mailDraftVersion, mailDraftView, mailFileRef, mailRecipient, mailRecipients, mailSubject } from "./mail-compose.ts";
 import { MAX_SNOOZES, snoozeItem } from "./snooze.ts";
 import {
   MAX_ACTIVE_DRAFTS,
@@ -375,11 +375,11 @@ export const draftRecipientPreviewResult = refine(
  * send_message and compose_email: a text, a file, or both. Task #356: files are attachmentId (one, as before) or attachmentIds
  * (several, gmail-compose.v1), not both; a Gmail draft sent (mailDraftId) may carry its words and files itself.
  */
-const textOrFile = (p: { text?: string; attachmentId?: string; attachmentIds?: string[]; mailDraftId?: string; dropFiles?: string[] }) =>
+const textOrFile = (p: { text?: string; attachmentId?: string; attachmentIds?: string[]; mailDraftId?: string; dropFiles?: string[]; draftVersion?: string }) =>
   p.attachmentId !== undefined && p.attachmentIds !== undefined
     ? "give attachmentId or attachmentIds, not both"
-    : p.dropFiles !== undefined && p.mailDraftId === undefined
-      ? "dropFiles goes with mailDraftId (the draft's files)"
+    : (p.dropFiles !== undefined || p.draftVersion !== undefined) && p.mailDraftId === undefined
+      ? "dropFiles and draftVersion go with mailDraftId (the draft's)"
       : p.text === undefined && p.attachmentId === undefined && !p.attachmentIds?.length && p.mailDraftId === undefined
         ? "text is required (or attachmentId)"
         : null;
@@ -389,6 +389,8 @@ const ATTACHMENT_IDS_DOC = `Task #356 (gmail-compose.v1), owner only: several fi
 const BCC_DOC = `Task #356 (gmail-compose.v1), owner only: Bcc addresses, up to ${MAX_EMAIL_RECIPIENTS}`;
 const MAIL_DRAFT_SEND_DOC = "Send the saved draft from email_draft_save, keeping its files except dropFiles. Outlook requires the reviewed draft version. A Gmail draft that is not there any more: NOT_FOUND, nothing sent.";
 const DROP_FILES_DOC = "Task #356 (gmail-drafts.v1), owner only, with mailDraftId: files of the draft (their refs) that do not go";
+const DRAFT_VERSION_DOC = "Task #633 (gmail-draft-files.v1), owner only: the version of the Gmail draft this page shows (email_draft_get and email_draft_save withVersion). Gmail has another one by now: CONFLICT (DRAFT_CHANGED_MESSAGE), and nothing is saved, sent or deleted";
+const WITH_VERSION_DOC = "Optional, only true (gmail-draft-files.v1): the answer says the Gmail draft's version, moreFiles, and each file's source";
 const DRAFT_UNSETTLED_DOC = "Set by the cloud only (gmail-draft-send.v1): an earlier save or send of this draft was never answered, so Gmail may still apply it, or did. Save or send only over a copy whose files this computer can account for, else CONFLICT with nothing saved or sent";
 const ATTACHMENT_DOC = `One file to send with it: the uploadId of a finished upload (at most ${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB). Owner only, from the HACHI web page; agents attach files to a draft instead (draft_reply attachmentId)`;
 /** compose_email: an agent may attach its own upload; the owner sees the file on the approval before it goes (task #47). */
@@ -703,6 +705,7 @@ export const ACTIONS = {
       mailDraftId: optional(mailDraftID),
       dropFiles: optional(array(mailFileRef, { min: 1, max: MAX_EMAIL_FILES * 2 })),
       retryMessageID: optional(messageID),
+      draftVersion: optional(mailDraftVersion),
       draftUnsettled: optional(boolean()),
     }),
     paramDocs: {
@@ -719,9 +722,10 @@ export const ACTIONS = {
       mailDraftId: MAIL_DRAFT_SEND_DOC,
       dropFiles: DROP_FILES_DOC,
       retryMessageID: "Owner only: send again this message of the owner's, whose sendStatus is a FAIL one, as it was. Alone with chatID. Chat apps only, and only a computer that says send-outcome.v1",
+      draftVersion: DRAFT_VERSION_DOC,
       draftUnsettled: DRAFT_UNSETTLED_DOC,
     },
-    ownerParams: ["to", "cc", "bcc", "attachmentIds", "mailDraftId", "dropFiles", "retryMessageID"],
+    ownerParams: ["to", "cc", "bcc", "attachmentIds", "mailDraftId", "dropFiles", "retryMessageID", "draftVersion"],
     cloudParams: ["draftUnsettled"],
     defaults: {},
     result: object({ chatID, pendingMessageID: messageID }),
@@ -891,6 +895,8 @@ export const ACTIONS = {
       text: optional(mailDraftText),
       attachmentIds: optional(attachmentIdList),
       dropFiles: optional(array(mailFileRef, { min: 1, max: MAX_EMAIL_FILES * 2 })),
+      draftVersion: optional(mailDraftVersion),
+      withVersion: optional(literal(true)),
       draftUnsettled: optional(boolean()),
     }),
     paramDocs: {
@@ -908,6 +914,8 @@ export const ACTIONS = {
       text: `The words so far (may be empty). ${EMAIL_MARKDOWN_DOC}`,
       attachmentIds: `New files for the draft, up to ${MAX_EMAIL_FILES} (finished uploads of the owner's)` + ARRAY_DOC,
       dropFiles: "Files of the draft (their refs) to take off" + ARRAY_DOC,
+      draftVersion: DRAFT_VERSION_DOC,
+      withVersion: WITH_VERSION_DOC,
       draftUnsettled: DRAFT_UNSETTLED_DOC,
     },
     cloudParams: ["draftUnsettled"],
@@ -931,14 +939,16 @@ export const ACTIONS = {
             ? "chatID must be an email thread"
             : p.dropFiles !== undefined && p.draftId === undefined
               ? "dropFiles goes with draftId"
-              : null,
+              : p.draftVersion !== undefined && p.draftId === undefined
+                ? "draftVersion goes with draftId"
+                : null,
   }),
 
   email_draft_get: define({
     description:
       "Resume a real email draft by its accountID and draftId, or the newest draft in a thread by chatID. Returns the current recipients, subject, text and files.",
-    params: object({ accountID: optional(accountID), draftId: optional(mailDraftID), chatID: optional(chatID) }),
-    paramDocs: { accountID: "With draftId: the draft's email accountID", draftId: "With accountID: the draft", chatID: "Or the thread for its newest draft" },
+    params: object({ accountID: optional(accountID), draftId: optional(mailDraftID), chatID: optional(chatID), withVersion: optional(literal(true)) }),
+    paramDocs: { accountID: "With draftId: the draft's email accountID", draftId: "With accountID: the draft", chatID: "Or the thread for its newest draft", withVersion: WITH_VERSION_DOC },
     defaults: {},
     result: mailDraftView,
     write: false,
@@ -950,8 +960,8 @@ export const ACTIONS = {
 
   email_draft_delete: define({
     description: "Discard a saved Gmail or Outlook draft. Outlook rejects a stale version or a sent item.",
-    params: object({ accountID, draftId: mailDraftID }),
-    paramDocs: { accountID: "The draft's email accountID", draftId: "The draft" },
+    params: object({ accountID, draftId: mailDraftID, draftVersion: optional(mailDraftVersion) }),
+    paramDocs: { accountID: "The draft's email accountID", draftId: "The draft", draftVersion: DRAFT_VERSION_DOC },
     defaults: {},
     result: object({ accountID, draftId: mailDraftID, deleted: boolean() }),
     write: true,
@@ -1016,6 +1026,7 @@ export const ACTIONS = {
       attachmentIds: optional(attachmentIdList),
       mailDraftId: optional(mailDraftID),
       dropFiles: optional(array(mailFileRef, { min: 1, max: MAX_EMAIL_FILES * 2 })),
+      draftVersion: optional(mailDraftVersion),
       draftUnsettled: optional(boolean()),
     }),
     paramDocs: {
@@ -1030,9 +1041,10 @@ export const ACTIONS = {
       attachmentIds: ATTACHMENT_IDS_DOC,
       mailDraftId: MAIL_DRAFT_SEND_DOC,
       dropFiles: DROP_FILES_DOC,
+      draftVersion: DRAFT_VERSION_DOC,
       draftUnsettled: DRAFT_UNSETTLED_DOC,
     },
-    ownerParams: ["bcc", "attachmentIds", "mailDraftId", "dropFiles"],
+    ownerParams: ["bcc", "attachmentIds", "mailDraftId", "dropFiles", "draftVersion"],
     cloudParams: ["draftUnsettled"],
     defaults: {},
     result: object({ accountID, chatID, pendingMessageID: messageID }),

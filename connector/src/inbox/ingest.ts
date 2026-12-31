@@ -9,7 +9,8 @@
 //     it is being read is read once more after (the first read may have started before the change).
 //     A read that fails otherwise (Beeper down, a timeout) is tried again a few times, later.
 //   - The first build's reads (background) wait behind everything else, and what they change is
-//     applied as the build's (push.ts lets it wait longer for the changes behind it).
+//     applied as the build's (push.ts lets it wait longer for the changes behind it). One of an account
+//     that has no room for it now (`roomIn`: Gmail's limit of a minute) waits, and lets others go first.
 //   - The owner's own action on a chat (begin/end, from the dispatcher) holds that chat's reads
 //     while it runs; when it is done the chat is read with the request's opId, so what it caused
 //     carries it, and for LINGER_MS more any change to the chat does too (Beeper may say what a
@@ -33,6 +34,8 @@ export type IngestOptions = {
   /** Waits before the next tries of a read that failed (not NOT_FOUND). */
   retryMs?: readonly number[];
   lingerMs?: number;
+  /** In how many ms a background read of this chat may start (0: now): what its service allows a minute is the owner's first. */
+  roomIn?: (chatID: string) => number;
   now?: () => number;
   log?: (msg: string) => void;
 };
@@ -72,6 +75,8 @@ export class InboxIngest {
   /** Bumped by every removal of a chat: a read that started before it is dropped. */
   private gen = new Map<string, number>();
   private timers = new Set<ReturnType<typeof setTimeout>>();
+  /** Accounts (a chat's id up to its last ":") with no room for a background read, until their timer. */
+  private readonly full = new Map<string, ReturnType<typeof setTimeout>>();
   private active = 0;
   private stopped = false;
   private readonly now: () => number;
@@ -126,7 +131,8 @@ export class InboxIngest {
           this.urgent.set(chatID, j);
         }
       } else (o.background ? this.background : this.urgent).set(chatID, fresh());
-      this.pump();
+      // Thousands asked for in a row, with no room for one of them: not each a look through all of them.
+      if (!o.background || !this.noRoom(chatID)) this.pump();
     });
   }
 
@@ -217,6 +223,8 @@ export class InboxIngest {
     this.stopped = true;
     for (const t of this.timers) clearTimeout(t);
     this.timers.clear();
+    for (const t of this.full.values()) clearTimeout(t);
+    this.full.clear();
     for (const q of [this.urgent, this.background, this.again]) {
       for (const j of q.values()) for (const w of j.waiters) w();
       q.clear();
@@ -240,6 +248,7 @@ export class InboxIngest {
     for (const q of [this.urgent, this.background]) {
       for (const [id, j] of q) {
         if (this.held.has(id) || this.running.has(id)) continue;
+        if (q === this.background && this.noRoom(id)) continue;
         q.delete(id);
         return j;
       }
@@ -247,6 +256,20 @@ export class InboxIngest {
       if (q === this.urgent && q.size) return null;
     }
     return null;
+  }
+
+  /** A background read of this chat has to wait (roomIn); it is looked at again when its account has room. */
+  private noRoom(chatID: string): boolean {
+    if (!this.o.roomIn) return false;
+    const account = chatID.slice(0, chatID.lastIndexOf(":"));
+    if (this.full.has(account)) return true;
+    const ms = this.o.roomIn(chatID);
+    if (ms <= 0) return false;
+    this.full.set(account, setTimeout(() => {
+      this.full.delete(account);
+      this.pump();
+    }, ms));
+    return true;
   }
 
   private pump() {
@@ -293,12 +316,14 @@ export class InboxIngest {
     this.apply({ op: "chat.upsert", chat: withPreview(chat, items) }, opId, bg);
     if (!this.o.db.chat(chat.id)) return;
     if (items.length) this.apply({ op: "messages.upsert", chatID: chat.id, messages: [...items].sort(newestFirst).slice(0, SYNC_MESSAGES_PER_CHAT) }, opId, bg);
-    // Kept messages in the range this read covered that it did not return: deleted (or hidden) since. A Gmail thread's read
-    // with no more behind it is the whole thread, so older emails count too (task #625: deleted with no event of it), and
-    // all of them when only a draft is left.
+    // Kept messages in the range this read covered that it did not return: deleted (or hidden) since. A read with no more
+    // behind it is the whole chat or thread, so older ones count too (task #625: deleted with no event of it; #651: a chat's
+    // first message, taken back while nobody listened). An empty answer is that only for Gmail (just a draft is left): a chat
+    // app's bridge answers from what it has stored, which is nothing for a chat it is still filling again.
     const present = new Set(items.map((m) => m.id));
     const oldest = [...items].sort(newestFirst).at(-1);
-    const covered = isGmailID(chat.id) && !r.data.hasMore ? this.o.db.messages(chat.id).map((m) => m.id) : oldest ? this.o.db.messageIDsFrom(chat.id, oldest.sortKey) : [];
+    const whole = !r.data.hasMore && (isGmailID(chat.id) || items.length > 0);
+    const covered = whole ? this.o.db.messages(chat.id).map((m) => m.id) : oldest ? this.o.db.messageIDsFrom(chat.id, oldest.sortKey) : [];
     const gone = covered.filter((id) => !present.has(id));
     if (gone.length) this.apply({ op: "messages.remove", chatID: chat.id, messageIDs: gone }, opId, bg);
   }

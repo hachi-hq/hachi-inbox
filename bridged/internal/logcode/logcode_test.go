@@ -2,8 +2,10 @@ package logcode
 
 import (
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -54,7 +56,10 @@ func TestLine(t *testing.T) {
 		{`panic: no chat 15550101001 [recovered]`, `panic: no chat ` + n + ` [recovered]`},
 		{`name="Ann Bee" title=Family`, `name="` + c.Code("Ann") + ` ` + c.Code("Bee") + `" title=` + c.Code("Family")},
 		{`event_data={"BusinessName":"Bee Cakes","Platform":"smba"}`, `event_data={"BusinessName":"` + c.Code("Bee") + ` ` + c.Code("Cakes") + `","Platform":"smba"}`},
+		{`WRN Ghost profile drifted from the server copy, re-pushing actual_name= expected_name="Ann Bee" name_drift=true`,
+			`WRN Ghost profile drifted from the server copy, re-pushing actual_name= expected_name="` + c.Code("Ann") + ` ` + c.Code("Bee") + `" name_drift=true`},
 		// What is no ID stays.
+		{`ERR Failed to set field_name=ThreadKey struct_name=LSVerifyThreadExists has_name=true`, ``},
 		{`2026-12-28T19:30:22Z INF Media cache budget_bytes=524288000 cached_bytes=0 component=media took=1.234567891s`, ``},
 		{`INF Deleted what removed accounts had left network=imessage people=0 rows=301 tables={"ghost":301,"message":820,"portal":260,"user":1}`, ``},
 		{`INF hachi-bridged ready listen=127.0.0.1:49169 version=dev`, ``},
@@ -105,5 +110,55 @@ func TestTheKeyIsKeptAndDecidesTheCodes(t *testing.T) {
 	c, err := New(filepath.Join(path, "no", "log.key"))
 	if err == nil || strings.Contains(c.Line("portal_id=+15550101001"), "1555") {
 		t.Fatalf("without a key: %v", err)
+	}
+}
+
+// peoplesNames are the fields the chat libraries log a person's, a chat's or a file's name in.
+var peoplesNames = []string{"actual_name", "alt_push_name", "expected_name", "file_name", "lid_ghost_name", "new_name", "pn_ghost_name",
+	"screen_name", "source_push_name", "target_username", "username"}
+
+// Somebody has looked at every "...name" field that a library in hachi-bridged logs, and said whose name is in it. A new
+// one already gets codes; it fails here so that it is either listed above, or in notName when it names no person.
+func TestNameFields(t *testing.T) {
+	cmd := exec.Command("go", "list", "-deps", "-f", "{{if not .Standard}}{{.Dir}}{{end}}", "./cmd/hachi-bridged")
+	cmd.Dir = filepath.Join("..", "..")
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatalf("go list: %v", err)
+	}
+	field := regexp.MustCompile(`\.\s*(?:Str|Strs|Stringer|Stringers|Any|Interface|Bytes|Array|Object|RawJSON|Type)\(\s*"([A-Za-z0-9_.-]*[nN]ames?)"\s*,`)
+	where := map[string]string{} // the field, and one file that logs it
+	for _, dir := range strings.Fields(string(out)) {
+		files, err := filepath.Glob(filepath.Join(dir, "*.go"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, f := range files {
+			if strings.HasSuffix(f, "_test.go") {
+				continue
+			}
+			src, err := os.ReadFile(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, m := range field.FindAllSubmatch(src, -1) {
+				where[string(m[1])] = f
+			}
+		}
+	}
+	c := coder(t)
+	for name, f := range where {
+		coded := !strings.Contains(c.Line(name+`="Ann Bee"`), "Ann")
+		switch listed := slices.Contains(peoplesNames, name); {
+		case listed && !coded:
+			t.Errorf("%s holds a person's name and is written as it is (%s)", name, f)
+		case !listed && coded:
+			t.Errorf("%s is new (%s): add it to peoplesNames, or to notName if it names no person", name, f)
+		}
+	}
+	for _, name := range peoplesNames {
+		if where[name] == "" {
+			t.Errorf("no library logs %s any more: take it out of peoplesNames", name)
+		}
 	}
 }

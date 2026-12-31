@@ -27,10 +27,17 @@ import {
   MAX_SEND_TEXT_LENGTH,
   cleanMimeType,
   COPY_CHANGING_MESSAGE,
+  DRAFT_BEING_SAVED_MESSAGE,
+  DRAFT_CHANGED_MESSAGE,
+  DRAFT_FILE_UNKNOWN_MESSAGE,
   DRAFT_GONE_MESSAGE,
+  DRAFT_MORE_FILES_MESSAGE,
+  DRAFT_MOVED_MESSAGE,
   DRAFT_UNSAVED_MESSAGE,
   DRAFT_UNSURE_MESSAGE,
   emailRecipient,
+  MAIL_DRAFT_FILES_SHOWN,
+  MAIL_FILE_REF_2,
   mailFileRefOf,
   parse,
   parseListUnsubscribe,
@@ -61,6 +68,7 @@ import { unsent, WALK_PAGE_MORE_MS, type RequestContext } from "../actions.ts";
 import { skipChats, skipRead } from "../skip-read.ts";
 import type { GCall, GmailClient } from "./client.ts";
 import { DraftCopies, refOf, type DraftCopy } from "./draft-copies.ts";
+import { DraftFiles, type FileMark, type FileSeen } from "./draft-files.ts";
 import { activityMs, charsetOfPart, forwardParts, header, htmlParts, inlineHtmlOf, isDraft, mapGmailMessage, mapGmailThread, messageBody, messageHtml, partsByContentId, primaryAsk, primaryListAnswersAsk, threadLabels, threadMessages, type GMessage, type GPart, type GThread } from "./map.ts";
 import { cidReferences, imageDataUri, inlineCidImages, shownIfDiffers } from "./email-html.ts";
 import { emailMarkdownToText } from "@j-inbox/protocol/email-markdown";
@@ -68,7 +76,7 @@ import { b64urlToBytes, besideSignature, buildMessage, decodeCharset, emailHtmlT
 import { sniffImageType } from "../media.ts";
 import { GMAIL_BATCH_SIZE } from "./batch.ts";
 import { ThreadMetaCache, keptThread } from "./meta-cache.ts";
-import { filePrint, mailPrint, markdownPrint, signPrint, wordsPrint, type CopyNow, type CopySave } from "./mirror-copy.ts";
+import { CopySave, filePrint, mailPrint, markdownPrint, signPrint, wordsPrint, type CopyNow, type CopyPuts } from "./mirror-copy.ts";
 import { accountAddresses, ownSendName, ownSignature, setOwnSignatures, signaturesOf } from "./own.ts";
 
 /** Authentication-Results: whether Gmail found the sender's domain passed DMARC (map.ts dmarcPassed), for the list's sender pictures. */
@@ -120,6 +128,8 @@ const newListID = (): number => Math.floor(Math.random() * Number.MAX_SAFE_INTEG
 /** Task #395: Message-IDs asked of Gmail's Primary tab in one list call (placePrimary), and the answers kept. */
 const PRIMARY_ASKS_AT_ONCE = 20;
 const PRIMARY_KEPT_ENTRIES = 5000;
+/** What reading a thread whole costs of Gmail's minute (client.ts unitsOf): threads.get, and the question of its Primary tab. */
+const THREAD_UNITS = 130;
 /** Emails' HTML (their cid: pictures in) kept in memory, here on the Mac and nowhere else: opening and folding an email again costs no Gmail quota. */
 const HTML_KEPT_ENTRIES = 40;
 /**
@@ -278,6 +288,8 @@ export type DraftContent = {
   drop?: readonly string[];
   /** New files (uploads), on top of the draft's own. */
   files?: OutgoingFile[];
+  /** Task #633: the version of the draft the page shows: with another one in Gmail nothing is saved or sent (DRAFT_CHANGED_MESSAGE). */
+  version?: string;
 };
 
 /** Task #507: the signature is read from Gmail again before a send when it was last read longer ago than this (the owner may just have changed it in Gmail). */
@@ -289,8 +301,10 @@ const DRAFT_WORDS_KEPT = 200;
 const DRAFT_FILES_KEPT_BYTES = MAX_UPLOAD_BYTES;
 /** ...and for this long after a save (an autosave comes 1.5 s after each pause in typing). */
 const DRAFT_FILES_KEPT_MS = 10 * 60_000;
-/** Task #610: a save of an agent's mirrored draft that finds it changed in Gmail meanwhile reads it anew, this many times in all. */
+/** Tasks #610 and #633: a save of a draft that finds it changed in Gmail meanwhile reads it anew, this many times in all. */
 const COPY_TRIES = 3;
+/** Task #633: a page's read of a draft changed in Gmail waits this long at most for the bytes of its files (are they the ones known here?), out of the 15 s a read has. */
+const DRAFT_COMPARE_MS = 6_000;
 /** Task #356: an agent draft's mirror's place in Gmail, asked at most this often (draft_store_get with mail). */
 export const MIRROR_CHECK_MS = 5_000;
 /** A draft gone after a send of it that Gmail never answered (as the cloud's mailMaybeSent). */
@@ -320,7 +334,8 @@ export const UNSUBSCRIBE_TIMEOUT_MS = 10_000;
 export type GmailSource = ReturnType<typeof createGmailSource>;
 
 /** A draft's file, with its bytes. */
-type KeptFile = { file: MailDraftFile; bytes: Uint8Array };
+/** `file.ref`: of the form of before (draft-copies.ts keeps those); a page gets its mark's (draft-files.ts). `kind`: that of its mark. */
+type KeptFile = { file: MailDraftFile; kind: string; bytes: Uint8Array };
 
 export function createGmailSource(o: {
   email: string;
@@ -341,6 +356,8 @@ export function createGmailSource(o: {
   listsChanged?: () => void;
   /** Task #612: what is known of each draft saved and sent from here (draft-copies.ts). Default: this process's memory only. */
   draftCopies?: DraftCopies;
+  /** Task #633: which file is which on those drafts (draft-files.ts). Default: this process's memory only. */
+  draftFiles?: DraftFiles;
 }) {
   const { email } = o;
   const now = o.now ?? Date.now;
@@ -449,7 +466,9 @@ export function createGmailSource(o: {
       const part = ask.slice(k, k + PRIMARY_ASKS_AT_ONCE);
       let inPrimary: Set<string>;
       try {
-        inPrimary = new Set((await threadIDs(`in:inbox category:primary {${part.map((a) => `rfc822msgid:${a.messageID}`).join(" ")}}`, null, ctx)).ids);
+        // Task #651: with OR, never in braces: Gmail's API finds nothing for two or more rfc822msgid: in {…} (read on a live
+        // account, 2026-12-30), so emails asked about together were all said to be in no Primary tab.
+        inPrimary = new Set((await threadIDs(`in:inbox category:primary (${part.map((a) => `rfc822msgid:${a.messageID}`).join(" OR ")})`, null, ctx)).ids);
       } catch (e) {
         if (e instanceof RequestAborted) throw e;
         // Task #508 (HAC-231): not known whether these are in Primary, and the answer does not say so (no failedSources): a
@@ -1355,19 +1374,23 @@ export function createGmailSource(o: {
   /** Task #612: the versions of the drafts and their unanswered saves (draft-copies.ts), a file there by its ref and its bytes. */
   const copies = o.draftCopies ?? new DraftCopies();
   const copyKey = (draftId: string) => DraftCopies.key(email, draftId);
+  /** Tasks #605 and #633: which file is which on them, and the refs a page knows them by. */
+  const fileMarks = o.draftFiles ?? new DraftFiles();
+  const shown = (f: MailDraftFile, m: FileMark): MailDraftFile => ({ ...f, ref: m.ref, ...(m.source ? { source: { requestId: m.source } } : {}) });
   const hashes = new WeakMap<Uint8Array, string>();
-  const printOf = (f: KeptFile): string => {
-    let h = hashes.get(f.bytes);
-    if (h === undefined) hashes.set(f.bytes, (h = createHash("sha256").update(f.bytes).digest("hex")));
-    return `${f.file.ref}:${h}`;
+  const shaOf = (bytes: Uint8Array): string => {
+    let h = hashes.get(bytes);
+    if (h === undefined) hashes.set(bytes, (h = createHash("sha256").update(bytes).digest("hex")));
+    return h;
   };
+  const printOf = (f: KeptFile): string => `${f.file.ref}:${shaOf(f.bytes)}`;
   const sameWords = (a: string, b: string) => a.replace(/\s+/g, " ").trim() === b.replace(/\s+/g, " ").trim();
   const addresses = (list: EmailPerson[] | undefined) => (list ?? []).map((p) => p.address.toLowerCase()).filter((a) => parse(emailRecipient, a).ok).slice(0, MAX_EMAIL_RECIPIENTS);
 
   const DRAFT_NOT_THERE = "That draft is not in Gmail any more (sent or deleted).";
-  /** A draft's files (its message's attachments), each with its ref (mail-compose.ts mailFileRefOf) and the part its bytes are in. */
-  async function draftFilesOf(payload: GPart | undefined): Promise<{ file: MailDraftFile; part: GPart }[]> {
-    const out: { file: MailDraftFile; part: GPart }[] = [];
+  /** A draft's files (its message's attachments), each with its ref of the form of before (mail-compose.ts mailFileRefOf), its kind and the part its bytes are in. */
+  async function draftFilesOf(payload: GPart | undefined): Promise<{ file: MailDraftFile; kind: string; part: GPart }[]> {
+    const out: { file: MailDraftFile; kind: string; part: GPart }[] = [];
     const seen = new Map<string, number>();
     for (const part of forwardParts(payload)) {
       const fileName = sanitizeFileName(headerText(part.filename, 255)) || "file";
@@ -1376,22 +1399,22 @@ export function createGmailSource(o: {
       const k = `${fileName}\u0000${mimeType}\u0000${size}`;
       const nth = seen.get(k) ?? 0;
       seen.set(k, nth + 1);
-      out.push({ file: { ref: await mailFileRefOf({ fileName, mimeType, size }, nth), fileName, mimeType, size }, part });
+      const f = { fileName, mimeType, size };
+      out.push({ file: { ref: await mailFileRefOf(f, nth), ...f }, kind: await mailFileRefOf(f), part });
     }
     return out;
   }
 
   /** The files of a draft just written, each with the ref it is read back with (draftFilesOf). */
-  async function fileRefs(files: OutgoingFile[]): Promise<MailDraftFile[]> {
+  async function fileRefs(files: OutgoingFile[]): Promise<KeptFile[]> {
     const seen = new Map<string, number>();
-    const out: MailDraftFile[] = [];
-    for (const f of files) {
-      const fileName = sanitizeFileName(f.fileName) || "file";
-      const mimeType = cleanMimeType(f.mimeType);
-      const k = `${fileName}\u0000${mimeType}\u0000${f.bytes.length}`;
+    const out: KeptFile[] = [];
+    for (const { bytes, ...sent } of files) {
+      const f = { fileName: sanitizeFileName(sent.fileName) || "file", mimeType: cleanMimeType(sent.mimeType), size: bytes.length };
+      const k = `${f.fileName}\u0000${f.mimeType}\u0000${f.size}`;
       const nth = seen.get(k) ?? 0;
       seen.set(k, nth + 1);
-      out.push({ ref: await mailFileRefOf({ fileName, mimeType, size: f.bytes.length }, nth), fileName, mimeType, size: f.bytes.length });
+      out.push({ file: { ref: await mailFileRefOf(f, nth), ...f }, kind: await mailFileRefOf(f), bytes });
     }
     return out;
   }
@@ -1405,45 +1428,51 @@ export function createGmailSource(o: {
     return { ok: true, data: m };
   }
 
+  type BaseFile = KeptFile & { mark: FileMark };
+  /** `now`: the version Gmail has. `unsure`: the refs of `c.drop` nobody here can say the file of (it stays on). `count`: the files on it. */
+  type DraftBase = { base: DraftCopy; now: string; kept: BaseFile[]; unsure: string[]; count: number; was?: CopyNow };
   /**
    * What a save or a send of a draft builds on: its files but `c.drop`, and the version of it they are (draft-copies.ts).
    * That is what Gmail has now, unless a save it never answered may have put it there: then the version a page was told of
-   * last, or null, when this computer cannot say what the draft's files should be.
+   * last, or null, when this computer cannot say what the draft's files should be. Task #633: a page that names the version
+   * it shows (`c.version`) gets that one or none.
    */
-  async function draftBase(c: DraftContent & { draftId: string }, unsettled: boolean, ctx: RequestContext, copy?: CopySave): Promise<Out<{ base: DraftCopy; kept: KeptFile[]; was?: CopyNow } | null>> {
+  async function draftBase(c: DraftContent & { draftId: string }, unsettled: boolean, ctx: RequestContext, copy?: Pick<CopySave, "look">): Promise<Out<DraftBase | null>> {
     const d = await draftMessage(c.draftId, "full", ctx);
     if (!d.ok) return d;
-    if (c.threadId && d.data.threadId !== c.threadId) return fail("BAD_PARAMS", "That draft is in another email thread.");
+    if (c.threadId && d.data.threadId !== c.threadId) return unsent(fail("BAD_PARAMS", DRAFT_MOVED_MESSAGE));
     const id = d.data.id!;
+    if (c.version !== undefined && c.version !== id) return unsent(fail("CONFLICT", DRAFT_CHANGED_MESSAGE));
     const key = copyKey(c.draftId);
-    const drop = new Set(c.drop ?? []);
-    const late = copies.late(key, id, unsettled);
+    const drop = c.drop ?? [];
+    const late = c.version === undefined && copies.late(key, id, unsettled);
     // Still the version saved from here: its files as that save had them, not fetched again.
     const had = late ? null : keptFiles(c.draftId, id);
-    const on: KeptFile[] = [];
-    const prints: string[] = [];
+    const there = await draftFilesOf(d.data.payload);
+    const { off, left } = fileMarks.places(key, id, there.length, drop, copies.told(key)?.id === id ? there.map((f) => f.file.ref) : null);
+    const on: (KeptFile | null)[] = [];
     let total = 0;
-    for (const f of await draftFilesOf(d.data.payload)) {
-      const dropped = drop.has(f.file.ref);
-      if (dropped && !late) {
-        prints.push(`${f.file.ref}:`);
+    for (const [i, f] of there.entries()) {
+      if (off.has(i) && !late) {
+        on.push(null);
         continue;
       }
-      if (!dropped) total += f.file.size;
+      if (!off.has(i)) total += f.file.size;
       if (total > MAX_UPLOAD_BYTES) return fail("TOO_LARGE", `This draft's files are larger than an email may carry (${MAX_UPLOAD_BYTES / (1024 * 1024)} MiB all together).`);
       checkTime(ctx);
       const bytes = had?.get(f.file.ref)?.bytes ?? (await partBytes(id, f.part, ctx));
       if (!bytes) return fail("UPSTREAM_DOWN", "Gmail sent an unreadable attachment. Try again.");
-      const file = { file: { ...f.file, size: bytes.length }, bytes };
-      on.push(file);
-      prints.push(printOf(file));
+      on.push({ file: { ...f.file, size: bytes.length }, kind: f.kind, bytes });
     }
-    const base: DraftCopy = { id, files: prints };
+    const base: DraftCopy = { id, files: on.map((f, i) => (f ? printOf(f) : `${there[i]!.file.ref}:`)) };
     const basis = late && !copy ? copies.basis(key, base, unsettled) : "now";
     if (basis === null) return { ok: true, data: null };
+    const count = there.length;
+    const staying = (files: readonly (KeptFile | null)[], marks: FileMark[], gone: Set<number>): BaseFile[] => files.flatMap((f, i) => (f && !gone.has(i) ? [{ ...f, mark: marks[i]! }] : []));
     if (basis === "now") {
-      const kept = on.filter((f) => !drop.has(f.file.ref));
-      if (!copy) return { ok: true, data: { base, kept } };
+      const { marks, unsure } = fileMarks.settle(key, id, left, on.map((f, i) => ({ kind: there[i]!.kind, ...(f ? { sha: shaOf(f.bytes) } : {}) })), off);
+      const kept = staying(on, marks, off);
+      if (!copy) return { ok: true, data: { base, now: id, kept, unsure, count } };
       // Task #610: an agent's: by its own list of what was put on it from here, the saves never answered among it.
       const p = d.data.payload;
       const html = messageHtml(p);
@@ -1457,45 +1486,47 @@ export function createGmailSource(o: {
         ours: madeHere(header(p, "Content-Type")),
       };
       const goes = copy.look(was, (c.files ?? []).map(filePrint));
-      return Array.isArray(goes) ? { ok: true, data: { base, kept: kept.filter((_, i) => !goes[i]), was } } : goes;
+      return Array.isArray(goes) ? { ok: true, data: { base, now: id, kept: kept.filter((_, i) => !goes[i]), unsure, count, was } } : goes;
     }
+    // A save of before landed late: the draft as it was told of last, which is what `c.drop` is about.
     const told = copies.told(key)!;
     const saved = keptFiles(c.draftId, told.id);
-    const kept: KeptFile[] = [];
-    for (const print of told.files) {
-      const ref = refOf(print);
-      if (drop.has(ref)) continue;
-      const f = [...on, ...(saved?.values() ?? [])].find((x) => x.file.ref === ref && printOf(x) === print);
-      if (!f) return { ok: true, data: null };
-      kept.push(f);
-    }
-    return { ok: true, data: { base: told, kept } };
+    const files = told.files.map((print) => [...on, ...(saved?.values() ?? [])].find((x) => x?.file.ref === refOf(print) && printOf(x) === print) ?? null);
+    const t = fileMarks.places(key, told.id, files.length, drop, told.files.map(refOf));
+    const { marks, unsure } = fileMarks.settle(key, told.id, t.left, files.map((f) => (f ? { kind: f.kind, sha: shaOf(f.bytes) } : {})), t.off);
+    if (files.some((f, i) => !f && !t.off.has(i))) return { ok: true, data: null };
+    return { ok: true, data: { base: told, now: id, kept: staying(files, marks, t.off), unsure, count } };
   }
 
   const peopleOf = (payload: GPart | undefined, name: string) => addresses(parseAddressList(header(payload, name)));
 
-  /** Task #610: an agent's draft is about to be written or sent: null (it changed since it was read: read it anew), or why not, or go. */
-  async function copyGoes(copy: CopySave | undefined, c: DraftContent, sig: string, m: DraftMail, was: CopyNow | undefined, ctx: RequestContext): Promise<Out<true> | null> {
-    if (!copy) return { ok: true, data: true };
-    if (c.draftId) {
-      const v = await draftMessage(c.draftId, "minimal", ctx);
-      if (!v.ok) return v;
-      if (v.data.id !== was!.version) return null;
-    }
-    const { head, added } = m;
-    return copy.begin({ words: markdownPrint(c.text), ...(sig ? { sign: signPrint(sig) } : {}), mail: mailPrint({ to: head.to, cc: head.cc, bcc: c.bcc ?? [], subject: headerText(head.subject, MAX_EMAIL_SUBJECT_LENGTH) }), files: added.map(filePrint) }) ?? { ok: true, data: true };
+  /** Task #633: one of the files a page took off cannot be told, and may be among those that would go (`kept`). A ref of before says at least what kind of file it was. */
+  async function mayStayOn(unsure: string[], kept: KeptFile[]): Promise<boolean> {
+    if (kept.length && unsure.some((ref) => MAIL_FILE_REF_2.test(ref))) return true;
+    for (const f of unsure.length ? kept : []) for (let nth = 0; nth < MAIL_DRAFT_FILES_SHOWN; nth++) if (unsure.includes(await mailFileRefOf(f.file, nth))) return true;
+    return false;
   }
 
-  /** ...and `run` again while it says null, COPY_TRIES times at most. */
-  async function tries<T>(run: () => Promise<Out<T> | null>): Promise<Out<T>> {
+  /** Whether Gmail has another version of the draft by now than the one its write was made from (`now`): asked right before the write, as Gmail has no write that depends on the version it replaces. */
+  async function changedSince(draftId: string, now: string, ctx: RequestContext): Promise<Out<boolean>> {
+    const v = await draftMessage(draftId, "minimal", ctx);
+    return v.ok ? { ok: true, data: v.data.id !== now } : v;
+  }
+
+  /** Task #610: an agent's draft is about to be written or sent: why not, or go. */
+  const copyGoes = (copy: CopySave, c: DraftContent, sig: string, { head, added }: DraftMail) =>
+    copy.begin({ words: markdownPrint(c.text), ...(sig ? { sign: signPrint(sig) } : {}), mail: mailPrint({ to: head.to, cc: head.cc, bcc: c.bcc ?? [], subject: headerText(head.subject, MAX_EMAIL_SUBJECT_LENGTH) }), files: added.map(filePrint) });
+
+  /** `run` again while it says null (the draft changed since it was read), COPY_TRIES times at most. */
+  async function tries<T>(changing: string, run: () => Promise<Out<T> | null>): Promise<Out<T>> {
     for (let n = 1; n <= COPY_TRIES; n++) {
       const r = await run();
       if (r) return r;
     }
-    return unsent(fail("CONFLICT", COPY_CHANGING_MESSAGE));
+    return unsent(fail("CONFLICT", changing));
   }
 
-  type DraftMail = { message: { raw: string; threadId?: string }; head: { targetId?: string; subject: string; to: string[]; cc: string[] }; files: KeptFile[]; added: OutgoingFile[]; view: MailDraftFile[] };
+  type DraftMail = { message: { raw: string; threadId?: string }; head: { targetId?: string; subject: string; to: string[]; cc: string[] }; files: KeptFile[]; added: OutgoingFile[] };
   /**
    * The whole email of a save or a send: `c` with the draft's own files (`kept`) and `c.files` (a file already on it, the same
    * name, type and bytes, is not put on twice: an agent's file on its mirrored draft; one with other bytes is another file,
@@ -1524,19 +1555,8 @@ export function createGmailSource(o: {
       }
       head = { subject: c.subject ?? "", to: c.to ?? [], cc: c.cc ?? [] };
     }
-    // By the refs the next save reads off this message (draftFilesOf: in order, counted from none). Task #605: the answer says
-    // them too, not the kept files' of before: with the first of two alike files taken off, the other is the first now.
-    const refs = await fileRefs(files);
-    return {
-      ok: true,
-      data: {
-        message: { raw, ...(threadId ? { threadId } : {}) },
-        head,
-        files: files.map((f, i) => ({ file: refs[i]!, bytes: f.bytes })),
-        added,
-        view: refs,
-      },
-    };
+    // By the refs the next save reads off this message (draftFilesOf: in order, counted from none), the kept ones first.
+    return { ok: true, data: { message: { raw, ...(threadId ? { threadId } : {}) }, head, files: await fileRefs(files), added } };
   }
 
   /** Task #612: a draft's save or send in its turn, or why it never went. */
@@ -1551,29 +1571,35 @@ export function createGmailSource(o: {
    * email_draft_save: the draft made (users.drafts.create) or brought up to date (users.drafts.update) with `c`: the whole
    * email, and the files it has (draftBase) but `c.drop`. A new email's draft is a thread of its own, which Gmail may number
    * anew with each save. `unsettled` (task #612): the cloud's word that an earlier save or send of it was never answered.
+   * A file of `c.drop` that nobody here can tell stays on, and the answer lists it.
    */
-  function saveDraft(c: DraftContent, ctx: RequestContext, unsettled = false, copy?: CopySave): Promise<Out<MailDraftView & { messageId: string }>> {
+  function saveDraft(c: DraftContent, ctx: RequestContext, unsettled = false, copy?: CopySave): Promise<Out<MailDraftView & { version: string }>> {
     const { draftId } = c;
-    return draftId ? inTurn(draftId, DRAFT_UNSAVED_MESSAGE, ctx, () => tries(() => writeDraft({ ...c, draftId }, unsettled, ctx, copy))) : tries(() => writeDraft(c, false, ctx, copy));
+    return draftId ? inTurn(draftId, DRAFT_UNSAVED_MESSAGE, ctx, () => tries(copy ? COPY_CHANGING_MESSAGE : DRAFT_UNSAVED_MESSAGE, () => writeDraft({ ...c, draftId }, unsettled, ctx, copy))) : tries(DRAFT_UNSAVED_MESSAGE, () => writeDraft(c, false, ctx, copy));
   }
 
-  async function writeDraft(c: DraftContent, unsettled: boolean, ctx: RequestContext, copy?: CopySave): Promise<Out<MailDraftView & { messageId: string }> | null> {
+  async function writeDraft(c: DraftContent, unsettled: boolean, ctx: RequestContext, copy?: CopySave): Promise<Out<MailDraftView & { version: string }> | null> {
     const { draftId } = c;
     const sig = await signature(ctx);
-    let kept: KeptFile[] = [];
-    let base: DraftCopy | null = null;
-    let was: CopyNow | undefined;
+    let on: DraftBase | null = null;
     if (draftId) {
       const b = await draftBase({ ...c, draftId }, unsettled, ctx, copy);
       if (!b.ok) return b.error.code === "NOT_FOUND" ? notThere(draftId, b) : b;
       if (!b.data) return unsent(fail("CONFLICT", DRAFT_UNSAVED_MESSAGE));
-      ({ base, kept, was } = b.data);
+      on = b.data;
     }
+    const kept = on?.kept ?? [];
+    const base = on?.base;
     const m = await draftMail(c, kept, sig, ctx, copy);
     if (!m.ok) return m;
-    const go = await copyGoes(copy, c, sig, m.data, was, ctx);
-    if (!go?.ok) return go && draftId && go.error.code === "NOT_FOUND" ? notThere(draftId, go) : go;
-    const { message, head, files, view } = m.data;
+    if (draftId && on) {
+      const changed = await changedSince(draftId, on.now, ctx);
+      if (!changed.ok) return changed.error.code === "NOT_FOUND" ? notThere(draftId, changed) : changed;
+      if (changed.data) return null;
+    }
+    const no = copy && copyGoes(copy, c, sig, m.data);
+    if (no) return no;
+    const { message, head, files, added } = m.data;
     let answered: ((copy?: DraftCopy) => void) | null = null;
     if (draftId && base) {
       try {
@@ -1605,6 +1631,10 @@ export function createGmailSource(o: {
     }
     keepWords(id, c.text, sig);
     keepFiles(id, msg.id, files);
+    // The files that stayed keep their refs; those put on now get theirs from this version.
+    const fresh = fileMarks.marks(copyKey(id), msg.id, files.map((f, i) => ({ kind: f.kind, source: added[i - kept.length]?.source })));
+    const marks = files.map((f, i): FileMark => ({ ...(kept[i]?.mark ?? fresh[i]!), sha: shaOf(f.bytes) }));
+    fileMarks.put(email, copyKey(id), msg.id, marks);
     return {
       ok: true,
       data: {
@@ -1617,19 +1647,50 @@ export function createGmailSource(o: {
         bcc: c.bcc ?? [],
         subject: headerText(head.subject, MAX_EMAIL_SUBJECT_LENGTH),
         text: c.text,
-        files: view,
+        ...listed(files.map((f, i) => shown(f.file, marks[i]!))),
         updatedAt: new Date(now()).toISOString(),
-        messageId: msg.id,
+        version: msg.id,
       },
     };
   }
 
+  /** A draft's files as an answer lists them: no more than a page shows, and whether there are more. */
+  const listed = (files: MailDraftFile[]): Pick<MailDraftView, "files" | "moreFiles"> => ({ files: files.slice(0, MAIL_DRAFT_FILES_SHOWN), ...(files.length > MAIL_DRAFT_FILES_SHOWN ? { moreFiles: true as const } : {}) });
+
   /** A save or a send found the draft gone: `gone`, unless a send of it that Gmail never answered may be why (task #612). */
   function notThere(draftId: string, gone: { ok: false; error: ErrorBody }): { ok: false; error: ErrorBody } {
     const key = copyKey(draftId);
+    fileMarks.end(key);
     if (copies.maybeSent(key)) return fail("UNKNOWN_OUTCOME", DRAFT_MAYBE_SENT_MESSAGE);
     copies.gone(key);
     return gone;
+  }
+
+  /**
+   * Task #633: the files of a draft as a page reads it, each as the one it was before (draft-files.ts). A version made elsewhere
+   * (Gmail, another computer) has to say so by their bytes, which are kept for the next save; one whose bytes do not come in
+   * time is a new file to the page, never a failed read.
+   */
+  async function readMarks(draftId: string, version: string, there: { file: MailDraftFile; kind: string; part: GPart }[], ctx: RequestContext): Promise<FileMark[]> {
+    const key = copyKey(draftId);
+    const files: FileSeen[] = there.map(({ kind }) => ({ kind }));
+    const compare = fileMarks.toCompare(key, version, files);
+    if (compare.length && compare.reduce((n, i) => n + there[i]!.file.size, 0) <= MAX_UPLOAD_BYTES) {
+      const soon = AbortSignal.timeout(DRAFT_COMPARE_MS);
+      const signal = ctx.signal ? AbortSignal.any([ctx.signal, soon]) : soon;
+      const got = await Promise.all(
+        compare.map(async (i): Promise<KeptFile | null> => {
+          const { file, kind, part } = there[i]!;
+          const bytes = await partBytes(version, part, { ...ctx, signal }).catch(() => null);
+          if (!bytes) return null;
+          files[i] = { kind, sha: shaOf(bytes) };
+          return { file: { ...file, size: bytes.length }, kind, bytes };
+        }),
+      );
+      checkTime(ctx);
+      keepFiles(draftId, version, got.filter((f) => f !== null));
+    }
+    return fileMarks.marks(key, version, files);
   }
 
   /** Task #507: `text` without the signature block (signedText) at its end, when that is what ends it. */
@@ -1642,8 +1703,10 @@ export function createGmailSource(o: {
   }
 
   /** email_draft_get: a draft as the composer resumes it (the Markdown saved from here, unless Gmail's words changed since). */
-  async function getDraft(draftId: string, ctx: RequestContext): Promise<Out<MailDraftView>> {
-    const was = copies.told(copyKey(draftId));
+  async function getDraft(draftId: string, ctx: RequestContext): Promise<Out<MailDraftView & { version: string }>> {
+    const key = copyKey(draftId);
+    const was = copies.told(key);
+    const known = fileMarks.version(key);
     const d = await draftMessage(draftId, "full", ctx);
     if (!d.ok) return d;
     const m = d.data;
@@ -1669,8 +1732,11 @@ export function createGmailSource(o: {
         : unsigned(splitQuoted(own ?? plain).main, sig).replace(/^\s*\n/, "").replace(/\s+$/, "");
     const words = more ? `${above}${above.trim() ? "\n\n" : ""}${more}` : above;
     const at = Number(m.internalDate);
-    const files = (await draftFilesOf(m.payload)).map((f) => f.file);
-    copies.read(copyKey(draftId), was, m.id!, files.map((f) => f.ref));
+    const there = await draftFilesOf(m.payload);
+    const marks = await readMarks(draftId, m.id!, there, ctx);
+    // A save on its way, or one that came between, says it better (as copies.read).
+    if (fileMarks.version(key) === known && !copies.busy(key)) fileMarks.put(email, key, m.id!, marks);
+    copies.read(key, was, m.id!, there.map((f) => f.file.ref));
     return {
       ok: true,
       data: {
@@ -1683,8 +1749,9 @@ export function createGmailSource(o: {
         bcc: addresses(parseAddressList(header(m.payload, "Bcc"))),
         subject: headerText(header(m.payload, "Subject"), MAX_EMAIL_SUBJECT_LENGTH),
         text: truncateText(words, MAX_SEND_TEXT_LENGTH).text,
-        files: files.slice(0, 20),
+        ...listed(there.map((f, i) => shown(f.file, marks[i]!))),
         updatedAt: new Date(Number.isFinite(at) && at > 0 ? at : now()).toISOString(),
+        version: m.id!,
       },
     };
   }
@@ -1714,14 +1781,53 @@ export function createGmailSource(o: {
     return fail("NOT_FOUND", "This email thread's draft was not found in Drafts.");
   }
 
-  /** email_draft_delete (users.drafts.delete). false: it was not there any more. */
-  async function deleteDraft(draftId: string, ctx: RequestContext): Promise<Out<boolean>> {
+  /**
+   * email_draft_delete (users.drafts.delete). false: it was not there any more. Task #633: `version`, the one the page shows,
+   * goes only while Gmail has that one, after the saves before it: another window's would be thrown away unseen.
+   */
+  async function deleteDraft(draftId: string, ctx: RequestContext, version?: string): Promise<Out<boolean>> {
+    if (version === undefined) return throwAway(draftId, ctx);
+    return inTurn(draftId, DRAFT_BEING_SAVED_MESSAGE, ctx, async () => {
+      const changed = await changedSince(draftId, version, ctx);
+      if (changed.ok && changed.data) return unsent(fail("CONFLICT", DRAFT_CHANGED_MESSAGE));
+      return changed.ok || changed.error.code === "NOT_FOUND" ? throwAway(draftId, ctx) : changed;
+    });
+  }
+
+  async function throwAway(draftId: string, ctx: RequestContext): Promise<Out<boolean>> {
     const r = await client.del(client.path(["drafts", draftId]), opts(ctx));
-    if (r.ok || r.error.code === "NOT_FOUND") draftFiles.delete(draftId);
-    if (r.ok) copies.end(copyKey(draftId));
-    else if (r.error.code === "NOT_FOUND") copies.gone(copyKey(draftId));
-    if (r.ok) return { ok: true, data: true };
-    return r.error.code === "NOT_FOUND" ? { ok: true, data: false } : r;
+    return r.ok || r.error.code === "NOT_FOUND" ? wentAway(draftId, r.ok) : r;
+  }
+
+  /** A draft deleted from here, or found gone. */
+  function wentAway(draftId: string, deleted: boolean): Out<boolean> {
+    draftFiles.delete(draftId);
+    fileMarks.end(copyKey(draftId));
+    if (deleted) copies.end(copyKey(draftId));
+    else copies.gone(copyKey(draftId));
+    return { ok: true, data: deleted };
+  }
+
+  /**
+   * Task #652: an agent's draft whose request is over (gmail/mirror.ts) is deleted, unless anything on it is a person's: then
+   * it stays, as they left it, a draft of their own. false: that, or it was not there any more. `known`: what was put on it
+   * from here. Gmail has no delete that depends on the version, so that is asked right before.
+   */
+  function deleteCopy(draftId: string, known: CopyPuts, ctx: RequestContext): Promise<Out<boolean>> {
+    return inTurn(draftId, DRAFT_BEING_SAVED_MESSAGE, ctx, () => tries(COPY_CHANGING_MESSAGE, async (): Promise<Out<boolean> | null> => {
+      const d = await draftMessage(draftId, "minimal", ctx);
+      if (!d.ok) return d.error.code === "NOT_FOUND" ? wentAway(draftId, false) : d;
+      // As a save from here left it: only a file of theirs from before that save is a person's.
+      const last = known.puts.find((p) => p.version === d.data.id);
+      if (last) return last.kept ? { ok: true, data: false } : throwAway(draftId, ctx);
+      await signature(ctx);
+      const b = await draftBase({ draftId, text: "" }, false, ctx, { look: (now) => now.files.map(() => false) });
+      if (!b.ok) return b.error.code === "NOT_FOUND" ? wentAway(draftId, false) : b;
+      if (!b.data?.was || CopySave.hasTheirs(known, b.data.was)) return { ok: true, data: false };
+      const changed = await changedSince(draftId, b.data.now, ctx);
+      if (!changed.ok) return changed.error.code === "NOT_FOUND" ? wentAway(draftId, false) : changed;
+      return changed.data ? null : throwAway(draftId, ctx);
+    }));
   }
 
   /**
@@ -1737,14 +1843,22 @@ export function createGmailSource(o: {
   async function sendDraftAs(c: DraftContent & { draftId: string }, ctx: RequestContext, unsettled = false, copy?: CopySave): Promise<Out<{ id: string; threadId: string }>> {
     // Task #507: the signature as it is now; the one saved on the draft goes with the rest of it.
     const sig = await signature(ctx);
-    return inTurn(c.draftId, DRAFT_UNSURE_MESSAGE, ctx, () => tries(async (): Promise<Out<{ id: string; threadId: string }> | null> => {
+    const gone = () => notThere(c.draftId, fail("NOT_FOUND", DRAFT_GONE_MESSAGE));
+    return inTurn(c.draftId, DRAFT_UNSURE_MESSAGE, ctx, () => tries(COPY_CHANGING_MESSAGE, async (): Promise<Out<{ id: string; threadId: string }> | null> => {
       const b = await draftBase(c, unsettled, ctx, copy);
-      if (!b.ok) return b.error.code === "NOT_FOUND" ? notThere(c.draftId, fail("NOT_FOUND", DRAFT_GONE_MESSAGE)) : b;
+      if (!b.ok) return b.error.code === "NOT_FOUND" ? gone() : b;
       if (!b.data) return unsent(fail("CONFLICT", DRAFT_UNSURE_MESSAGE));
+      if (c.version !== undefined && b.data.count > MAIL_DRAFT_FILES_SHOWN) return unsent(fail("CONFLICT", DRAFT_MORE_FILES_MESSAGE));
+      if (await mayStayOn(b.data.unsure, b.data.kept)) return unsent(fail("CONFLICT", DRAFT_FILE_UNKNOWN_MESSAGE));
       const m = await draftMail(c, b.data.kept, sig, ctx, copy);
       if (!m.ok) return m;
-      const go = await copyGoes(copy, c, sig, m.data, b.data.was, ctx);
-      if (!go?.ok) return go && go.error.code === "NOT_FOUND" ? notThere(c.draftId, fail("NOT_FOUND", DRAFT_GONE_MESSAGE)) : go;
+      if (copy || c.version !== undefined) {
+        const changed = await changedSince(c.draftId, b.data.now, ctx);
+        if (!changed.ok) return changed.error.code === "NOT_FOUND" ? gone() : changed;
+        if (changed.data) return null;
+      }
+      const no = copy && copyGoes(copy, c, sig, m.data);
+      if (no) return no;
       const key = copyKey(c.draftId);
       let answered: () => void;
       try {
@@ -1767,6 +1881,7 @@ export function createGmailSource(o: {
       const tid = r.body?.threadId;
       if (typeof id !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(id) || typeof tid !== "string" || !/^[A-Za-z0-9]{1,64}$/.test(tid)) return fail("UNKNOWN_OUTCOME", "Gmail accepted the email but its answer was unreadable. Check Sent before sending again.");
       copies.end(key);
+      fileMarks.end(key);
       draftWords.delete(c.draftId);
       draftFiles.delete(c.draftId);
       return { ok: true, data: { id, threadId: tid } };
@@ -1846,5 +1961,8 @@ export function createGmailSource(o: {
     return { ok: true, data: { emailAddress: e, historyId: h } };
   }
 
-  return { email, client, historyChanged: changed, sendAs, sentName, signatureWords, listThreads, threadIDs, unread, readThread, readCursor, search, markRead, modifyThread, labelThread, unsubscribe, draftReply, draftRecipientPreview, sendReply, compose, forward, attachment, emailHtml, profile, saveDraft, getDraft, draftOfThread, deleteDraft, sendDraftAs, mirrorState, recipients };
+  /** In how many ms a whole thread nobody waits for may be read (client.ts roomIn), with the question of its Primary tab; 0: now. */
+  const threadRoomIn = () => client.roomIn(THREAD_UNITS);
+
+  return { email, client, threadRoomIn, historyChanged: changed, sendAs, sentName, signatureWords, listThreads, threadIDs, unread, readThread, readCursor, search, markRead, modifyThread, labelThread, unsubscribe, draftReply, draftRecipientPreview, sendReply, compose, forward, attachment, emailHtml, profile, saveDraft, getDraft, draftOfThread, deleteDraft, deleteCopy, sendDraftAs, mirrorState, recipients };
 }

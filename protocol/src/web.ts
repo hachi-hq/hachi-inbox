@@ -298,7 +298,7 @@ export const API_ROUTES = {
    * icon), fetches and caches it, and the browser never asks anyone else. POST: the address stays out of the URL and logs.
    */
   senderPicture: { method: "POST", path: "/api/sender-picture" },
-  /** End the account's Raft connection (account.ts "Raft as a connection"). Response: `{raft: null}`. */
+  /** End the account's Raft connection (account.ts "Raft as a connection"), with `?host=workspace` its Hachi workspace's. Response: `{raft: null}`. */
   raftDisconnect: { method: "POST", path: "/api/connections/raft/disconnect" },
   /** Task #129: body redeemBody {code}. Response: apiResponse(redeemResult): the plan the account has now and its end. Web only. */
   redeem: { method: "POST", path: "/api/me/redeem" },
@@ -953,6 +953,8 @@ export const meResponse = object({
   user: object({ id: accountUserID, name, email: accountEmail }),
   /** The account's Raft connection (agents need it), or null. */
   raft: nullable(object({ serverSlug: string({ min: 1, max: 100 }), handle: nullable(string({ min: 1, max: 64 })) })),
+  /** Its Hachi workspace's connection (task #38): apart from Raft's, either or both. Absent: none, or an older cloud. */
+  workspace: optional(object({ serverSlug: string({ min: 1, max: 100 }), handle: nullable(string({ min: 1, max: 64 })) })),
   flags: userFlags,
   device: nullable(
     object({

@@ -38,6 +38,8 @@ export type Paths = {
   draftsFile: string;
   /** Task #612: the versions of the Gmail drafts saved from here and their unanswered saves, as hashes (gmail/draft-copies.ts). */
   gmailDraftsFile: string;
+  /** Task #633: which file is which on those drafts, as hashes (gmail/draft-files.ts). */
+  gmailDraftFilesFile: string;
   /** Files being sent (uploads.ts): kept here until sent, never in the cloud. */
   uploadsDir: string;
   /** Where To do's state was kept until HAC-63 (2026-11-19): the service removes what is left of it at start. */
@@ -95,6 +97,7 @@ function hostedPaths(env: Record<string, string | undefined>): Paths {
     gmailFile: join(dataDir, "gmail.json"),
     draftsFile: join(dataDir, `drafts${own}.json`),
     gmailDraftsFile: join(dataDir, "gmail-drafts.json"),
+    gmailDraftFilesFile: join(dataDir, "gmail-draft-files.json"),
     uploadsDir: join(dataDir, "uploads"),
     todoFile: join(dataDir, `todo${own}.json`),
     gmailCacheFile: join(dataDir, "gmail-cache.json"),
@@ -166,6 +169,7 @@ export function resolvePaths(env: Record<string, string | undefined>): Paths {
     gmailFile: join(dataDir, "gmail.json"),
     draftsFile: join(dataDir, "drafts.json"),
     gmailDraftsFile: join(dataDir, "gmail-drafts.json"),
+    gmailDraftFilesFile: join(dataDir, "gmail-draft-files.json"),
     uploadsDir: join(dataDir, "uploads"),
     todoFile: join(dataDir, "todo.json"),
     gmailCacheFile: join(dataDir, "gmail-cache.json"),

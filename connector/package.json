@@ -9,6 +9,7 @@
   },
   "scripts": {
     "test": "bun test",
+    "test:unit": "bun ../scripts/connector-tests.ts",
     "build:linux-arm64": "mkdir -p dist && cd dist && bun build --compile --target=bun-linux-arm64 ../src/cli.ts --outfile j-inbox-linux-arm64 && rm -f .*.bun-build",
     "build:linux-x64": "mkdir -p dist && cd dist && bun build --compile --target=bun-linux-x64 ../src/cli.ts --outfile j-inbox-linux-x64 && rm -f .*.bun-build"
   },

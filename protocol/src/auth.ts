@@ -18,7 +18,7 @@
 // Sessions come in two kinds with two cookie names (web.ts sessionCookieName). Each route belongs
 // to one surface (surfaceForPath); authorizeSurface() runs on every request and refuses agents on
 // the web surface and humans on the agent surface.
-import { AGENT_ACTION_PATH_PREFIX, RAFT_CALLBACK_PATH, RAFT_CONNECT_PATH, authorizeRoomAccess, canonicalOrigin, type AccessDecision, type AgentPrincipal, type Principal, type RaftLinkRef, type RaftPrincipal } from "./agent.ts";
+import { AGENT_ACTION_PATH_PREFIX, RAFT_CALLBACK_PATH, RAFT_CONNECT_PATH, RAFT_WORKSPACE_CALLBACK_PATH, authorizeRoomAccess, canonicalOrigin, type AccessDecision, type AgentPrincipal, type Principal, type RaftHostName, type RaftLinkRef, type RaftPrincipal } from "./agent.ts";
 import { AGENT_SESSION_MAX_AGE_SECONDS, HUMAN_SESSION_ABSOLUTE_SECONDS, HUMAN_SESSION_IDLE_SECONDS, LOGIN_INIT_TTL_SECONDS } from "./limits.ts";
 import { PAIR_PATHS } from "./pairing.ts";
 import { MICROSOFT_PATHS } from "./outlook.ts";
@@ -34,8 +34,10 @@ import { m } from "./i18n/auth.ts";
  * bind: a keyed hash of the account that started it (the cloud's own), so another account's session cannot finish it.
  * space (task #542): the space the start named (web.ts SPACE_PARAM), sealed with the rest; absent: the
  * person's default space, as before. seat: the seat the start was in (seat.ts), the same way; absent: none.
+ * host (task #38): the workspace's Raft; absent: Raft itself. A code comes back to the callback of the Raft
+ * the start went to, or it is refused.
  */
-export type LoginInit = { state: string; nonce: string; verifier: string; bind: string; createdAt: number; space?: string; seat?: string };
+export type LoginInit = { state: string; nonce: string; verifier: string; bind: string; createdAt: number; space?: string; seat?: string; host?: "workspace" };
 
 /** A space's id as a sign-in's state keeps it (account.ts accountUserID's shape). */
 const SPACE_ID = /^[A-Za-z0-9_-]{1,128}$/;
@@ -63,11 +65,11 @@ export async function pkceChallenge(verifier: string): Promise<string> {
   return b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(verifier))));
 }
 
-export function createLoginInit(bind: string, now: number = Date.now(), space?: string, seat?: string): LoginInit {
+export function createLoginInit(bind: string, now: number = Date.now(), space?: string, seat?: string, host: RaftHostName = "raft"): LoginInit {
   if (!B64URL_43.test(bind)) throw new Error("bind must be 43 base64url characters");
   if (space !== undefined && !SPACE_ID.test(space)) throw new Error("space must be a space's id");
   if (seat !== undefined && !parseSeat(seat)) throw new Error("seat must be a seat");
-  return { state: random43(), nonce: random43(), verifier: random43(), bind, createdAt: now, ...(space !== undefined ? { space } : {}), ...(seat !== undefined ? { seat } : {}) };
+  return { state: random43(), nonce: random43(), verifier: random43(), bind, createdAt: now, ...(space !== undefined ? { space } : {}), ...(seat !== undefined ? { seat } : {}), ...(host === "workspace" ? { host } : {}) };
 }
 
 /** `<base64url JSON>.<base64url HMAC-SHA256>`: tamper-evident, so it can live in a cookie. */
@@ -86,12 +88,13 @@ export async function openLoginInit(sealed: string, secret: string, now: number 
     if (!ok) return null;
     const v = JSON.parse(new TextDecoder().decode(fromB64url(body)));
     if (!v || typeof v !== "object") return null;
-    const { state, nonce, verifier, bind, createdAt, space, seat } = v;
+    const { state, nonce, verifier, bind, createdAt, space, seat, host } = v;
     if (![state, nonce, verifier, bind].every((x) => typeof x === "string" && B64URL_43.test(x)) || !Number.isSafeInteger(createdAt)) return null;
     if (space !== undefined && (typeof space !== "string" || !SPACE_ID.test(space))) return null;
     if (seat !== undefined && !parseSeat(seat)) return null;
+    if (host !== undefined && host !== "workspace") return null;
     if (now < createdAt || now - createdAt >= LOGIN_INIT_TTL_SECONDS * 1000) return null;
-    return { state, nonce, verifier, bind, createdAt, ...(space !== undefined ? { space } : {}), ...(seat !== undefined ? { seat } : {}) };
+    return { state, nonce, verifier, bind, createdAt, ...(space !== undefined ? { space } : {}), ...(seat !== undefined ? { seat } : {}), ...(host !== undefined ? { host } : {}) };
   } catch {
     return null;
   }
@@ -110,16 +113,16 @@ function loginInitCookie(origin: string, value: string, maxAge: number): string 
  * GET /auth/raft/connect (a signed-in person): set the login-init cookie and redirect to Raft's OIDC authorize endpoint. `bind` names the account (the cloud's keyed hash of it).
  * `space` (task #542): the space the connection is for, checked by the cloud already; it comes back to connectRaft sealed. `seat` (seat.ts), the same way.
  */
-export async function startRaftConnect(o: { appOrigin: string; raftOrigin: string; clientId: string; loginSecret: string; bind: string; scope?: string; now?: () => number; /** From Raft's discovery document; defaults to <raftOrigin>/api/oauth/authorize. */ authorizationEndpoint?: string | null; space?: string; seat?: string }): Promise<Response> {
+export async function startRaftConnect(o: { appOrigin: string; raftOrigin: string; clientId: string; loginSecret: string; bind: string; scope?: string; now?: () => number; /** From Raft's discovery document; defaults to <raftOrigin>/api/oauth/authorize. */ authorizationEndpoint?: string | null; space?: string; seat?: string; /** Which Raft raftOrigin is (its own callback). */ host?: RaftHostName }): Promise<Response> {
   const app = canonicalOrigin(o.appOrigin);
-  const init = createLoginInit(o.bind, (o.now ?? Date.now)(), o.space, o.seat);
+  const init = createLoginInit(o.bind, (o.now ?? Date.now)(), o.space, o.seat, o.host);
   const url = new URL(o.authorizationEndpoint ?? "/api/oauth/authorize", o.raftOrigin);
   for (const k of ["response_type", "client_id", "redirect_uri", "scope", "state", "nonce", "code_challenge", "code_challenge_method"]) url.searchParams.delete(k);
   const keep = [...url.searchParams.entries()];
   url.search = new URLSearchParams({
     response_type: "code",
     client_id: o.clientId,
-    redirect_uri: app + RAFT_CALLBACK_PATH,
+    redirect_uri: app + (o.host === "workspace" ? RAFT_WORKSPACE_CALLBACK_PATH : RAFT_CALLBACK_PATH),
     scope: o.scope ?? "openid profile",
     state: init.state,
     nonce: init.nonce,
@@ -152,6 +155,9 @@ export type CallbackDeps = {
    */
   connectRaft(c: { principal: RaftPrincipal & { type: "human" }; info: RaftUserinfo; bind: string; accessToken: string; expiresIn: number; now: number; space?: string; seat?: string }): Promise<string>;
   now?: () => number;
+  /** Which Raft's callback this is, and the app's id there (what an agent signs in with). Default: Raft itself, hachi. */
+  host?: RaftHostName;
+  service?: string;
 };
 
 const CODE_RE = /^[A-Za-z0-9._~-]{1,512}$/;
@@ -190,9 +196,10 @@ function equalStrings(a: string, b: string): boolean {
 export async function handleRaftCallback(req: Request, d: CallbackDeps): Promise<Response> {
   const now = (d.now ?? Date.now)();
   const app = canonicalOrigin(d.appOrigin);
+  const service = d.service ?? "hachi";
   const q = new URL(req.url).searchParams;
   const code = q.get("code");
-  if (!code || !CODE_RE.test(code)) return refuse(400, "BAD_CODE", "Missing or malformed Raft code. Run raft integration login --service hachi again, or connect Raft again from HACHI Settings > Connections.");
+  if (!code || !CODE_RE.test(code)) return refuse(400, "BAD_CODE", `Missing or malformed Raft code. Run raft integration login --service ${service} again, or connect Raft again from HACHI Settings > Connections.`);
   const state = q.get("state");
   const rawInit = readCookie(req, loginInitCookieName(app));
 
@@ -201,13 +208,13 @@ export async function handleRaftCallback(req: Request, d: CallbackDeps): Promise
     // A browser that started a human login. Never turn a bad human attempt into the agent path.
     human = await openLoginInit(rawInit, d.loginSecret, now);
     if (!human) return refuse(400, "LOGIN_INVALID", m.raftExpired);
-    if (!state || !equalStrings(state, human.state)) return refuse(400, "LOGIN_INVALID", m.raftNoMatch);
+    if (!state || !equalStrings(state, human.state) || (human.host ?? "raft") !== (d.host ?? "raft")) return refuse(400, "LOGIN_INVALID", m.raftNoMatch);
   } else if (state !== null) {
     return refuse(400, "LOGIN_INVALID", m.raftExpired);
   }
 
   const token = await d.exchange(code, human ? human.verifier : null);
-  if (!token || typeof token.accessToken !== "string" || !token.accessToken) return refuse(409, "HANDOFF_EXPIRED", human ? m.raftUsed : "This login handoff expired or was already used. Run raft integration login --service hachi again.");
+  if (!token || typeof token.accessToken !== "string" || !token.accessToken) return refuse(409, "HANDOFF_EXPIRED", human ? m.raftUsed : `This login handoff expired or was already used. Run raft integration login --service ${service} again.`);
   const info = await d.userinfo(token.accessToken);
   const principal = principalFrom(info);
   if (!principal) return refuse(403, "IDENTITY_UNUSABLE", "Raft did not return a usable identity.");
@@ -224,7 +231,7 @@ export async function handleRaftCallback(req: Request, d: CallbackDeps): Promise
   // No login-init state: only an agent proven by userinfo may sign in this way.
   if (principal.type !== "agent") return refuse(403, "WRONG_PRINCIPAL", "People sign in from the HACHI page. This link is not valid on its own.");
   const maxAge = agentSessionMaxAge(token.expiresIn);
-  if (maxAge <= 0) return refuse(400, "TOKEN_EXPIRED", "Raft returned an expired token. Run raft integration login --service hachi again.");
+  if (maxAge <= 0) return refuse(400, "TOKEN_EXPIRED", `Raft returned an expired token. Run raft integration login --service ${service} again.`);
   const id = await d.createSession({ kind: "agent", principal: principal as AgentPrincipal, name: info?.name ?? null, createdAt: now, expiresAt: now + maxAge * 1000 });
   const headers = new Headers({ "content-type": "application/json", "cache-control": "no-store" });
   headers.append("set-cookie", sessionCookie(app, id, maxAge, "agent"));

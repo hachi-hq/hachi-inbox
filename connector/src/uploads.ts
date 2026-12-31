@@ -135,6 +135,13 @@ export class UploadStore {
     if (this.o.dir) rmSync(this.file(id), { force: true });
   }
 
+  /** One that cannot be removed now names no entry any more: a later purge() tries again. Nothing else waits or fails for it. */
+  private tryRemoveFile(id: string) {
+    try {
+      this.removeFile(id);
+    } catch {}
+  }
+
   /** Forget what expired, what lost its draft, and files no entry names. True when something went. */
   purge(): boolean {
     const now = this.now();
@@ -143,14 +150,14 @@ export class UploadStore {
       const orphan = e.draftId !== undefined && !heldByApproval(e.draftId) && this.o.draftAlive !== undefined && !this.o.draftAlive(e.draftId);
       if (now >= e.expiresAt || orphan) {
         this.entries.delete(id);
-        this.removeFile(id);
+        this.tryRemoveFile(id);
         changed = true;
       }
     }
     if (this.o.dir && existsSync(this.o.dir)) {
       for (const name of readdirSync(this.o.dir)) {
         const m = /^(upl_[A-Za-z0-9_-]+)\.bin$/.exec(name);
-        if (m && !this.entries.has(m[1]!)) rmSync(join(this.o.dir, name), { force: true });
+        if (m && !this.entries.has(m[1]!)) this.tryRemoveFile(m[1]!);
       }
     }
     if (changed) this.saveQuietly();
@@ -232,6 +239,11 @@ export class UploadStore {
   info(id: string): UploadInfo | null {
     const e = this.available(id);
     return e && e.ready && this.now() < e.expiresAt ? infoOf(e) : null;
+  }
+
+  /** The agent's request (or approval) whose file this is; undefined: the owner's own, or not here. */
+  requestOf(id: string): string | undefined {
+    return this.available(id)?.draftId;
   }
 
   /** A finished upload with its bytes, to send it. Throws NOT_FOUND when it is gone. */
@@ -347,7 +359,8 @@ export class UploadStore {
     let n = 0;
     for (const id of new Set(ids)) {
       if (!this.entries.delete(id)) continue;
-      if (!blocked.has(id)) this.removeFile(id);
+      // An email that went must not answer as failed because its file cannot be removed.
+      if (!blocked.has(id)) this.tryRemoveFile(id);
       n++;
     }
     if (blocked.size) {

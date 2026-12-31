@@ -104,6 +104,8 @@ export class OutlookService {
   private timer?: ReturnType<typeof setTimeout>;
   private active = false;
   private running = false;
+  /** Whose store could not be read or written (each logged once, until it works again). */
+  private failing = new Set<string>();
 
   constructor(private o: Options) {
     this.accounts = new OutlookAccounts(o);
@@ -166,10 +168,21 @@ export class OutlookService {
 
   start() {
     this.running = true;
-    for (const reader of this.sourcesByID.values()) {
-      for (const c of reader.recent()) this.o.ingest?.()?.outlookSummary(c.id, c);
+    for (const [id, reader] of this.sourcesByID) {
+      this.guard(id, () => { for (const c of reader.recent()) this.o.ingest?.()?.outlookSummary(c.id, c); });
     }
     this.poll();
+  }
+
+  /** What fails on the disk (full, damaged) for one mailbox stops neither the others nor the next round: a throw from the timer would end the connector. */
+  private guard(id: string, fn: () => void) {
+    try {
+      fn();
+      this.failing.delete(id);
+    } catch (e) {
+      if (!this.failing.has(id)) this.o.log?.(`outlook: a mailbox's store failed (${String((e as { code?: unknown })?.code ?? (e as Error)?.name ?? "error")}); it is tried again`);
+      this.failing.add(id);
+    }
   }
 
   setViewers(count: number) {
@@ -184,7 +197,7 @@ export class OutlookService {
     for (const id of this.pendingCleanup) this.clean(id);
     for (const reader of this.sources()) {
       if (reader.account.canPoll) {
-        if (reader.account.status.status === "connected") reader.flushEvents();
+        if (reader.account.status.status === "connected") this.guard(reader.account.box.accountID, () => reader.flushEvents());
         void reader.poll(this.active).catch(() => {});
       }
     }

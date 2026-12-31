@@ -104,7 +104,10 @@ var (
 	// idKey: fields that hold who or which chat. The connector's are written likeThisID.
 	idKey = regexp.MustCompile(`(?:^|_)(?:id|ids|igid|fbid|jid|jids|lid|pn|mxid|urn|username|sender|receiver|recipient|participants?|identifier|phone|phone_number|email|remote_name)$|[a-z](?:ID|IDs|Id|Ids|JID|Jid|URN|Urn)$`)
 	// nameKey: fields that hold who or which chat when they hold words; a plain number there is a count (a table's rows).
-	nameKey = regexp.MustCompile(`^(?:user|chat|channel|group|portal|handle|contact_point|user_input|triggered_by_user|address|title|topic|name|display_?name|(?:push|business|verified)_?name|(?:first|last|full|screen)_name)$`)
+	// Any field that ends in "name" is one, unless it is in notName: a field a library adds later is covered at once.
+	nameKey = regexp.MustCompile(`^(?:user|chat|channel|group|portal|handle|contact_point|user_input|triggered_by_user|address|title|topic)$|names?$`)
+	// notName: names of a program's things. TestNameFields finds the ones the libraries log.
+	notName = regexp.MustCompile(`^(?:cookie_names|error_name|field_name|header_names|hostname|loop_name|patch_name|queuename|reference_name|(?:.+_)?server_name|stream_name|struct_name|type_name)$`)
 	// notID: names of a machine's things that idKey would take.
 	notID = regexp.MustCompile(`(?:^|_)(?:txn|request|req|trace|realm|session|emoji)_id$|^requestID$`)
 	// countKey: fields whose plain numbers are no IDs.
@@ -131,7 +134,7 @@ func (c *Coder) text(s string) string {
 		key, value := m[1], m[3]
 		switch snake := strings.ToLower(key); {
 		case countKey.MatchString(key) && reNumber.MatchString(value):
-		case (idKey.MatchString(key) || idKey.MatchString(snake)) && !notID.MatchString(key), nameKey.MatchString(snake) && !reNumber.MatchString(value):
+		case (idKey.MatchString(key) || idKey.MatchString(snake)) && !notID.MatchString(key), nameKey.MatchString(snake) && !notName.MatchString(snake) && !reNumber.MatchString(value):
 			value = replace(reID, value, func(m []string) string {
 				if w := m[6]; w != "" {
 					if len(w) < 2 && !isLetterDigit(value) || known[strings.ToLower(w)] || reBridge.MatchString(w) {

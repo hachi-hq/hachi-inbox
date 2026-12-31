@@ -145,6 +145,8 @@ export class InboxDB {
   readonly epoch: string;
   /** True when this open made the file (first run, or the old one was thrown away): a new epoch. */
   readonly created: boolean;
+  /** The accounts whose chats were kept when it was opened. */
+  readonly openedWith: ReadonlySet<string>;
   private readonly db: Database;
   private readonly now: () => number;
   private readonly keep: number;
@@ -156,8 +158,9 @@ export class InboxDB {
   private readonly failing = new Map<"change" | "compact", string>();
   private readonly watchers = new Set<(chatID: string) => void>();
 
-  private constructor(db: Database, created: boolean, private readonly o: InboxDBOptions) {
+  private constructor(db: Database, created: boolean, openedWith: ReadonlySet<string>, private readonly o: InboxDBOptions) {
     this.db = db;
+    this.openedWith = openedWith;
     this.box = boxFor(o.key);
     this.h = idHashFor(o.key);
     this.created = created;
@@ -167,8 +170,9 @@ export class InboxDB {
   }
 
   /**
-   * Open (or make) inbox.db. A file that is not a database, of another schema version, or not
-   * sealed with this key, is removed (with its -wal and -shm) and made again. One that cannot be made
+   * Open (or make) inbox.db. A file that is not a database, of another schema version, not
+   * sealed with this key, or with a chat that does not read (every kept chat is read here: a damaged page or row would
+   * else fail each start later on), is removed (with its -wal and -shm) and made again. One that cannot be made
    * either (a broken or read-only disk) is kept in memory instead: sync goes on, built again at every start.
    */
   static open(o: InboxDBOptions): InboxDB {
@@ -195,7 +199,7 @@ export class InboxDB {
       }
     };
     if (!memory) mkdirSync(dirname(o.path), { recursive: true, mode: 0o700 });
-    const tryOpen = (): { db: Database; created: boolean } | "stale" => {
+    const tryOpen = (): { db: Database; created: boolean; openedWith: Set<string> } | "stale" => {
       const fresh = memory || !existsSync(o.path);
       const db = new Database(o.path, { create: true });
       try {
@@ -209,6 +213,8 @@ export class InboxDB {
         }
         db.exec(SCHEMA);
         const created = !has || fresh;
+        const openedWith = new Set<string>();
+        for (const r of db.query("SELECT json FROM chats ORDER BY last_activity DESC").iterate() as Iterable<{ json: Stored }>) openedWith.add((JSON.parse(box.open(r.json)) as ChatSummary).accountID);
         if (!has) {
           const put = db.query("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)");
           db.transaction(() => {
@@ -219,7 +225,7 @@ export class InboxDB {
           })();
         }
         if (!memory) chmodSync(o.path, 0o600);
-        return { db, created };
+        return { db, created, openedWith };
       } catch (e) {
         try {
           db.close();
@@ -245,7 +251,7 @@ export class InboxDB {
       r = tryOpen();
       if (r === "stale") throw new Error("inbox.db could not be made again.");
     }
-    return new InboxDB(r.db, r.created, o);
+    return new InboxDB(r.db, r.created, r.openedWith, o);
   }
 
   close() {
